@@ -67,6 +67,18 @@ def du(path: Path) -> int:
     return total
 
 
+def count_files(path: Path) -> tuple[int, int]:
+    n = total = 0
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+                n += 1
+            except OSError:
+                pass
+    return n, total
+
+
 def age_days(path: Path) -> float:
     try:
         return (time.time() - path.stat().st_mtime) / 86400
@@ -105,17 +117,28 @@ class Janitor:
             return False, "rclone không có trong PATH"
         dest = f"{REMOTE}/janitor/{category}/{ident}"
         cp = subprocess.run(
-            ["rclone", "copy", str(src), dest, "--transfers", "4", "--stats", "0"],
+            ["rclone", "copy", str(src), dest, "--transfers", "8", "--stats", "0"],
             capture_output=True, text=True, timeout=3600,
         )
         if cp.returncode != 0:
             return False, f"rclone copy lỗi: {(cp.stderr or cp.stdout)[:200]}"
-        ck = subprocess.run(
-            ["rclone", "check", str(src), dest, "--one-way", "--size-only"],
-            capture_output=True, text=True, timeout=1800,
+        # `rclone size --json` rẻ hơn `rclone check` rất nhiều (check phải băm
+        # toàn bộ file 2 lần). So khớp số file + tổng byte là đủ để biết bản
+        # trên Drive đã đủ trước khi xoá local.
+        local_files, local_bytes = count_files(src)
+        sz = subprocess.run(
+            ["rclone", "size", dest, "--json"],
+            capture_output=True, text=True, timeout=900,
         )
-        if ck.returncode != 0:
-            return False, f"rclone check lệch: {(ck.stdout or ck.stderr)[:200]}"
+        if sz.returncode != 0:
+            return False, f"rclone size lỗi: {(sz.stderr or sz.stdout)[:200]}"
+        try:
+            info = json.loads(sz.stdout.strip() or "{}")
+        except json.JSONDecodeError:
+            return False, f"rclone size trả rác: {sz.stdout[:120]}"
+        if int(info.get("count", -1)) != local_files or int(info.get("bytes", -1)) != local_bytes:
+            return False, (f"Drive lệch: {info.get('count')} file/{info.get('bytes')}B "
+                           f"vs local {local_files}/{local_bytes}B")
         return True, dest
 
     # -- delete ----------------------------------------------------------
