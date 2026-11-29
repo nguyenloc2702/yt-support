@@ -100,6 +100,28 @@ jobs:
               if [ -x /opt/video-system/.venv/bin/pip ]; then
                 /opt/video-system/.venv/bin/pip install -q "mcp>=1.2" || true
               fi
+              # GUARD: khong restart khi dang rap video.
+              # Su co 2026-11-29: 2 lan rap ISS lien tiep that bai o 2 shot khac
+              # nhau, exit 255, clip goc hoan toan binh thuong. Nguyen nhan la
+              # `systemctl restart` (deploy) giet uvicorn giua luc ffmpeg dang
+              # chay -> child bi kill -> 255. Restart chi mat ~5s nhung giet ca
+              # 20 phut rap. Doi toi 15 phut; qua han thi bo deploy va bao ro
+              # (chay lai workflow sau khi rap xong), khong giet ngang.
+              WAITED=0
+              while true; do
+                LIVE=$(find /opt/video-system/data/objects -maxdepth 2 -name '.assemble.lock' \
+                        -newermt '-90 minutes' 2>/dev/null | head -5)
+                if [ -z "$LIVE" ]; then break; fi
+                if [ "$WAITED" -ge 900 ]; then
+                  echo "=== ABORT: dang rap video, khong restart de khong giet ffmpeg ==="
+                  echo "$LIVE"
+                  echo "Chay lai workflow sau khi rap xong (hoac doi 90 phut de lock cu tu het han)."
+                  exit 1
+                fi
+                echo "dang rap video ($LIVE) — cho 30s (da cho ${WAITED}s)"
+                sleep 30
+                WAITED=$((WAITED + 30))
+              done
               systemctl restart video-system || true
               sleep 3
               systemctl is-active video-system || true

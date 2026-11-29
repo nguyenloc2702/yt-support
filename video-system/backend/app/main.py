@@ -52,7 +52,8 @@ from .schemas import (AudioRegenerateRequest, BatchCreate, BgmTrackSubmitJson,
                       ShortClipSubmitJson, TodoImportPackageCreate, TodoVideoSubmitJson,
                       WebLoginRequest, WebhookRegister,
                       YouTubePublishRequest, YouTubeVideoPatchRequest)
-from .service_assembler import AssemblerService, ShortfallWarningError, ThumbnailMissingError
+from .service_assembler import (AssembleBusyError, AssembleLayerError, AssemblerService,
+                                ShortfallWarningError, ThumbnailMissingError)
 from .service_news import (dismiss_news, list_news, push_selected as push_selected_news,
                            run_once as news_run_once, start_news_scheduler)
 from .service_digest import (get_digest_status, get_digest_submission,
@@ -1971,6 +1972,29 @@ def confirm_assemble_todo(
                     "Hãy gửi thêm video tiếp theo hoặc truyền allow_shortfall=true để xác nhận vẫn ráp."
                 ),
                 "video_progress": e.progress,
+            },
+            status_code=409,
+        )
+    except AssembleBusyError as e:
+        return JSONResponse(
+            {
+                "error": "assemble_busy",
+                "message": e.detail,
+                "hint": "Đang có một lượt ráp chạy cho item này. Chờ xong rồi ráp lại; "
+                        "chạy song song sẽ làm hỏng file tạm của nhau.",
+            },
+            status_code=409,
+        )
+    except AssembleLayerError as e:
+        # Trả nguyên stderr của ffmpeg: đây là thứ trước đây bị nuốt, khiến
+        # "ráp lỗi" không thể chẩn đoán từ phía client.
+        return JSONResponse(
+            {
+                "error": "assemble_ffmpeg_failed",
+                "message": str(e),
+                "failed_layer": e.as_dict(),
+                "hint": "Các shot đã chuẩn hoá xong được giữ lại; ráp lại sẽ bỏ qua "
+                        "phần đó. Xem `failed_layer.stderr` để biết ffmpeg than gì.",
             },
             status_code=409,
         )

@@ -19,6 +19,7 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -137,6 +138,105 @@ class ThumbnailMissingError(Exception):
     def __init__(self, progress: dict[str, Any]) -> None:
         self.progress = progress
         super().__init__(progress.get("completion_warning") or "Job chưa có ảnh Thumbnail (kind=thumbnail)")
+
+
+class AssembleBusyError(Exception):
+    """Đã có một lượt ráp đang chạy cho item này.
+
+    Vì sao chặn: hai lượt ráp song song ghi vào CÙNG `exports/_tmp_norm/norm_XXXX.mp4`
+    và cùng `final_en.mp4`. Lượt sau `-y` xoá/ghi đè file mà lượt trước đang đọc
+    ⇒ ffmpeg báo "Invalid data found when processing input" ở một shot bất kỳ,
+    dù clip gốc hoàn toàn bình thường. Triệu chứng đúng là "lỗi ở shot khác nhau
+    mỗi lần, clip tải về vẫn ngon".
+    """
+
+    def __init__(self, detail: str) -> None:
+        self.detail = detail
+        super().__init__(detail)
+
+
+class AssembleLayerError(Exception):
+    """ffmpeg chuẩn hoá 1 layer thất bại — mang theo stderr thật để không đoán mò.
+
+    Trước đây lỗi chỉ là `CalledProcessError` với `-v error` bị nuốt, API trả 500
+    trắng và người vận hành phải mò log. Giờ giữ: shot nào, exit code, stderr
+    (8 dòng cuối) và câu lệnh đầy đủ.
+    """
+
+    def __init__(self, shot_index: int, seq_num: int, returncode: int,
+                 stderr_tail: str, cmd: list[str]) -> None:
+        self.shot_index = shot_index
+        self.seq_num = seq_num
+        self.returncode = returncode
+        self.stderr_tail = stderr_tail
+        self.cmd = cmd
+        msg = (f"ffmpeg chuẩn hoá shot {shot_index} (seq_{seq_num:04d}) "
+               f"thất bại exit={returncode}: {stderr_tail or '(không có stderr)'}")
+        super().__init__(msg)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "shot_index": self.shot_index,
+            "seq_num": self.seq_num,
+            "returncode": self.returncode,
+            "stderr": self.stderr_tail,
+            "command": " ".join(self.cmd),
+        }
+
+
+def _norm_is_complete(path: Path, target_frames: int) -> bool:
+    """File norm đã đủ frame chưa — để lượt ráp sau bỏ qua phần đã làm.
+
+    Cần cho khả năng chạy lại: 385 shot mất nhiều phút; nếu mỗi lần lỗi lại xoá
+    sạch thì một restart giữa đường là mất toàn bộ công. Chỉ tin file khi
+    ffprobe đọc được VÀ số packet >= số frame đã yêu cầu.
+    """
+    try:
+        if not path.exists() or path.stat().st_size < 1024:
+            return False
+        res = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-count_packets", "-show_entries", "stream=nb_read_packets",
+             "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, timeout=60,
+        )
+        if res.returncode != 0:
+            return False
+        first = (res.stdout or "").strip().splitlines()
+        return bool(first) and int(first[0] or 0) >= target_frames
+    except Exception:  # noqa: BLE001 — không đọc được thì coi như chưa xong
+        return False
+
+
+def _acquire_assemble_lock(lock_path: Path, stale_sec: float = 5400) -> None:
+    """Giữ chỗ ráp cho item (một lượt tại một thời điểm).
+
+    Lock quá `stale_sec` (mặc định 90 phút) coi như của tiến trình đã chết và
+    được thu hồi — nếu không, một lần crash sẽ khoá ráp vĩnh viễn.
+    """
+    now_ts = time.time()
+    for _ in range(2):
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(f"{os.getpid()} {now_ts:.0f}\n")
+            return
+        except FileExistsError:
+            try:
+                raw = lock_path.read_text(encoding="utf-8").split()
+                started = float(raw[1]) if len(raw) > 1 else 0.0
+            except Exception:  # noqa: BLE001
+                started = 0.0
+            if now_ts - started > stale_sec:
+                lock_path.unlink(missing_ok=True)
+                continue
+            mins = int((now_ts - started) / 60)
+            raise AssembleBusyError(
+                f"Item đang được ráp ở một lượt khác (bắt đầu {mins} phút trước). "
+                "Chờ lượt đó xong rồi ráp lại — chạy 2 lượt song song sẽ làm hỏng "
+                "file tạm của nhau."
+            )
+    raise AssembleBusyError("Không giành được lock ráp cho item này.")
 
 
 class AssemblerService:
@@ -354,6 +454,11 @@ class AssemblerService:
             }
             raise ShortfallWarningError(plan_progress)
 
+        # Giữ chỗ TRƯỚC khi đổi trạng thái item: nếu đang có lượt ráp khác thì
+        # báo busy ngay, không để item kẹt ở `assembling` mà chẳng ai ráp.
+        lock_path = data_dir() / "objects" / item_id / ".assemble.lock"
+        _acquire_assemble_lock(lock_path)
+
         # Transition item to assembling
         if item["status"] != domain.ItemStatus.ASSEMBLING.value:
             self.store.execute(
@@ -371,6 +476,7 @@ class AssemblerService:
         norm_dir = out_dir / "_tmp_norm"
         norm_dir.mkdir(parents=True, exist_ok=True)
 
+        assembled_ok = False
         try:
             v_spec = RENDER_SPEC["video"]
             width = int(v_spec["width"])
@@ -437,6 +543,11 @@ class AssemblerService:
                         "format=yuv420p",
                     ])
 
+                    if _norm_is_complete(norm_file, target_frames):
+                        # Lượt ráp trước đã chuẩn hoá xong shot này (bị kill giữa
+                        # đường) — giữ nguyên, không làm lại. 385 shot thì tiết
+                        # kiệm này là khác biệt giữa "thử lại 2 phút" và "20 phút".
+                        return
                     cmd_norm = [
                         "ffmpeg", "-y", "-v", "error",
                         "-threads", "1",
@@ -447,7 +558,14 @@ class AssemblerService:
                         "-c:v", "libx264", "-preset", "veryfast", "-crf", crf_str,
                         str(norm_file),
                     ]
-                    subprocess.run(cmd_norm, check=True, timeout=180)
+                    res = subprocess.run(
+                        cmd_norm, check=False, capture_output=True, text=True, timeout=180,
+                    )
+                    if res.returncode != 0:
+                        tail = "\n".join(
+                            (res.stderr or "").strip().splitlines()[-8:])
+                        raise AssembleLayerError(
+                            idx, int(lyr["seq_num"]), res.returncode, tail, cmd_norm)
 
                 workers = min(4, max(1, os.cpu_count() or 2), len(plan_layers))
                 if workers > 1:
@@ -646,6 +764,7 @@ class AssemblerService:
                     daemon=True,
                 ).start()
 
+            assembled_ok = True
             return {
                 "item_id": item_id,
                 "status": domain.ItemStatus.COMPLETED.value,
@@ -675,7 +794,12 @@ class AssemblerService:
             )
             raise
         finally:
-            shutil.rmtree(norm_dir, ignore_errors=True)
+            lock_path.unlink(missing_ok=True)
+            # CHỈ dọn file tạm khi ráp xong. Lỗi giữa đường thì giữ lại: lần sau
+            # `_norm_is_complete` bỏ qua đúng những shot đã chuẩn hoá xong, thay
+            # vì làm lại từ shot 1.
+            if assembled_ok:
+                shutil.rmtree(norm_dir, ignore_errors=True)
 
     def _all_are_real_video_streams(self, item_id: str, videos: list[dict[str, Any]]) -> bool:
         """Check if uploaded video files are real decodable media streams (vs unit-test byte stubs)."""
