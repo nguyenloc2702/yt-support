@@ -1036,6 +1036,7 @@ class TodoService:
                 "reference_image": ref_item,
                 # Shot Board (web Review Board): trạng thái board + danh tính gen
                 "board_status": s.get("board_status"),
+                "priority": int(s.get("priority") or 0),
                 "grandfathered": bool(s.get("grandfathered")),
                 "video_version": int(s.get("video_version") or 0),
                 "declared_generator": s.get("declared_generator"),
