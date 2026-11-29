@@ -1,4 +1,8 @@
 # VIDEO PRODUCTION SKILL
+
+> ⚠️ **Chuẩn hiện hành (2026-11-29):** Macro-Shot **12–18 giây**/cảnh · master **−14 LUFS** (TP −1.0 dBTP) · bed **−34 LUFS**, duck **−20 dB**, SFX **−15 dB** · đúng **1 chuyển động camera chậm**/shot (slow push-in / orbital pan / tilt).
+> Các số **4.0–7.0s** và **−18/−20 LUFS** còn trong tài liệu này là **số đo của kênh tham chiếu Crayon Capital**, KHÔNG phải chuẩn sản xuất của mình. Nguồn chuẩn: `config/audio_config.yaml`, `config/render_spec.yaml`, `skills/shot_generation/SKILL.md` v3.
+
 ## Kỹ năng sản xuất video AI cuốn hút (Dựa trên thuật toán UNIVERSAL_VIDEO_ALGORITHM v1.0)
 
 > **Tên skill:** `video_production_expert`
@@ -192,7 +196,7 @@ Làm sao một công ty chỉ bán card màn hình lại có thể mạnh như v
 **Input:** Kịch bản
 
 **Công việc:**
-1. Chia kịch bản thành shots 4.0–7.0 giây
+1. Chia kịch bản thành Macro-Shot 12–18 giây (gom 2–4 câu thoại/cảnh)
 2. Mỗi shot có 1–3 visual changes
 3. Xác định background tone theo cảm xúc
 
@@ -226,7 +230,7 @@ Làm sao một công ty chỉ bán card màn hình lại có thể mạnh như v
 - `color_shift`: Thay đổi tông nền
 
 **Kiểm tra:**
-- [ ] Mean shot duration: 4.0–7.0s
+- [ ] Mean shot duration: 12–18s (macro-shot)
 - [ ] ≥ 1 visual change per shot
 - [ ] Background tone phản ánh cảm xúc
 
@@ -341,7 +345,7 @@ no gradients, no 3D shading, no photorealism, no extra fingers, no text artifact
 - Ghép: FFmpeg, CapCut, Premiere Pro
 
 **Kiểm tra:**
-- [ ] Loudness: -23 to -16 LUFS
+- [ ] Loudness: -14 LUFS (TP -1.0 dBTP)
 - [ ] True peak: ≤ -1 dBFS
 - [ ] Resolution: ≥ 720p
 - [ ] Frame rate: 24–30 fps
@@ -367,7 +371,7 @@ no gradients, no 3D shading, no photorealism, no extra fingers, no text artifact
 - [ ] Kết thúc có callback đến hook
 
 #### Visual QA
-- [ ] Mean shot duration: 4.0–7.0s
+- [ ] Mean shot duration: 12–18s (macro-shot)
 - [ ] ≥ 1 visual change per shot
 - [ ] Negative space: ≥ 50%
 - [ ] Elements per frame: ≤ 4
@@ -375,7 +379,7 @@ no gradients, no 3D shading, no photorealism, no extra fingers, no text artifact
 - [ ] Không vi phạm negative prompt
 
 #### Audio QA
-- [ ] Loudness: -23 to -16 LUFS
+- [ ] Loudness: -14 LUFS (TP -1.0 dBTP)
 - [ ] LRA: ≤ 6 LU
 - [ ] True peak: ≤ -1 dBFS
 - [ ] Speech time ratio: 70–85%
@@ -539,7 +543,7 @@ Và bây giờ, nó trị giá hơn 1 nghìn tỷ đô. Làm sao chuyện đó x
 - [ ] WPM: 160–200
 
 ### Sau khi render
-- [ ] Loudness: -23 to -16 LUFS
+- [ ] Loudness: -14 LUFS (TP -1.0 dBTP)
 - [ ] Shot duration: 4.0–7.0s
 - [ ] BGM: -16 to -24 dB
 - [ ] SFX: 6–12/phút

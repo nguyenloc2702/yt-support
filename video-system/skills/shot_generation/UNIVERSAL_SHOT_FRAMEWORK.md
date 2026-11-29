@@ -1,4 +1,8 @@
 # SƯỜN CHUNG GEN ẢNH / SHOT VIDEO — DÙNG CHO MỌI TÌNH HUỐNG
+
+> ⚠️ **Chuẩn hiện hành (2026-11-29):** Macro-Shot **12–18 giây**/cảnh · master **−14 LUFS** (TP −1.0 dBTP) · bed **−34 LUFS**, duck **−20 dB**, SFX **−15 dB** · đúng **1 chuyển động camera chậm**/shot (slow push-in / orbital pan / tilt).
+> Các số **4.0–7.0s** và **−18/−20 LUFS** còn trong tài liệu này là **số đo của kênh tham chiếu Crayon Capital**, KHÔNG phải chuẩn sản xuất của mình. Nguồn chuẩn: `config/audio_config.yaml`, `config/render_spec.yaml`, `skills/shot_generation/SKILL.md` v3.
+
 ## (UNIVERSAL SHOT FRAMEWORK v2)
 
 > **Tài liệu cốt lõi trong bộ Skill:** [`skills/shot_generation/`](SKILL.md) *(Tên gốc: `suon-chung-gen-anh-shot-video.md` - Bản v2)*  
@@ -562,7 +566,7 @@ Setting: [BỐI CẢNH 3 LỚP], [THỜI GIAN / KHÔNG KHÍ].
 Camera: [CỠ CẢNH], [GÓC MÁY], [MÁY ĐỨNG YÊN, chỉ nhân vật hoặc chữ cử động].
 Lighting: [ÁNH SÁNG]. Mood: [CẢM XÚC].
 [CHỮ TRÊN HÌNH, nếu có: loại chữ + vị trí + "TEXT" đúng chính tả].
-Duration: [5s / 10s]. Aspect ratio: [16:9].
+Duration: [12-18s]. Aspect ratio: [16:9].
 Smooth slow motion, stable final frame, one clear focal point.
 Negative: fast shaky camera, morphing face, changing outfit, changing crowd skin tone,
 extra limbs, distorted hands, realistic hands, flickering background,
@@ -580,7 +584,7 @@ starts typing on a computer, then stands up and raises both stick arms in celebr
 finally holds the celebrating pose and smiles at the camera.
 Setting: a small room with a wooden desk and a window, a repeated row of monitors behind,
 at night.
-Camera: medium shot, eye-level, static camera, character moves only.
+Camera: medium shot, eye-level, one slow continuous move (slow push-in / orbital pan / tilt), character moves inside the frame.
 Lighting: warm muted desk lamp from the left.
 Mood: excited, triumphant.
 Duration: 10s. Aspect ratio: 16:9.
@@ -611,7 +615,7 @@ fast camera, morphing face, realistic hands, crowded background.
 
 | Muốn hiệu ứng gì? | Viết đúng cụm này | Khi nào được dùng? |
 |---|---|---|
-| Giữ máy yên, chỉ nhân vật hoặc chữ cử động | static camera, character moves only | Mặc định cho mọi shot. Dùng trước, luôn đúng với khuôn. |
+| 1 chuyển động camera chậm, không cắt trong shot | slow push-in / orbital pan / tilt | Mặc định cho mọi macro-shot v3. `static camera` chỉ dùng cho shot kết thúc bằng thẻ chữ/số. |
 | Tiến lại gần nhân vật, ý vẫn là ý cũ | slow dolly-in, same idea, no new subject | Chỉ khi shot dài và cần nhấn mạnh dần, không dùng để giới thiệu ý mới. |
 | Lùi ra để lộ bối cảnh, ý vẫn là ý cũ | slow dolly-out, same idea, no new subject | Chỉ khi shot dài và cần mở khung, không dùng để chuyển đoạn. |
 | Quét ngang để giới thiệu bối cảnh | slow pan left / slow pan right | Chỉ dùng cho shot cảnh rộng mở đầu, và phải ghi rõ pan xong thì khung kết ổn định. Không dùng pan để thay cho một shot mới. |

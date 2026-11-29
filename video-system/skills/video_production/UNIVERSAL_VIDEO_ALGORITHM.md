@@ -1,4 +1,8 @@
 # UNIVERSAL_VIDEO_ALGORITHM
+
+> ⚠️ **Chuẩn hiện hành (2026-11-29):** Macro-Shot **12–18 giây**/cảnh · master **−14 LUFS** (TP −1.0 dBTP) · bed **−34 LUFS**, duck **−20 dB**, SFX **−15 dB** · đúng **1 chuyển động camera chậm**/shot (slow push-in / orbital pan / tilt).
+> Các số **4.0–7.0s** và **−18/−20 LUFS** còn trong tài liệu này là **số đo của kênh tham chiếu Crayon Capital**, KHÔNG phải chuẩn sản xuất của mình. Nguồn chuẩn: `config/audio_config.yaml`, `config/render_spec.yaml`, `skills/shot_generation/SKILL.md` v3.
+
 ## Thuật toán sản xuất video cuốn hút cho BẤT KỲ chủ đề
 
 > **Phiên bản:** `v1.0.0`
@@ -200,7 +204,7 @@ Loop 0: 00:18 → 19:00 - "Làm sao một người bị sa thải khỏi 2 công
 ```
 
 **Quy tắc:**
-- **Shot duration:** 4.0–7.0 giây (mean)
+- **Shot duration:** 12–18 giây/cảnh (macro-shot, 1 chuyển động chậm)
 - **Mỗi shot** phải có ít nhất 1 visual change
 - **Visual change types:**
   - `ken_burns_zoom` (1.05–1.15x)
@@ -211,7 +215,7 @@ Loop 0: 00:18 → 19:00 - "Làm sao một người bị sa thải khỏi 2 công
   - `color_shift` (thay đổi tông nền)
 
 **Kiểm tra:**
-- [ ] Mean shot duration: 4.0–7.0s
+- [ ] Mean shot duration: 12–18s (macro-shot)
 - [ ] ≥ 1 visual change per shot
 - [ ] Background tone phản ánh cảm xúc cảnh
 
@@ -256,7 +260,7 @@ Loop 0: 00:18 → 19:00 - "Làm sao một người bị sa thải khỏi 2 công
 ```
 
 **Quy tắc:**
-- **BGM volume:** -18 to -22 dB dưới voice
+- **BGM:** bed −34 LUFS (~20 dB dưới voice), duck −20 dB
 - **BGM mood shifts:** Phải đổi mood ở mỗi beat thay đổi
 - **SFX density:** 6–12 lần/phút
 - **SFX triggers:**
@@ -345,7 +349,7 @@ no gradients, no 3D shading, no photorealism, no extra fingers, no text artifact
 - [ ] Kết thúc có callback đến hook
 
 #### Visual QA
-- [ ] Mean shot duration: 4.0–7.0s
+- [ ] Mean shot duration: 12–18s (macro-shot)
 - [ ] ≥ 1 visual change per shot
 - [ ] Negative space: ≥ 50%
 - [ ] Elements per frame: ≤ 4
@@ -377,7 +381,7 @@ no gradients, no 3D shading, no photorealism, no extra fingers, no text artifact
 - [ ] Có callback đến hook
 
 ### ✅ Trước khi render
-- [ ] Mean shot duration: 4.0–7.0s
+- [ ] Mean shot duration: 12–18s (macro-shot)
 - [ ] ≥ 1 visual change per shot
 - [ ] Master Style Prompt đã áp dụng
 - [ ] Character Sheet (nếu có nhân vật)
