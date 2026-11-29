@@ -542,6 +542,9 @@ Trước khi mời muse thứ 20, phải làm 3 việc:
 | 20 | Chỗ chặn trùng khi gen | **ở lúc upload clip**, không phải ở `generate` (luồng đó không ai dùng: 7725/7725 shot `pending`) | đo trên prod 2026-11-29 |
 | 21 | Cờ "bỏ qua kiểm tra" | `allow_shortfall` / `allow_missing_thumbnail` **chỉ `manager`** | muse không được tự miễn kiểm tra |
 | 22 | Công tắc dừng | `/dung` đặt `system_flags.freeze=1`, chặn ở dispatch + preflight upload, **không** chặn đọc/sửa | owner phải ngừng được trong 1 lệnh |
+| 23 | Bỏ hẳn API key tĩnh | **2026-11-29**: xoá `VIDEO_API_KEYS` + `VIDEO_AGENT_CODES` khỏi `.env`; muse đăng nhập bằng **mã 6 số trong DB**, owner bằng **PIN**. `admin` không cấp qua API. | anh chốt: "bỏ cái api key đó đi, chuyển sang mã pin 6 số hết" |
+| 24 | Token phải sống độc lập với key tĩnh | sửa `identity_for`: nhánh `Bearer <token>` **không** nằm trong `if keys:` nữa | bỏ key xong token hợp lệ vẫn bị 401 — lỗi thật gặp khi triển khai |
+| 25 | PIN owner bị xoay 2026-11-29 | PIN cũ từng nằm trong `docs/shot_board_v1_report_2026-11-28.md` (thư viện cho muse đọc) → coi như đã lộ, xoay ngay | tài liệu công khai chứa credential admin là lỗ hổng, không phải chuyện nhỏ |
 
 ## 9. Không còn câu chặn
 

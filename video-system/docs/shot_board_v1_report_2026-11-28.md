@@ -8,14 +8,14 @@ Tài liệu này mô tả **cái đã làm**, **cái đã kiểm**, và **cái c
 
 ## 1. Trạng thái trong một khối
 
-| hạng mục | trạng thái |
-|---|---|
-| 15 finding của Review C | **7 xong** · 1 đang làm · 7 chưa nhận |
-| Endpoint board mới | 7 |
-| Test board (gated) | 20 — tất cả xanh |
-| Test toàn repo | 396 passed, 20 skipped |
-| Prod | đã deploy `d3bac84`, 4 danh tính muse đã bật |
-| Chặn việc dùng thật | **C-11** (không claim shot) |
+| hạng mục                | trạng thái                                   |
+| ----------------------- | -------------------------------------------- |
+| 15 finding của Review C | **7 xong** · 1 đang làm · 7 chưa nhận        |
+| Endpoint board mới      | 7                                            |
+| Test board (gated)      | 20 — tất cả xanh                             |
+| Test toàn repo          | 396 passed, 20 skipped                       |
+| Prod                    | đã deploy `d3bac84`, 4 danh tính muse đã bật |
+| Chặn việc dùng thật     | **C-11** (không claim shot)                  |
 
 ---
 
@@ -31,44 +31,44 @@ Nguyên tắc làm việc xuyên suốt: **nghiệm thu bằng test độc lập
 
 ### Endpoint
 
-| method | path | việc |
-|---|---|---|
-| `GET` | `/api/v1/todos/{id}/shots/next` | dispatch: `red_regen` → `empty_ready` → `waiting_review` → `missing_info` |
-| `GET` | `/api/v1/todos/{id}/shots/{index}` | chi tiết shot, `reviews[]` redact theo caller |
-| `POST` | `/api/v1/todos/{id}/shots/{index}/reviews` | chấm, server tự tính `score`/`verdict` |
-| `GET` | `/api/v1/agent/inbox` | tách `red_regen_shots[]` (của tôi) và `red_unclaimed[]` |
-| `GET` | `/api/v1/todos/{id}/board/summary` | header `Xanh n · Cũ (chưa chấm) n · Đỏ n` |
-| `POST` | `/api/v1/board/migrate-grandfathered` | migration C-6, idempotent |
-| `POST` | `/api/v1/todos/{id}/confirm-assemble` | + cổng assemble (C-6) |
+| method | path                                       | việc                                                                      |
+| ------ | ------------------------------------------ | ------------------------------------------------------------------------- |
+| `GET`  | `/api/v1/todos/{id}/shots/next`            | dispatch: `red_regen` → `empty_ready` → `waiting_review` → `missing_info` |
+| `GET`  | `/api/v1/todos/{id}/shots/{index}`         | chi tiết shot, `reviews[]` redact theo caller                             |
+| `POST` | `/api/v1/todos/{id}/shots/{index}/reviews` | chấm, server tự tính `score`/`verdict`                                    |
+| `GET`  | `/api/v1/agent/inbox`                      | tách `red_regen_shots[]` (của tôi) và `red_unclaimed[]`                   |
+| `GET`  | `/api/v1/todos/{id}/board/summary`         | header `Xanh n · Cũ (chưa chấm) n · Đỏ n`                                 |
+| `POST` | `/api/v1/board/migrate-grandfathered`      | migration C-6, idempotent                                                 |
+| `POST` | `/api/v1/todos/{id}/confirm-assemble`      | + cổng assemble (C-6)                                                     |
 
 ### Auth
 
-| method | path | việc |
-|---|---|---|
-| `POST` | `/api/v1/auth/login` | `{pin}` owner hoặc `{code}` agent → token |
-| `GET` | `/api/v1/auth/whoami` | agent tự kiểm identity + scope |
+| method | path                  | việc                                      |
+| ------ | --------------------- | ----------------------------------------- |
+| `POST` | `/api/v1/auth/login`  | `{pin}` owner hoặc `{code}` agent → token |
+| `GET`  | `/api/v1/auth/whoami` | agent tự kiểm identity + scope            |
 
 ---
 
 ## 4. Bảng 15 finding
 
-| # | Nội dung | Trạng thái |
-|---|---|---|
-| C-1 | Server tính `score`/`verdict` từ `defect_codes` | ✅ xong, nghiệm thu |
-| C-2 | Vòng đỏ → `regen_brief` → gen lại có ràng buộc | ✅ xong, nghiệm thu |
-| C-3 | Dispatch bỏ `red_unreviewed`, thêm `red_regen` scoped theo caller | ✅ xong, nghiệm thu |
-| C-4 | Chấm mù chặn ở tầng API (redact theo caller) | ✅ xong, nghiệm thu |
-| C-5 | Chống lách "upload hộ" bằng `declared_generator` | ✅ xong, nghiệm thu |
-| C-6 | `grandfathered` cho video trước ngày bật board | ✅ xong, nghiệm thu |
-| C-7 | Tier review | 🔄 đang làm — thu hẹp còn "thứ tự ưu tiên" |
-| C-8 | Owner là nút thắt: takeover + claim treo | ❌ chưa nhận |
-| C-9 | Duration: cắt ở server thay vì từ chối | ❌ chưa nhận |
-| C-10 | Assemble tạo build bất biến | ❌ chưa nhận |
-| C-11 | `shots/next` phải claim luôn | ❌ **chưa nhận — đang chặn việc chạy nhiều agent** |
-| C-12 | Thống kê lỗi theo loại shot | ❌ chưa nhận |
-| C-13 | `Idempotency-Key` cho mọi mutation | ✅ xong, nghiệm thu |
-| C-14 | Endpoint preview để review không phải tải MP4 | ❌ chưa nhận |
-| C-15 | Vặt — sửa luôn | ❌ chưa nhận |
+| #    | Nội dung                                                          | Trạng thái                                        |
+| ---- | ----------------------------------------------------------------- | ------------------------------------------------- |
+| C-1  | Server tính `score`/`verdict` từ `defect_codes`                   | ✅ xong, nghiệm thu                                |
+| C-2  | Vòng đỏ → `regen_brief` → gen lại có ràng buộc                    | ✅ xong, nghiệm thu                                |
+| C-3  | Dispatch bỏ `red_unreviewed`, thêm `red_regen` scoped theo caller | ✅ xong, nghiệm thu                                |
+| C-4  | Chấm mù chặn ở tầng API (redact theo caller)                      | ✅ xong, nghiệm thu                                |
+| C-5  | Chống lách "upload hộ" bằng `declared_generator`                  | ✅ xong, nghiệm thu                                |
+| C-6  | `grandfathered` cho video trước ngày bật board                    | ✅ xong, nghiệm thu                                |
+| C-7  | Tier review                                                       | 🔄 đang làm — thu hẹp còn "thứ tự ưu tiên"        |
+| C-8  | Owner là nút thắt: takeover + claim treo                          | ❌ chưa nhận                                       |
+| C-9  | Duration: cắt ở server thay vì từ chối                            | ❌ chưa nhận                                       |
+| C-10 | Assemble tạo build bất biến                                       | ❌ chưa nhận                                       |
+| C-11 | `shots/next` phải claim luôn                                      | ❌ **chưa nhận — đang chặn việc chạy nhiều agent** |
+| C-12 | Thống kê lỗi theo loại shot                                       | ❌ chưa nhận                                       |
+| C-13 | `Idempotency-Key` cho mọi mutation                                | ✅ xong, nghiệm thu                                |
+| C-14 | Endpoint preview để review không phải tải MP4                     | ❌ chưa nhận                                       |
+| C-15 | Vặt — sửa luôn                                                    | ❌ chưa nhận                                       |
 
 ---
 
@@ -133,23 +133,23 @@ Mọi mutation đi qua `_idempotent_call`, scope theo `identity:key`. Replay tr�
 
 ## 6. Mã lỗi mới
 
-| HTTP | code | khi nào |
-|---|---|---|
-| 422 | `client_score_rejected` | body review còn field `score` |
-| 422 | `regen_brief_required` | `verdict=fail` thiếu `regen_brief` |
-| 422 | `brief_required` | upload shot đỏ thiếu `addresses_review_id` |
-| 422 | `stale_brief` | `addresses_review_id` không còn hiệu lực |
-| 422 | `invalid_defect_code` | code không có trong bảng §4.2 |
-| 422 | `idempotency_key_reused` | cùng key, khác method/path/body |
-| 409 | `must_change_staging` | upload lần ≥3, staging không đổi, lỗi trùng |
-| 409 | `idempotency_key_conflict` | cùng key, khác caller |
-| 409 | `idempotency_in_progress` | request cùng key đang chạy |
-| 409 | `already_reviewed` | đã chấm version này rồi |
-| 409 | `stale_video_hash` | `reviewed_video_hash` không khớp |
-| 403 | `self_review` | người chấm là người gen hoặc người upload |
-| 404 | `shot_not_found` | shot không tồn tại (không phải `todo item not found`) |
-| 409 | `assemble_blocked_red` | còn shot đỏ |
-| 409 | `assemble_blocked_unreviewed` | video mới chưa xanh |
+| HTTP | code                          | khi nào                                               |
+| ---- | ----------------------------- | ----------------------------------------------------- |
+| 422  | `client_score_rejected`       | body review còn field `score`                         |
+| 422  | `regen_brief_required`        | `verdict=fail` thiếu `regen_brief`                    |
+| 422  | `brief_required`              | upload shot đỏ thiếu `addresses_review_id`            |
+| 422  | `stale_brief`                 | `addresses_review_id` không còn hiệu lực              |
+| 422  | `invalid_defect_code`         | code không có trong bảng §4.2                         |
+| 422  | `idempotency_key_reused`      | cùng key, khác method/path/body                       |
+| 409  | `must_change_staging`         | upload lần ≥3, staging không đổi, lỗi trùng           |
+| 409  | `idempotency_key_conflict`    | cùng key, khác caller                                 |
+| 409  | `idempotency_in_progress`     | request cùng key đang chạy                            |
+| 409  | `already_reviewed`            | đã chấm version này rồi                               |
+| 409  | `stale_video_hash`            | `reviewed_video_hash` không khớp                      |
+| 403  | `self_review`                 | người chấm là người gen hoặc người upload             |
+| 404  | `shot_not_found`              | shot không tồn tại (không phải `todo item not found`) |
+| 409  | `assemble_blocked_red`        | còn shot đỏ                                           |
+| 409  | `assemble_blocked_unreviewed` | video mới chưa xanh                                   |
 
 ---
 
@@ -157,12 +157,12 @@ Mọi mutation đi qua `_idempotent_call`, scope theo `identity:key`. Replay tr�
 
 ### Bốn scope
 
-| scope | quyền |
-|---|---|
-| `read` | xem |
-| `ingest` | upload, chấm, nhận việc |
+| scope     | quyền                                     |
+| --------- | ----------------------------------------- |
+| `read`    | xem                                       |
+| `ingest`  | upload, chấm, nhận việc                   |
 | `manager` | như ingest + **thấy điểm của người khác** |
-| `admin` | tất cả |
+| `admin`   | tất cả                                    |
 
 `manager` không phải admin thu nhỏ — nó chỉ mở đúng phần "nhìn thấy điểm", thứ worker không được thấy vì thấy trước khi chấm là mất chấm mù.
 
@@ -177,15 +177,16 @@ VIDEO_API_KEYS=owner:admin,muse-gen-1:ingest
 #   Authorization: Bearer muse-gen-1:ingest -> 401
 ```
 
-**Mã 6 số** (`VIDEO_AGENT_CODES`) cho người:
+**Mã 6 số** — từ 2026-11-29 nằm trong bảng `muse_identities` (DB), `.env` không còn mã.
+Ví dụ định dạng (giá trị thật KHÔNG ghi vào tài liệu):
 
 ```bash
-VIDEO_AGENT_CODES=997220:owner:admin,997221:muse-boss:manager,997222:muse-gen-1:ingest
+VIDEO_AGENT_CODES=<ma-owner>:owner:admin,<ma-boss>:muse-boss:manager,<ma-muse-1>:muse-gen-1:ingest
 ```
 
 ```bash
 curl -X POST https://vidfac.gacdero.vn/api/v1/auth/login \
-  -H "Content-Type: application/json" -d '{"code":"997222"}'
+  -H "Content-Type: application/json" -d '{"code":"<MÃ 6 SỐ CỦA MUSE>"}'
 # -> {"identity":"muse-gen-1","scope":"ingest","token":"<exp>.<identity>.<scope>.<mac>", ...}
 ```
 
@@ -227,6 +228,7 @@ Push `main` là deploy: `.github/workflows/deploy.yml` chạy ruff + pytest, r�
 
 Biến môi trường nằm ở **`/opt/video-system/.env`** (unit dùng `EnvironmentFile`). Không đưa secret vào git.
 
+
 Thứ tự bật board cho job thật:
 
 1. Cấp đủ key/mã trong `.env`, restart, kiểm `/api/v1/health`.
@@ -240,16 +242,16 @@ Thứ tự bật board cho job thật:
 
 ## 10. Còn thiếu
 
-| việc | vì sao quan trọng |
-|---|---|
-| **C-11 claim khi `shots/next`** | **Chặn việc chạy nhiều agent.** `next_shot` hiện chỉ đọc: 4 agent cùng gọi sẽ nhận cùng một shot và gen trùng. `claimed_by`/`claim_lease_until` có trong schema nhưng không chỗ nào ghi. |
-| C-8 takeover + claim treo | Không có C-11 thì C-8 chưa có nghĩa |
-| C-9 duration | Cắt ở server thay vì từ chối |
-| C-10 build bất biến | Assemble hiện ghi đè |
-| C-12 thống kê lỗi theo loại shot | Chỗ board "học" |
-| C-14 endpoint preview | Review không phải tải MP4 |
-| C-15 vặt | |
-| C-7 tier | Đang làm, đã thu hẹp còn "thứ tự ưu tiên" — **không** hạ số review |
+| việc                             | vì sao quan trọng                                                                                                                                                                        |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **C-11 claim khi `shots/next`**  | **Chặn việc chạy nhiều agent.** `next_shot` hiện chỉ đọc: 4 agent cùng gọi sẽ nhận cùng một shot và gen trùng. `claimed_by`/`claim_lease_until` có trong schema nhưng không chỗ nào ghi. |
+| C-8 takeover + claim treo        | Không có C-11 thì C-8 chưa có nghĩa                                                                                                                                                      |
+| C-9 duration                     | Cắt ở server thay vì từ chối                                                                                                                                                             |
+| C-10 build bất biến              | Assemble hiện ghi đè                                                                                                                                                                     |
+| C-12 thống kê lỗi theo loại shot | Chỗ board "học"                                                                                                                                                                          |
+| C-14 endpoint preview            | Review không phải tải MP4                                                                                                                                                                |
+| C-15 vặt                         |                                                                                                                                                                                          |
+| C-7 tier                         | Đang làm, đã thu hẹp còn "thứ tự ưu tiên" — **không** hạ số review                                                                                                                       |
 
 **C-7 đã chốt:** cờ xanh luôn cần **2 agent khác nhau** chấm đạt và kí, không ai là người gen/upload. Tier không được hạ số này, nên C-7 không còn là công cụ giảm tải — 1155 lượt review cho 385 shot là cố định. Cách duy nhất giảm là C-6 `grandfathered`.
 
@@ -271,15 +273,15 @@ Thứ tự bật board cho job thật:
 
 ## 12. Lịch sử commit
 
-| commit | nội dung |
-|---|---|
-| `a2653a3` | C-3 dispatch + C-1 điểm server tính |
-| `21ff76c` | preflight upload, `shot_not_found`, C-2, C-13 |
-| `b70d9bd` | `_idempotent_hit` (bị thay ở `30a381b`) |
+| commit    | nội dung                                           |
+| --------- | -------------------------------------------------- |
+| `a2653a3` | C-3 dispatch + C-1 điểm server tính                |
+| `21ff76c` | preflight upload, `shot_not_found`, C-2, C-13      |
+| `b70d9bd` | `_idempotent_hit` (bị thay ở `30a381b`)            |
 | `30a381b` | sửa: preflight sau claim, đọc media trong callback |
-| `03a931a` | C-4 redact + C-6 `grandfathered` |
-| `a4c8147` | scope `manager` |
-| `d3bac84` | mã 6 số → token, `/auth/whoami` |
-| `104096e` | `tools/muse_agent.py` + sửa tài liệu Bearer |
+| `03a931a` | C-4 redact + C-6 `grandfathered`                   |
+| `a4c8147` | scope `manager`                                    |
+| `d3bac84` | mã 6 số → token, `/auth/whoami`                    |
+| `104096e` | `tools/muse_agent.py` + sửa tài liệu Bearer        |
 
 Tài liệu liên quan: `plans/team/review_c_shot_board_v1.md` (15 finding), `plans/team/board_roles.md` (cấp key), `plans/team/tranche3_c4_c6_c7_design.md` (quyết định C-7), `plans/team/handoff/` (kênh bàn giao).

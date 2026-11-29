@@ -47,7 +47,7 @@
 
 ## 2. Bạn là ai — đăng nhập
 
-Mỗi muse có **một mã 6 số riêng**. Không dùng chung, không dùng PIN owner (`997220`) — PIN là quyền `admin`, dùng nó là vi phạm hợp đồng.
+Mỗi muse có **một mã 6 số riêng**. Không dùng chung, **không dùng PIN owner** — PIN là quyền `admin`, dùng nó là vi phạm hợp đồng.
 
 ```bash
 # Lấy token (đổi lấy token dài, mã 6 số không dùng trực tiếp làm API key)
