@@ -1310,11 +1310,6 @@ function renderShortDetailPage(short) {
         <input type="file" id="shortDetailUploadInput" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" class="hidden" onchange="uploadExistingShortVideo('${esc(id)}', this)"/>
         <button type="button" class="btn-xs btn-primary" onclick="document.getElementById('shortDetailUploadInput').click()">📤 Upload MP4</button>
       </div>
-      ${short.audio_asset_id ? `
-        <div style="margin-top:10px">
-          <div style="font-size:11.5px;font-weight:600;color:var(--fg-muted);margin-bottom:4px">Voice đọc (${esc((short.lang || 'vi').toUpperCase())})</div>
-          <audio controls preload="none" src="/api/v1/shorts/${esc(id)}/audio" style="width:100%;height:36px"></audio>
-        </div>` : ''}
     </section>
 
     <section class="panel">
@@ -1344,6 +1339,37 @@ function renderShortDetailPage(short) {
       ` : '<div style="font-size:12px;color:var(--fg-muted)">Chưa có scene nào.</div>'}
     </section>`;
 
+  // Voice luôn hiện thành panel riêng ngay trên cùng — trước đây nhét 36px ở đáy
+  // khung 9:16, preload="none" nên trông như chưa có audio dù file đã sẵn sàng.
+  const voiceDur = Number(short.duration_s || 0);
+  const voiceDurLabel = voiceDur > 0
+    ? `${Math.floor(voiceDur / 60)}:${String(Math.round(voiceDur % 60)).padStart(2, '0')}`
+    : '';
+  const voiceHtml = short.audio_asset_id ? `
+    <section class="panel" id="shortVoicePanel">
+      <div class="panel-header">
+        <div>
+          <h3 class="panel-title">Voice đọc — ${esc((short.lang || 'vi').toUpperCase())}
+            ${voiceDur > 0 ? `<span class="pill pill-ghost mono">${voiceDurLabel} · ${voiceDur.toFixed(2)}s</span>` : ''}
+            <span class="pill pill-ghost">${ownerAudio ? 'Audio owner' : 'TTS'}</span>
+          </h3>
+          <div class="panel-subtitle">Audio đã sẵn sàng — bấm play để nghe trước khi duyệt ảnh / phát hành job.</div>
+        </div>
+        <div class="todo-actions">
+          <a class="btn btn-sm" href="/api/v1/shorts/${esc(id)}/audio?download=true" download>Tải WAV</a>
+        </div>
+      </div>
+      <audio id="shortVoicePlayer" controls preload="metadata" src="/api/v1/shorts/${esc(id)}/audio" style="width:100%;height:44px"></audio>
+    </section>` : `
+    <section class="panel" id="shortVoicePanel">
+      <div class="panel-header">
+        <div>
+          <h3 class="panel-title">Voice đọc — chưa có</h3>
+          <div class="panel-subtitle">Chưa có audio cho short này. Bấm "Tạo Voice &amp; Ảnh" bên dưới để gen.</div>
+        </div>
+      </div>
+    </section>`;
+
   page.innerHTML = `
     <nav class="detail-page-nav" aria-label="Điều hướng Short">
       <div class="detail-nav-left">
@@ -1361,6 +1387,7 @@ function renderShortDetailPage(short) {
       </div>
     </nav>
     ${publishHtml}
+    ${voiceHtml}
     <div class="shorts-layout">
       <div>${scriptEdHtml}${agentJobHtml}</div>
       <div class="phone-side">${phoneHtml}</div>
