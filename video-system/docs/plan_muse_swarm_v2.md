@@ -246,6 +246,25 @@ Migration: thêm cột `NULL`-able + backfill `script_status='approved'` cho job
 | 9 item long-form (`itm_*`) | ~1.2 GB | giữ clip của job đang chạy, xoá `videos/` của job đã export |
 | `exports/` các short | 520 MB | giữ 1 MP4/short, xoá bản cũ |
 
+### "Giữ 30 ngày" nghĩa là gì — KHÔNG phải xoá job
+
+Job (row trong DB, kịch bản, lịch sử duyệt, audio, phụ đề) **giữ vĩnh viễn**. Chỉ **file nặng** bị dọn, và chỉ sau khi đã có bản trên Drive.
+
+| Loại | Giữ local | Sau đó |
+|---|---|---|
+| Row DB: job, script, phiếu duyệt, comment | **vĩnh viễn** | — |
+| `script`, phụ đề, `audio` (vài MB) | **vĩnh viễn** | — |
+| `final.mp4` short (~**27 MB**/cái, đo 19 file = 520 MB) | **30 ngày** | archive Drive → xoá local |
+| `final_en.mp4` video dài (~200–400 MB) | **30 ngày** | archive Drive → xoá local |
+| Clip thô `videos/` của job đã export (đo 358 MB) | **7 ngày** sau export | archive Drive → xoá local |
+| `article_images/` (ảnh bài báo) | **0 ngày** — xoá ngay sau render | không cần archive, cào lại được |
+| Bản export cũ / clip `superseded` | **0 ngày** | xoá |
+| Thư mục mồ côi (không còn row DB) | xoá ngay | — |
+
+**Job đang chạy** (`todo`, `generating`, `assembling`) — **không đụng gì**, vì ráp video cần clip nằm local.
+
+Với 100 short/tháng: 100 × 27 MB ≈ **2,7 GB/tháng** tồn local nếu giữ final 30 ngày — vừa với 6,6 GB hiện có, miễn là clip thô và `article_images` bị dọn đúng hạn. Nếu giữ final vĩnh viễn thì mỗi tháng cộng 2,7 GB và sẽ đầy trong ~2 tháng.
+
 **Đường đi đúng:** `article_images` + clip thô **archive lên Drive rồi xoá local** (không xoá trần), giữ lại `final.mp4` + `audio` + `script` để còn đăng lại/sửa sub.
 
 **Lỗi đang có:** 13 item báo `gdrive_status='synced'` nhưng `purged_bytes` tổng = **0** — tức là sync xong **không xoá gì**. Thêm 2 item `auth_expired`, 5 `error`. Cơ chế có nhưng chưa chạy đúng, phải sửa trước khi tin vào nó.
