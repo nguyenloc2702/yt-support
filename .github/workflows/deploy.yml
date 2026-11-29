@@ -81,12 +81,17 @@ jobs:
               # without these rsyncs, new UI/config never reaches production.
               rsync -a /opt/support-video-edit/video-system/frontend/ /opt/video-system/frontend/
               rsync -a /opt/support-video-edit/video-system/config/ /opt/video-system/config/
-              rsync -a /opt/support-video-edit/video-system/read_me/ /opt/video-system/read_me/
+              rsync -a --delete /opt/support-video-edit/video-system/read_me/ /opt/video-system/read_me/
               # skills/ la payload agent thuc su doc (skill_bundle nap cay nay).
               # Thieu buoc nay thi SKILL.md tren prod dung yen o ban cu du repo da
               # sua -> agent van doc huong dan da bi thay the. --delete de file da
               # loai khoi repo cung bien mat khoi prod (nguon: _archive/removed-*).
               rsync -a --delete /opt/support-video-edit/video-system/skills/ /opt/video-system/skills/
+              # docs/ la nguon cua alias "docs" trong thu vien tri thuc (xem
+              # knowledge_sources). Khong sync thi thu vien phuc vu ban docs cu
+              # tren dia ma khong ai biet -> drift am tham. --delete de file da
+              # loai khoi repo cung bien mat (nguon: _archive/removed-*).
+              rsync -a --delete /opt/support-video-edit/video-system/docs/ /opt/video-system/docs/
               rsync -a /opt/support-video-edit/video-system/AGENT_API_GUIDE.md /opt/video-system/AGENT_API_GUIDE.md
               rsync -a /opt/support-video-edit/video-system/KNOWLEDGE_AGENT_CONTRACT.md /opt/video-system/KNOWLEDGE_AGENT_CONTRACT.md
               if [ -x /opt/video-system/.venv/bin/pip ]; then
