@@ -861,7 +861,8 @@ class TodoService:
                 "on_screen_type, beat_type, voice, generator, "
                 "audio_start_sec, audio_end_sec, "
                 "agent_checked, generated_duration_sec, agent_note, "
-                "board_status, grandfathered, video_version, declared_generator, uploaded_by "
+                "board_status, grandfathered, video_version, declared_generator, uploaded_by, "
+                "COALESCE(priority,0) AS priority "
                 "FROM shots WHERE item_id=? AND status != 'superseded' ORDER BY index_num ASC",
                 (item_id,),
             )
