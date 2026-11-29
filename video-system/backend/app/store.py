@@ -714,6 +714,22 @@ CREATE TABLE IF NOT EXISTS muse_rate_events (
 );
 CREATE INDEX IF NOT EXISTS idx_muse_rate_events
   ON muse_rate_events(identity, action, at);
+
+-- Cảnh báo muse treo. UNIQUE(identity, episode_started) chính là bộ chống
+-- spam: mỗi "đợt im lặng" (bắt đầu từ lần báo danh cuối) chỉ ghi 1 row, quét
+-- lại 100 lần vẫn 1 row ⇒ gửi Telegram đúng 1 lần, và restart không gửi lại.
+CREATE TABLE IF NOT EXISTS muse_alerts (
+  id TEXT PRIMARY KEY,
+  identity TEXT NOT NULL,
+  episode_started REAL NOT NULL,   -- = last_seen lúc phát hiện treo
+  age_sec REAL NOT NULL,
+  item_id TEXT,
+  shot_index INTEGER,
+  created_at REAL NOT NULL,
+  acked_at REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_muse_alerts_episode
+  ON muse_alerts(identity, episode_started);
 """
 
 _ITEM_MIGRATION_COLS = [

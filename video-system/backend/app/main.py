@@ -28,6 +28,7 @@ from . import service_flags
 from . import service_muse_identity
 from .service_muse_identity import MuseIdentityError
 from . import service_muse_presence as presence
+from . import service_muse_alert as muse_alert
 from . import service_rate_limit as ratelimit
 from .service_rate_limit import RateLimitError
 from .service_script_gate import ScriptGateError, script_summary as gate_script_summary
@@ -170,6 +171,8 @@ def _start_news_scheduler() -> None:
     webhooks.start_retry_worker(60)
     # Short treo: quét + đóng short kẹt ở queued/producing/scripted (mặc định bật)
     start_watchdog_scheduler(store)
+    # Cảnh báo muse treo: quét mỗi 5 phút, gửi Telegram 1 lần/đợt im lặng.
+    muse_alert.start_alert_scheduler(store)
 
 # -- Web PIN gate (chặn mọi request không có session/bearer hợp lệ) -----------
 # Mở: health, 3 endpoint auth/*, OPTIONS (preflight), "/favicon.ico", và "/" (shell HTML chứa
@@ -1715,6 +1718,48 @@ async def post_muse_heartbeat(request: Request):
     # Heartbeat KHÔNG bị rate-limit chặn (chặn = mất tín hiệu sống), chỉ đếm.
     _rate_record(caller, "heartbeat")
     return {"ok": True, **result}
+
+
+@app.get("/api/v1/muse/alerts")
+def get_muse_alerts(request: Request = None, limit: int = 50):
+    """Lịch sử cảnh báo muse treo (mới nhất trước)."""
+    auth.require(request, "manager")
+    return {"alerts": muse_alert.recent_alerts(store, limit)}
+
+
+@app.post("/api/v1/muse/alerts/scan")
+async def scan_muse_alerts(request: Request):
+    """Quét ngay (nút "Quét ngay" trên dashboard + test tay).
+
+    `threshold_sec` trong body là tuỳ chọn, chỉ để thử nghiệm; bỏ trống thì lấy
+    env/mặc định. Không bao giờ ném vì lỗi gửi Telegram.
+    """
+    auth.require(request, "manager")
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    threshold = payload.get("threshold_sec")
+    if threshold is not None:
+        try:
+            threshold = int(threshold)
+        except (TypeError, ValueError):
+            raise ApiError(422, "`threshold_sec` phải là số nguyên.", "validation_error")
+    return await run_in_threadpool(
+        muse_alert.scan_and_alert, store, threshold_sec=threshold)
+
+
+@app.post("/api/v1/muse/alerts/{alert_id}/ack")
+def ack_muse_alert(alert_id: str, request: Request):
+    """Đánh dấu đã xử lý. Gọi lại nhiều lần vẫn 200 (dashboard có thể double-click)."""
+    auth.require(request, "manager")
+    caller, _ = auth.identity_for(request)
+    try:
+        return {"ok": True, "alert": muse_alert.ack_alert(store, alert_id, caller)}
+    except muse_alert.MuseAlertError as e:
+        raise ApiError(e.status_code, e.message, e.code)
 
 
 @app.get("/api/v1/muse/live")
