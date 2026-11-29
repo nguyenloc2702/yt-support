@@ -15,10 +15,12 @@ import hmac
 import logging
 import os
 import re
+import threading
 import time
 
 from fastapi import HTTPException, Request
 
+from . import service_muse_identity
 from .config import agent_codes, api_keys, session_secret, web_pin
 
 log = logging.getLogger("video-system.auth")
@@ -33,6 +35,41 @@ SESSION_COOKIE = "vs_session"
 SESSION_TTL_SEC = 30 * 24 * 3600  # 30 ngày
 PIN_MAX_FAILS = 5
 PIN_LOCKOUT_SEC = 60
+
+_identity_store = None
+_identity_store_lock = threading.Lock()
+_bound_store = None  # app store, do main.py gán lúc import — xem bind_store()
+
+
+def identity_store():
+    """Store riêng cho đường login (tra `muse_identities`).
+
+    Không import `main` để tránh vòng import; mở đúng file SQLite của app nên
+    thấy ngay row do route tạo. Cache theo path để test đổi VIDEO_DATA_DIR vẫn đúng.
+    """
+    from .config import db_path
+    from .store import SQLiteStore
+
+    global _identity_store
+    path = db_path()
+    with _identity_store_lock:
+        if _identity_store is None or _identity_store.path != path:
+            _identity_store = SQLiteStore(path)
+        return _identity_store
+
+
+def bind_store(store) -> None:
+    """Gán store THẬT của app để tra `muse_identities`.
+
+    Vì sao không tự mở theo `db_path()`: `db_path()` đọc env tại thời điểm gọi,
+    còn app đã tạo `store` từ `db_path()` lúc import. Chỉ cần một chỗ đổi
+    `VIDEO_DATA_DIR` sau đó (test import lại `tests.conftest`, hay bất kỳ ai
+    set env) là hai bên trỏ vào **hai file SQLite khác nhau** — tạo muse ở file
+    này, đăng nhập tra ở file kia, và triệu chứng là "mã đúng mà báo sai".
+    Bind một lần, hết đường lệch.
+    """
+    global _bound_store
+    _bound_store = store
 
 
 class Auth:
@@ -145,6 +182,10 @@ class WebAuth:
     def login_with_code(self, code: str, ip: str) -> tuple[str, str]:
         """Đổi mã 6 số của agent lấy (identity, scope). Sai thì 401, khoá theo IP.
 
+        Thứ tự: **DB trước (`muse_identities`, active=1), env sau
+        (`VIDEO_AGENT_CODES`)**. Env vẫn phải chạy vì muse-gen-1..4 đang sản
+        xuất bằng mã cũ. Khoá 5 lần sai giữ nguyên, áp cho cả hai đường.
+
         Mã 6 số chỉ 10^6 tổ hợp, nên khoá sau 5 lần sai là bắt buộc — không có
         nó thì một script dò hết bảng mã trong vài phút.
         """
@@ -154,12 +195,38 @@ class WebAuth:
             wait = int(entry[1] - now_ts) + 1
             raise HTTPException(429, f"Nhập sai quá nhiều lần — thử lại sau {wait}s")
 
-        match = agent_codes().get((code or "").strip())
+        code = (code or "").strip()
+        muse = self._db_identity(code)
+        if muse:
+            self._fails.pop(ip, None)
+            return (muse["name"], muse["scope"])
+
+        match = agent_codes().get(code)
         if not match:
             self._register_fail(ip, now_ts)
             return ("", "")  # không tới được: _register_fail luôn ném
         self._fails.pop(ip, None)
         return match
+
+    @staticmethod
+    def _db_identity(code: str) -> dict | None:
+        """Muse đang hoạt động khớp mã, hoặc None.
+
+        Lỗi DB (khoá tạm, bảng chưa có) không được làm sập đường đăng nhập env
+        đang chạy production — log rồi coi như không khớp.
+        """
+        if not code:
+            return None
+        try:
+            store = _bound_store if _bound_store is not None else identity_store()
+            muse = service_muse_identity.find_active_by_code(store, code)
+            if muse:
+                service_muse_identity.touch_login(store, muse["id"])
+            return muse
+        except Exception:  # noqa: BLE001 — fallback env, không nuốt lỗi âm thầm
+            log.warning("muse identity lookup failed — falling back to env codes",
+                        exc_info=True)
+            return None
 
     def _register_fail(self, ip: str, now_ts: float) -> None:
         entry = self._fails.setdefault(ip, [0, 0.0])

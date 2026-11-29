@@ -25,7 +25,11 @@ from starlette.concurrency import run_in_threadpool
 
 from . import domain
 from . import service_flags
-from .auth import SESSION_COOKIE, SESSION_TTL_SEC, Auth, webauth
+from . import service_muse_identity
+from .service_muse_identity import MuseIdentityError
+from .service_short_watchdog import find_stuck as short_find_stuck
+from .service_short_watchdog import start_watchdog_scheduler
+from .auth import SESSION_COOKIE, SESSION_TTL_SEC, Auth, bind_store, webauth
 from .config import db_path, data_dir, RENDER_SPEC, AUDIO_CONFIG, REPO_ROOT
 from .pipeline_en.script_generator_en import llm_status
 from .providers import AdapterNotConfigured, registry
@@ -96,6 +100,9 @@ app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5)
 FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
 app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 store = SQLiteStore(db_path())
+# Login phải tra `muse_identities` trên ĐÚNG store này. Không để auth tự mở
+# theo db_path() — env đổi sau lúc import là hai bên trỏ hai file khác nhau.
+bind_store(store)
 items = ItemService(store)
 chat = ChatService(store)
 briefs = BriefService(store)
@@ -155,6 +162,8 @@ def _start_news_scheduler() -> None:
     agreement_notifier.start_sweeper(30)
     # Webhook: gửi lại delivery đã tới hạn (backoff theo BACKOFF trong webhooks.py)
     webhooks.start_retry_worker(60)
+    # Short treo: quét + đóng short kẹt ở queued/producing/scripted (mặc định bật)
+    start_watchdog_scheduler(store)
 
 # -- Web PIN gate (chặn mọi request không có session/bearer hợp lệ) -----------
 # Mở: health, 3 endpoint auth/*, OPTIONS (preflight), "/favicon.ico", và "/" (shell HTML chứa
@@ -1588,6 +1597,71 @@ def get_muse_scoreboard(days: int = 7, request: Request = None):
     for s in rows.values():
         s["reject_rate"] = round(s["fails_received"] / s["uploads"], 3) if s["uploads"] else None
     return {"days": days, "identities": sorted(rows.values(), key=lambda x: -x["uploads"])}
+
+
+# -- Muse identities: danh tính DB, mỗi muse một mã 6 số thu hồi được (Phase 0) --
+
+@app.get("/api/v1/muse/identities")
+def list_muse_identities(request: Request = None):
+    """Danh sách muse. Không bao giờ trả `code_hash` — chỉ trạng thái + mốc thời gian."""
+    auth.require(request, "manager")
+    return {"identities": service_muse_identity.list_identities(store)}
+
+
+@app.post("/api/v1/muse/identities")
+async def create_muse_identity(request: Request):
+    """Tạo muse mới. `code` trả về đúng một lần — không đọc lại được nữa."""
+    auth.require(request, "manager")
+    caller, _ = auth.identity_for(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        raise ApiError(422, "Invalid JSON payload", "validation_error")
+    if not isinstance(payload, dict):
+        raise ApiError(422, "Body phải là JSON object.", "validation_error")
+    try:
+        identity, code = service_muse_identity.create_identity(
+            store,
+            payload.get("name"),
+            scope=payload.get("scope") or "ingest",
+            note=payload.get("note"),
+            actor=caller,
+        )
+    except MuseIdentityError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+    return {"identity": identity, "code": code}
+
+
+@app.post("/api/v1/muse/identities/{identity_id}/revoke")
+def revoke_muse_identity(identity_id: str, request: Request = None):
+    """Thu hồi: lần đăng nhập kế tiếp bằng mã cũ fail ngay."""
+    auth.require(request, "manager")
+    caller, _ = auth.identity_for(request)
+    try:
+        identity = service_muse_identity.revoke_identity(store, identity_id, caller)
+    except MuseIdentityError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+    return {"identity": identity}
+
+
+@app.post("/api/v1/muse/identities/{identity_id}/rotate")
+def rotate_muse_identity_code(identity_id: str, request: Request = None):
+    """Xoay mã: mã cũ chết ngay, mã mới trả về đúng một lần. Không bật lại muse đã thu hồi."""
+    auth.require(request, "manager")
+    caller, _ = auth.identity_for(request)
+    try:
+        identity, code = service_muse_identity.rotate_code(store, identity_id, caller)
+    except MuseIdentityError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+    return {"identity": identity, "code": code}
+
+
+@app.get("/api/v1/muse/stuck-shorts")
+def get_stuck_shorts(request: Request = None):
+    """Short đang kẹt (chỉ đọc). Watchdog tự đóng theo TTL, endpoint này để owner
+    thấy trước khi nó đóng — và để kiểm chứng watchdog không bắt nhầm short khoẻ."""
+    auth.require(request, "manager")
+    return {"stuck": short_find_stuck(store)}
 
 
 @app.get("/api/v1/board/defect-codes")

@@ -654,6 +654,23 @@ CREATE TABLE IF NOT EXISTS system_flags (
   updated_by TEXT,
   updated_at REAL NOT NULL
 );
+
+-- Danh tinh muse trong DB (Phase 0 cua plan muse swarm): moi muse mot ma 6 so
+-- rieng, thu hoi duoc. `code_hash` la HMAC-SHA256(session_secret(), code) chu
+-- KHONG phai sha256(code) — 10^6 ma nen hash tran bi dao nguoc trong vai giay.
+CREATE TABLE IF NOT EXISTS muse_identities (
+  id TEXT PRIMARY KEY,            -- mus_<8 hex>
+  name TEXT NOT NULL UNIQUE,      -- e.g. muse-gen-7
+  code_hash TEXT NOT NULL UNIQUE, -- HMAC-SHA256(session_secret(), code) hex
+  scope TEXT NOT NULL DEFAULT 'ingest',
+  active INTEGER NOT NULL DEFAULT 1,
+  note TEXT,
+  created_by TEXT,
+  created_at REAL NOT NULL,
+  revoked_at REAL,
+  last_login_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_muse_identities_active ON muse_identities(active, name);
 """
 
 _ITEM_MIGRATION_COLS = [
