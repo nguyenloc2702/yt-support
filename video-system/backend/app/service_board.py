@@ -268,6 +268,7 @@ class BoardService:
             "item_id": shot["item_id"],
             "index": shot["index_num"],
             "index_num": shot["index_num"],
+            "priority": int(shot.get("priority") or 0),
             "status": bs,
             "pipeline_status": shot["status"],
             "grandfathered": bool(shot.get("grandfathered")),
@@ -499,6 +500,14 @@ class BoardService:
         buckets["waiting_review"] = self._review_bucket(
             caller, shots, self._group_active_reviews(item_id)
         )
+
+        # Uu tien trong TUNG nhom: priority lon truoc, cung priority thi index
+        # nho truoc. Khong doi thu tu cac nhom (red_regen van truoc empty_ready)
+        # — priority chi pha trong nhom, de khong the dung no de nhay coc
+        # cong script hay luat 2 phieu.
+        for _key, _items in buckets.items():
+            _items.sort(key=lambda s: (-int(s.get("priority") or 0),
+                                       int(s["index_num"])))
 
         # 3c.1: việc gen phải GIỮ CHỖ trước khi trả, nếu không 2 muse cùng nhận
         # 1 shot và cùng tiêu tiền gen. Việc chấm đã tự giữ chỗ trong

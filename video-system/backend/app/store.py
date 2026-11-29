@@ -743,6 +743,8 @@ _SHOT_MIGRATION_COLS = [
     ("script_author", "TEXT"),
     ("script_claim_lease_until", "REAL"),
     ("script_reject_count", "INTEGER DEFAULT 0"),
+    # Uu tien dispatch (0 = binh thuong, cang lon cang lam truoc).
+    ("priority", "INTEGER DEFAULT 0"),
     # B1: soft-claim lease cho đường review (tách khỏi claimed_by = claim gen
     # shot đỏ — hai ngữ nghĩa khác nhau, không dùng chung cột).
     ("review_claimed_by", "TEXT"),

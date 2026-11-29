@@ -1668,6 +1668,38 @@ def _script_gate_enabled(item_id: str) -> bool:
     return bool(row and row["g"])
 
 
+@app.post("/api/v1/todos/{item_id}/shots/{shot_index}/priority")
+async def set_shot_priority(item_id: str, shot_index: int, request: Request):
+    """Gắn cờ ưu tiên cho 1 shot (manager).
+
+    `priority` càng lớn càng được trả trước, **trong cùng một nhóm việc**. Nó
+    không cho nhảy cóc cổng script hay luật 2 phiếu — shot chưa duyệt script
+    vẫn nằm ở `script_pending` dù priority = 100.
+    """
+    auth.require(request, "manager")
+    try:
+        payload = await request.json()
+    except Exception:
+        raise ApiError(422, "Invalid JSON payload", "validation_error")
+    if not isinstance(payload, dict) or "priority" not in payload:
+        raise ApiError(422, "Body phải có `priority` (số nguyên).", "validation_error")
+    try:
+        prio = int(payload.get("priority"))
+    except (TypeError, ValueError):
+        raise ApiError(422, "`priority` phải là số nguyên.", "validation_error")
+    if not 0 <= prio <= 100:
+        raise ApiError(422, "`priority` phải trong khoảng 0..100.", "validation_error")
+    row = store.query_one(
+        "SELECT id FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
+        (item_id, shot_index),
+    )
+    if not row:
+        raise HTTPException(404, "shot not found")
+    store.execute("UPDATE shots SET priority=?, updated_at=? WHERE id=?",
+                  (prio, time.time(), row["id"]))
+    return {"item_id": item_id, "shot_index": shot_index, "priority": prio}
+
+
 @app.get("/api/v1/todos/{item_id}/shots/{shot_index}/script")
 def get_shot_script_summary(item_id: str, shot_index: int, request: Request = None):
     """Trạng thái duyệt script của 1 shot + phiếu hiện hành."""

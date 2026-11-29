@@ -207,6 +207,8 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 | Tự chấm script mình viết | `403 self_review` |
 | Cổng chưa bật | `409 gate_disabled` — bảo owner bật, đừng thử lại |
 
+**Cờ ưu tiên:** owner gắn được `priority` (0–100) cho từng shot; số lớn hơn được trả trước **trong cùng một nhóm việc**. Nó không cho nhảy cóc cổng script hay luật 2 phiếu. Nếu bạn nhận shot có `priority` cao thì đó là ý owner: làm ngay.
+
 **Trong dispatch:** shot có script chưa duyệt không xuất hiện ở `empty_ready` mà ở bucket `script_pending`. Nghĩa là nếu bạn nhận `reason: "script_pending"` thì việc cần làm là **duyệt script**, không phải gen.
 
 **Cổng ráp:** job bật cổng mà còn shot chưa duyệt script thì `confirm-assemble` trả `409 assemble_blocked_script` kèm danh sách shot.
