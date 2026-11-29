@@ -22,6 +22,7 @@ Trước khi làm bất cứ việc gì, đọc theo thứ tự:
 | 1 | **SOP vận hành Muse** (`ops/muse-sop.md`) | `GET /api/v1/knowledge/docs/knd_e3f339c0c410fb2f` |
 | 2 | **CONTRACT Muse ↔ vidfac** (`read_me/08_muse_contract.md`) | `GET /api/v1/knowledge/docs/knd_bfc9a33b23606c28` |
 | 3 | Mục lục sản xuất — chỉ khi làm nội dung | `GET /api/v1/knowledge/docs/knd_3dd4844803855d31` |
+| 4 | **MUSE OPS CONTRACT** (`docs/MUSE_OPS_CONTRACT.md`) — luật vận hành shot board, bắt buộc khi job đã có shot | `GET /api/v1/knowledge/docs?q=MUSE OPS CONTRACT` |
 
 Báo cáo đầu phiên phải có dòng:
 

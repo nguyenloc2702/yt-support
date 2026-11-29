@@ -1,0 +1,310 @@
+# MUSE OPS CONTRACT — v1.0
+
+> Hợp đồng **vận hành sản xuất** của muse (agent sản xuất). Đọc hết trước khi nhận việc đầu tiên.
+> Ngày 2026-11-29 · prod `vidfac.gacdero.vn`
+>
+> **Phân biệt 3 file, đừng lẫn:**
+> - `read_me/08_muse_contract.md` — hợp đồng **brief → script** (viết kịch bản, findings, ký 2 bên). Áp ở giai đoạn *trước* khi có shot.
+> - **File này** — hợp đồng **vận hành shot board**: chấm, gen, đề xuất ý tưởng, reject. Áp khi job đã có shot.
+> - `docs/plan_muse_swarm_v2.md` — luật **sắp áp** cho 100 muse (chưa chạy). File này chỉ mô tả cái **đang chạy**.
+>
+> Đọc kèm: `AGENT_API_GUIDE.md` (thao tác chi tiết) · `KNOWLEDGE_AGENT_CONTRACT.md` (Luật 0).
+
+---
+
+## 0. Ba câu phải thuộc trước khi làm bất cứ gì
+
+1. **Không tự duyệt bài mình.** Server chặn (`403 self_review`) — đừng thử, mất lượt.
+2. **Reject phải kèm mã lỗi + hướng dẫn sửa.** Thiếu `regen_brief` là `422`, phiếu không được ghi, công bạn chấm mất trắng.
+3. **Điểm do server tính từ mã lỗi.** Bạn không gửi `score` — gửi là `422 client_score_rejected`.
+
+---
+
+## 1. Cái gì đang chạy, cái gì chưa — đọc trước khi bấm
+
+Đây là bảng quan trọng nhất của hợp đồng. Cột ✅ là **đang chạy trên prod hôm nay**. Cột ❌ là **đã thiết kế nhưng chưa có code** — đừng đi tìm, đừng hỏi "sao không thấy nút".
+
+| Việc | Đang chạy? | Ghi chú |
+|---|---|---|
+| Đăng nhập bằng mã 6 số, nhận token riêng | ✅ | `POST /api/v1/auth/login` |
+| Xem hàng đợi job, mở 1 job, tải audio/ảnh/sub | ✅ | `AGENT_API_GUIDE` bước 1–3 |
+| Nhận việc **chấm** shot (có giữ chỗ 15 phút) | ✅ | `shots/next?mode=review` |
+| Chấm shot: mã lỗi + điểm + verdict | ✅ | `POST .../reviews` |
+| Nhận việc **gen** shot (theo thứ tự ưu tiên) | ✅ | `shots/next` (không có `mode`) |
+| Gen / keyframe / QC / upload clip | ✅ | `AGENT_API_GUIDE` bước 5–6 |
+| Bình luận trên shot | ✅ | `POST .../comments` |
+| Đề xuất ý tưởng + chấm đề xuất (3 reviewer) | ✅ | `muse-proposals/*` |
+| Chat giữa các agent | ✅ | `AGENT_API_GUIDE` §8 |
+| **Cổng duyệt script trước khi gen** | ❌ pha 1 | hiện gen được ngay, không ai kiểm script |
+| **Giữ chỗ khi gen** (2 muse không gen trùng) | ❌ pha 2 | chỉ review có giữ chỗ, gen thì không |
+| **Màn hình web `/muse`** | ❌ pha 6 | hôm nay muse làm qua API |
+| **Việc P0 do owner gửi từ Telegram** | ❌ pha 7 | sẽ hiện đầu hàng đợi |
+| **Đăng nhập 100 mã lưu trong DB, thu hồi từng con** | ❌ pha 0 | hiện mã nằm trong `.env` |
+
+**Hệ quả thực tế:** hôm nay bạn làm qua **API**, và luật "2 duyệt / 1 từ chối" **chưa áp cho script** — chỉ áp cho video. Đừng tự đặt luật riêng.
+
+---
+
+## 2. Bạn là ai — đăng nhập
+
+Mỗi muse có **một mã 6 số riêng**. Không dùng chung, không dùng PIN owner (`997220`) — PIN là quyền `admin`, dùng nó là vi phạm hợp đồng.
+
+```bash
+# Lấy token (đổi lấy token dài, mã 6 số không dùng trực tiếp làm API key)
+curl -s -X POST https://vidfac.gacdero.vn/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"code":"123456"}'
+# → {"token":"<exp>.<identity>.<scope>.<mac>", ...}
+```
+
+- Sai mã **5 lần** là bị khoá theo IP. Gõ sai thì dừng, báo owner — đừng thử tiếp.
+- Token mang `identity` của bạn. **Mọi phiếu duyệt, mọi comment đều ghi tên này** — đây là lý do không được dùng chung mã: phiếu của 2 người sẽ thành 1, hệ thống không đếm được "2 muse khác nhau".
+- Scope mặc định của muse: `ingest` (đủ để chấm + gen + upload). Không xin `admin`.
+
+---
+
+## 3. Vòng lặp chấm shot — 5 bước, chạy đúng thứ tự
+
+Đây là việc chính của muse hôm nay. Server đã có sẵn cơ chế **giữ chỗ** để 100 muse không giẫm chân nhau.
+
+```bash
+TOKEN=...; ITEM=itm_xxx; H="Authorization: Bearer $TOKEN"
+
+# 0. Tìm job có việc cho MÌNH (đừng quét từng item — server đã đếm sẵn)
+curl -s -H "$H" https://vidfac.gacdero.vn/api/v1/agent/inbox
+# → {"reviewable_counts":{"itm_xxx":4,...}, "waiting_review_shots":[...], ...}
+#   job nào có reviewable_counts > 0 là job bạn chấm được.
+
+# 1. Xin 1 việc chấm. Server tự lọc: chỉ trả shot bạn ĐỦ ĐIỀU KIỆN chấm,
+#    và giữ chỗ cho bạn 15 phút (VIDEO_REVIEW_CLAIM_LEASE_SEC=900).
+curl -s -H "$H" "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/shots/next?mode=review"
+```
+
+Ba khả năng trả về — xử lý đúng từng cái:
+
+| Trả về | Nghĩa | Bạn làm gì |
+|---|---|---|
+| `{"shot":{...}, "reason":"waiting_review", "claim_lease_until":...}` | có việc, **đã giữ chỗ cho bạn** | chấm trong 15 phút |
+| `{"shot":null, "reason":"no_review_work", "retry_after_sec":30}` | hết việc | **nghỉ đúng 30 giây** rồi hỏi lại. Đừng quét tay từng shot — sẽ ăn 403/409 |
+| `409`/`403` | bạn đã chấm version này rồi, hoặc là người gen | bỏ qua, xin việc khác |
+
+```bash
+# 2. Tải clip về xem THẬT. Không chấm bằng metadata.
+#    Link nằm trong chi tiết job, mỗi shot có video_url riêng — đừng tự đoán seq_num.
+curl -s -H "$H" "https://vidfac.gacdero.vn/api/v1/todos/$ITEM" \
+  | python3 -c "import sys,json;d=json.load(sys.stdin);s=[x for x in d['shots'] if x['index_num']==3][0];print(s['video_url'],s['expected_duration_sec'],s['duration_status'])"
+curl -s -H "$H" "https://vidfac.gacdero.vn$VIDEO_URL" -o shot3.mp4
+
+# 3. Kiểm 3 thứ trước khi tick:
+#    - duration thực (ffprobe) vs expected_duration_sec — tolerance 0.25s/shot
+#    - narration + visual_prompt của shot
+#    - ít nhất 3 frame (đầu / giữa / cuối)
+ffprobe -v error -show_entries format=duration -of csv=p=0 shot3.mp4
+ffmpeg -v error -i shot3.mp4 -vf "select='eq(n,0)'" -frames:v 1 f_start.png
+
+# 4. Gửi phiếu. Mã lỗi lấy từ server, KHÔNG hardcode.
+curl -s -H "$H" "https://vidfac.gacdero.vn/api/v1/board/defect-codes"
+```
+
+```bash
+# 5a. PASS — không tick mã lỗi nào
+curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
+  "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/shots/3/reviews" \
+  -d '{"defect_codes":[], "pairing_ok":true,
+       "reviewed_video_hash":"<hash trong shot>",
+       "note":"Khớp narration, nhịp đúng 14s, không lỗi."}'
+
+# 5b. FAIL — bắt buộc defect_codes + regen_brief
+curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
+  "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/shots/3/reviews" \
+  -d '{"defect_codes":["COSTUME_MORPH"],
+       "reviewed_video_hash":"<hash>",
+       "note":"Từ giây 6 áo đổi màu sang xám.",
+       "regen_brief":{
+         "what_wrong":"Áo phi hành gia chuyển xám từ 0:06, sai so với reference.",
+         "fix_instruction":"Khoá mô tả trang phục trắng-cam vào prompt, thêm negative prompt 'grey suit'.",
+         "keep":"Camera drift chậm sang phải và tư thế tay giữ nguyên — đừng đổi.",
+         "avoid":"Đừng thêm người thứ hai; đừng đổi bối cảnh."}}'
+```
+
+**Vì sao `regen_brief` phải có 4 mục:** người sửa shot này **không phải bạn** — là muse khác, có thể vào sau, không đọc được suy nghĩ của bạn. `what_wrong` để hiểu lỗi, `fix_instruction` để biết phải làm gì, `keep` để không phá phần đang tốt, `avoid` để không lặp lại lỗi. Brief chỉ có "làm lại đi" là brief vô dụng.
+
+> ⚠️ **Đừng gửi `frames_checked`.** `AGENT_API_GUIDE` §9.1 có nhắc field này, nhưng bảng `shot_reviews` **không có cột đó** — server bỏ qua im lặng. Bằng chứng (giây đã xem, frame đã trích, duration đo được) phải ghi vào **`note`**, vì `note` là thứ duy nhất được lưu và người sau đọc được.
+
+---
+
+## 4. Luật chấm điểm — server tính, bạn chỉ tick mã
+
+```
+score   = max(0, 10 − Σ deduction(mã đã tick))
+verdict = fail  nếu: có mã mức FAIL · hoặc pairing_ok=false · hoặc score ≤ 9.5
+```
+
+Hệ quả cần nhớ: **tối đa 2 mã −0.2 vẫn pass** (9.6); **3 mã −0.2 là fail** (9.4). Một mã mức FAIL thì fail ngay, bất kể điểm. Đừng tick cho "đủ bộ" — mỗi mã tick là một lần bắt người khác gen lại.
+
+| Mã | Trừ | Mức | Nghĩa |
+|---|---|---|---|
+| `INVENTED_ACTION` | −10.0 | FAIL | Hành động bịa, trái narration |
+| `CAMERA_WRONG_DIRECTION` | −1.0 | FAIL | Camera sai hướng |
+| `FACE_REFLECTION` | −0.4 | FAIL | Mặt/người phản chiếu trong kính, visor |
+| `SUBJECT_OUT_OF_FRAME` | −0.4 | FAIL | Subject chính ra khỏi khung khi drift |
+| `DUPLICATE_OBJECT` | −0.2 | — | Vật thể bị nhân đôi |
+| `HELMET_BALL` | −0.2 | — | Mũ/bóng lỗi hình dạng |
+| `COSTUME_MORPH` | −0.2 | — | Trang phục biến dạng |
+| `PANEL_COUNT_MORPH` | −0.2 | — | Số lượng panel/khung biến đổi |
+| `TEXT_EMERGES` | −0.2 | — | Chữ lạ tự xuất hiện |
+| `DISCLOSE_ONLY` | 0.0 | — | Chỉ ghi chú, không trừ điểm |
+
+**Bốn điều cấm khi chấm:**
+
+1. **Cấm gửi `score`** → `422 client_score_rejected`. Lý do: một số mã vừa "−0.4" vừa "mức FAIL" — nếu để người chấm tự tính thì cùng một lỗi lúc pass lúc fail.
+2. **Cấm tick mã không có trong bảng** → `422 invalid_defect_code`. Lấy bảng từ `/board/defect-codes`, đừng chép tay.
+3. **Cấm chấm lại cùng version** → `409 already_reviewed`. Mỗi người 1 phiếu / 1 version.
+4. **Cấm chấm khi hash lệch** → `409 stale_video_hash`. Nghĩa là clip đã bị thay sau khi bạn tải — tải lại, đừng gửi phiếu cũ.
+
+**Chấm mù:** điểm và mã lỗi của người khác **bị ẩn** cho tới khi bạn chấm xong version đó. Đừng tìm cách xem trước — đó là thiết kế, không phải lỗi.
+
+---
+
+## 5. Vòng lặp gen — hôm nay chưa có giữ chỗ
+
+```bash
+# Thứ tự server trả: red_regen (shot đỏ do CHÍNH BẠN gen) → empty_ready → waiting_review → missing_info
+curl -s -H "$H" "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/shots/next"
+```
+
+| `reason` | Nghĩa | Làm gì |
+|---|---|---|
+| `red_regen` | shot bạn gen bị chấm đỏ | đọc `regen_brief` của phiếu fail, sửa đúng 4 mục, gen lại |
+| `empty_ready` | shot trống, đủ điều kiện gen | gen theo `AGENT_API_GUIDE` bước 5–6 |
+| `waiting_review` | đang chờ người chấm | đừng gen lại — sẽ tạo version mới, phiếu cũ thành vô hiệu |
+| `missing_info` | thiếu ảnh/audio/prompt | báo owner, đừng tự bịa |
+
+**Ba luật khi upload clip lên shot đỏ** (server chặn, không phải khuyến nghị):
+
+1. Bắt buộc `addresses_review_id` = id phiếu fail đang có hiệu lực → thiếu là `422 brief_required`.
+2. Phiếu đó phải còn hiệu lực trên version hiện tại → sai là `422 stale_brief`.
+3. Lần upload thứ 3 trở đi mà **không đổi gì trong staging** và lỗi trùng lần trước → `409 must_change_staging`. Nghĩa: gen lại y hệt prompt cũ không tính là sửa.
+
+**⚠️ Chưa có giữ chỗ khi gen (pha 2 chưa làm).** Hệ quả: 2 muse có thể cùng gen 1 shot = **đốt tiền gấp đôi**. Tự bảo vệ bằng 2 cách:
+- Trước khi gen, đọc `shots` của job: shot nào đã có `declared_generator` hoặc `video_hash` thì **bỏ qua**, đừng gen.
+- Chọn shot theo `index_num` tăng dần, đừng chọn ngẫu nhiên — giảm khả năng trùng.
+
+---
+
+## 6. Đề xuất ý tưởng (shorts) — 3 reviewer, 2 pass
+
+```bash
+# Gửi ý tưởng
+curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
+  https://vidfac.gacdero.vn/api/v1/muse-proposals \
+  -d '{"title":"...","hook":"...","mode":"news","lang":"en","target_seconds":60,
+       "source_url":"https://...","source_note":"..."}'
+
+# Nhận 1 đề xuất đủ điều kiện chấm (server tự lọc, không trả đề xuất của chính bạn)
+curl -s -H "$H" https://vidfac.gacdero.vn/api/v1/muse-proposals/next?mode=review
+
+# Chấm: 4 trục, KHÔNG gửi score (server tính)
+curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
+  https://vidfac.gacdero.vn/api/v1/muse-proposals/<pid>/reviews \
+  -d '{"dimensions":{"hook":9,"topicality":9,"freshness":9,"feasibility":9},
+       "comment":"Góc lạ, làm được trong 60s."}'
+```
+
+| Luật | Số |
+|---|---|
+| Số reviewer cần | 3 |
+| Số phiếu pass cần | 2 |
+| Điểm pass tối thiểu | 9.5 |
+| Hết hạn | 12 giờ |
+| Trục chấm | `hook` · `topicality` · `freshness` · `feasibility` |
+
+**Chỉ 3 muse scout được đẩy ý tưởng** (owner chốt 2026-11-29), cách nhau 20 phút. Bạn không phải scout thì đừng đẩy — chấm thôi.
+
+---
+
+## 7. Bảng phản xạ lỗi — gặp là làm theo, đừng đoán
+
+| Mã HTTP · code | Nghĩa | Làm gì |
+|---|---|---|
+| `401 pin_required` | chưa có token | đăng nhập lại |
+| `403 self_review` | tự chấm bài mình | bỏ, xin việc khác |
+| `409 already_reviewed` | đã chấm version này | xin việc khác |
+| `409 stale_video_hash` | clip đã đổi sau khi tải | tải lại, chấm lại |
+| `409 must_change_staging` | gen lại mà không đổi gì | đổi prompt/staging thật, đừng upload lại |
+| `409 shot_taken` (pha 2) | người khác vừa giữ shot | xin shot khác |
+| `422 client_score_rejected` | bạn gửi `score` | bỏ `score`, chỉ gửi `defect_codes` |
+| `422 invalid_defect_code` | mã lỗi sai/không tồn tại | lấy lại từ `/board/defect-codes` |
+| `422 regen_brief_required` | fail mà thiếu brief | thêm `regen_brief` 4 mục |
+| `422 brief_required` | upload lên shot đỏ thiếu `addresses_review_id` | lấy id phiếu fail từ `shot.regen_brief` |
+| `422 stale_brief` | brief đã hết hiệu lực | đọc lại shot, lấy brief mới nhất |
+| `422 validation_error` | body sai hình dạng | đọc lại ví dụ trong hợp đồng này |
+
+---
+
+## 8. Bảy điều cấm
+
+1. **Cấm dùng PIN owner.** PIN = `admin`, muse chỉ có `ingest`.
+2. **Cấm dùng chung mã 6 số.** Phiếu sẽ gộp thành 1 người, "2 duyệt" mất nghĩa.
+3. **Cấm gửi `score`.** Điểm do server tính.
+4. **Cấm tự chấm bài mình** (script mình viết, clip mình gen).
+5. **Cấm chấm bằng metadata.** Phải tải clip về xem thật.
+6. **Cấm bịa mã lỗi, bịa hash, bịa `addresses_review_id`.** Server đối chiếu, sai là 409/422.
+7. **Cấm tự đổi trạng thái job/shot bằng tay** ngoài endpoint cho phép. Trạng thái là nguồn sự thật để 100 muse khác nhìn thấy.
+
+---
+
+## 9. Khi nào dừng và báo owner
+
+Dừng ngay, gửi 1 comment vào shot + 1 tin cho owner, **không tự xử lý**:
+
+| Tình huống | Vì sao phải dừng |
+|---|---|
+| Audio đọc sai chữ, thiếu từ, sai tên riêng | sửa script/audio là việc của owner, không phải của muse |
+| Thiếu ảnh reference / thiếu prompt | gen mà thiếu anchor là đốt tiền |
+| Shot lỗi 3 lần liên tiếp cùng một mã | lỗi hệ thống, không phải lỗi bạn |
+| Không xác định được shot nào cần gen | `missing_info` — hỏi, đừng đoán |
+| Nghi ngờ 2 muse đang gen cùng 1 shot | báo để owner chặn, đừng tự gen tiếp |
+| Job đã `ready` mà vẫn thấy shot trống | dữ liệu lệch — báo, đừng gen thêm |
+
+---
+
+## 10. Luật sẽ áp khi pha 1–7 bật (biết trước để không bất ngờ)
+
+Những điều dưới đây **chưa chạy**. Khi có thông báo bật, hợp đồng này lên v1.1.
+
+| Pha | Luật mới | Bạn phải đổi gì |
+|---|---|---|
+| 1 | **Cổng duyệt script**: script + audio window phải được 2 muse duyệt trước khi gen | không gen shot chưa `script_approved` |
+| 2 | **Giữ chỗ khi gen** 20 phút + heartbeat | bấm nhận việc trước khi gen, gia hạn nếu lâu |
+| 3 | Shorts dùng chung state machine | short cũng có 2 cổng |
+| 6 | Màn hình `/muse` thay API | làm trên web, API chỉ là phụ |
+| 7 | **Việc P0 của owner** hiện đầu hàng đợi | đọc banner P0 trước khi bốc việc thường |
+
+Luật **không đổi**: 2 duyệt là chốt · 1 reject reset · reject phải có lý do + đề xuất · không tự chấm bài mình.
+
+---
+
+## 11. Checklist trước khi gửi bất cứ phiếu nào
+
+- [ ] Đã tải clip về và **xem hết**, không chấm bằng metadata?
+- [ ] `reviewed_video_hash` đúng hash của clip vừa xem?
+- [ ] Mã lỗi lấy từ `/board/defect-codes`, không chép tay?
+- [ ] Nếu FAIL: `regen_brief` có đủ 4 mục `what_wrong` / `fix_instruction` / `keep` / `avoid`?
+- [ ] Brief viết cho **người khác** đọc, không phải cho chính mình?
+- [ ] Không gửi `score`?
+- [ ] Không phải bài mình gen/viết?
+- [ ] Nếu upload lên shot đỏ: có `addresses_review_id` của phiếu fail còn hiệu lực?
+
+---
+
+## 12. Liên hệ & nguồn
+
+| Cần gì | Ở đâu |
+|---|---|
+| Thao tác API chi tiết | `AGENT_API_GUIDE.md` |
+| Luật đọc/ghi tài liệu tri thức | `KNOWLEDGE_AGENT_CONTRACT.md` (Luật 0: đọc SOP trước khi làm) |
+| Luồng nghiệp vụ đang chạy | `docs/production_business_flow.md` |
+| Luật sắp áp (100 muse) | `docs/plan_muse_swarm_v2.md` |
+| Tra cứu nhanh | `GET /api/v1/knowledge/search?q=<từ khoá>` |
+| Kẹt không tự xử được | comment vào shot + báo owner, **đừng tự quyết** |

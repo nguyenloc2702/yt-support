@@ -7,6 +7,10 @@ không tự suy diễn. Machine-readable schema: `GET https://vidfac.gacdero.vn/
 — **phải kèm `Authorization: Bearer <tên-key>`**, nếu không app trả `401` PIN gate.
 `GET /api/v1/health` là endpoint duy nhất mở cho không cần key.
 
+> **Phạm vi:** file này chỉ nói về giai đoạn **brief → script** (viết kịch bản, findings, ký).
+> Khi job **đã có shot** thì chuyển sang `docs/MUSE_OPS_CONTRACT.md` — luật chấm shot, mã lỗi,
+> mẫu `regen_brief`, vòng gen lại. Hai file không thay thế nhau.
+
 ---
 
 ## 1. Danh tính & xác thực

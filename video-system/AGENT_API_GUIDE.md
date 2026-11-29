@@ -2,6 +2,8 @@
 **Hệ thống Video AI — English Explainer Video Pipeline (`https://vidfac.gacdero.vn`)**
 *Version: 3.0 (Production Ready — Stick-Hero in Epic World v3 + Macro-Shot 12–18s + All-in-One API)*
 
+> 📋 **Trước khi làm việc, đọc `docs/MUSE_OPS_CONTRACT.md`** — hợp đồng vận hành: luật chấm, mã lỗi, mẫu `regen_brief`, bảng phản xạ lỗi, và bảng "cái gì đang chạy / cái gì chưa". File này chỉ là hướng dẫn thao tác; hợp đồng mới là thứ có hiệu lực.
+
 ---
 
 ## 1. Thông Tin Kết Nối Production (Connection & Credentials)
