@@ -42,12 +42,23 @@ def test_contract_json_index(client, read_key):
     assert r.status_code == 200
     data = r.json()
     assert data["title"] == "Knowledge Agent Contract"
-    assert data["version"] == "1.0"
+    assert data["version"] == "1.1"
     assert data["raw_contract_url"] == f"{CONTRACT}?format=raw"
     assert data["auth"]["minimum_scope"] == "read"
     assert len(data["endpoints"]) == 16
     assert any("412" in step for step in data["workflow"])
     assert data["full_guide"] == "read_me/09_knowledge_library.md"
+
+
+def test_contract_requires_sop_first(client, read_key):
+    """Luật 0: agent sản xuất phải đọc SOP vận hành trước khi làm."""
+    data = client.get(CONTRACT, headers=read_key).json()
+    mrf = data["must_read_first"]
+    ids = [d["id"] for d in mrf["docs"]]
+    assert ids[0] == "knd_e3f339c0c410fb2f", "SOP vận hành phải đứng đầu danh sách bắt buộc đọc"
+    assert mrf["docs"][0]["path"] == "ops/muse-sop.md"
+    assert "read_sop" in mrf["report_line"]
+    assert "chưa đủ điều kiện" in mrf["rule"]
 
 
 def test_contract_endpoints_match_registered_routes(client, read_key):

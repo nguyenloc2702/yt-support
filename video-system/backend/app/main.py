@@ -3629,11 +3629,25 @@ def knowledge_contract(format: str | None = None, request: Request = None):
 
     return {
         "title": "Knowledge Agent Contract",
-        "version": "1.0",
+        "version": "1.1",
         "raw_contract_url": "/api/v1/knowledge/contract?format=raw",
         "web_url": "/library",
         "production_base_url": "https://vidfac.gacdero.vn",
         "auth": {"header": "Authorization: Bearer <KEY>", "minimum_scope": "read"},
+        "must_read_first": {
+            "applies_to": "mọi agent nhận việc sản xuất (muse/agent video)",
+            "rule": (
+                "Đọc SOP vận hành + CONTRACT Muse trước khi nhận bất kỳ việc nào. "
+                "Báo cáo đầu phiên phải khai dòng read_sop/read_contract kèm version đã đọc. "
+                "Thiếu dòng đó = chưa đủ điều kiện nhận việc."
+            ),
+            "docs": [
+                {"id": "knd_e3f339c0c410fb2f", "path": "ops/muse-sop.md", "role": "SOP vận hành"},
+                {"id": "knd_bfc9a33b23606c28", "path": "read_me/08_muse_contract.md", "role": "CONTRACT Muse ↔ vidfac"},
+                {"id": "knd_3dd4844803855d31", "path": "notes/00-start-here-lam-video-theo-chuan.md", "role": "mục lục sản xuất"},
+            ],
+            "report_line": "read_sop: ops/muse-sop.md@v2 · read_contract: 08_muse_contract.md@v4",
+        },
         "workflow": [
             "GET /api/v1/knowledge/docs?q=... trước khi hỏi người",
             "read_only=true -> POST /docs/{id}/fork roi sua ban fork",

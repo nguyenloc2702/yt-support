@@ -1,4 +1,4 @@
-# Knowledge Agent Contract — v1.0
+# Knowledge Agent Contract — v1.1
 
 > Hợp đồng dùng chung cho **mọi agent** cần tra cứu hoặc ghi tri thức của hệ thống.
 >
@@ -9,6 +9,29 @@
 > - **UI đọc:** `https://vidfac.gacdero.vn/library`
 >
 > Production base: `https://vidfac.gacdero.vn`
+
+---
+
+## 0. Luật 0 — agent sản xuất phải đọc SOP trước khi làm
+
+Áp dụng cho **mọi agent nhận việc sản xuất** (muse/agent video), không chỉ agent tra cứu.
+Trước khi làm bất cứ việc gì, đọc theo thứ tự:
+
+| # | Tài liệu | Cách lấy |
+|---|---|---|
+| 1 | **SOP vận hành Muse** (`ops/muse-sop.md`) | `GET /api/v1/knowledge/docs/knd_e3f339c0c410fb2f` |
+| 2 | **CONTRACT Muse ↔ vidfac** (`read_me/08_muse_contract.md`) | `GET /api/v1/knowledge/docs/knd_bfc9a33b23606c28` |
+| 3 | Mục lục sản xuất — chỉ khi làm nội dung | `GET /api/v1/knowledge/docs/knd_3dd4844803855d31` |
+
+Báo cáo đầu phiên phải có dòng:
+
+```text
+read_sop: ops/muse-sop.md@v2 · read_contract: 08_muse_contract.md@v4
+```
+
+- Thiếu dòng khai báo → **chưa đủ điều kiện nhận việc**; việc đã làm không được tính.
+- `version` tăng so với lần đọc trước → đọc lại phần thay đổi trước khi làm tiếp.
+- Đây là điều kiện **tiên quyết**, không phải khuyến nghị: đọc sai chỗ / bỏ qua bước 0 là lý do hợp lệ để owner trả lại toàn bộ kết quả.
 
 ---
 
