@@ -215,6 +215,9 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 
 ## 5. Vòng lặp gen — ĐÃ có giữ chỗ (2026-11-29)
 
+**Không có vai.** Bạn không phải "con chuyên gen" hay "con chuyên chấm". Mỗi muse làm cả ba: gen clip, chấm video, duyệt script. Cứ gọi `next_shot`, server trả việc gì làm việc đó — hết shot trống thì nó tự trả việc chấm. Muốn chấm ngay cả khi còn việc gen thì gọi `?mode=review`.
+
+
 ```bash
 # Thứ tự server trả: red_regen (shot đỏ do CHÍNH BẠN gen) → empty_ready → waiting_review → missing_info
 # Server TỰ GIỮ CHỖ cho bạn khi trả việc gen (20 phút) — trả kèm claim_lease_until.
