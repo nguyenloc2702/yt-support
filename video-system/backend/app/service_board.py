@@ -50,6 +50,22 @@ def gen_claim_lease_sec() -> float:
         return 1200.0
 
 
+def safe_identity(identity: str | None) -> str:
+    """Che danh tính trước khi echo cho NGƯỜI KHÁC xem.
+
+    Vì sao cần: `VIDEO_API_KEYS` dùng chính key làm identity (`key:scope`), nên
+    một key dài `sk-...` sẽ bị in nguyên văn trong message `shot_taken` gửi cho
+    muse khác — tức là lộ khoá qua thông báo lỗi. Đây là lỗi bảo mật, không phải
+    lỗi thẩm mỹ: che phần giữa, vẫn đủ để người đọc biết "không phải tôi".
+    """
+    s = (identity or "").strip()
+    if not s:
+        return "(không rõ)"
+    if s.startswith("sk-") or len(s) > 32:
+        return f"{s[:8]}…{s[-4:]}" if len(s) > 16 else f"{s[:4]}…"
+    return s
+
+
 class BoardError(Exception):
     def __init__(self, status_code: int, message: str, code: str) -> None:
         super().__init__(message)
@@ -259,7 +275,10 @@ class BoardService:
             "video_version": int(shot.get("video_version") or 0),
             "uploaded_by": shot.get("uploaded_by"),
             "declared_generator": shot.get("declared_generator"),
-            "claimed_by": shot.get("claimed_by"),
+            "claimed_by": safe_identity(shot.get("claimed_by")),
+            "claimed_by_me": bool(
+                caller and (shot.get("claimed_by") or "") == caller
+            ),
             "claim_lease_until": shot.get("claim_lease_until"),
             "visual_prompt": shot.get("visual_prompt"),
             "narration": shot.get("narration"),
@@ -578,7 +597,9 @@ class BoardService:
         holder = self._gen_claim_conflict(shot, caller)
         if holder:
             raise BoardError(
-                409, f"Shot {shot_index} đang do '{holder}' giữ để gen.", "shot_taken"
+                409,
+                f"Shot {shot_index} đang do '{safe_identity(holder)}' giữ để gen.",
+                "shot_taken",
             )
         lease = self._try_gen_claim(shot, caller)
         if lease is None:
@@ -626,7 +647,7 @@ class BoardService:
         if holder:
             raise BoardError(
                 409,
-                f"Shot {shot_index} đang do '{holder}' giữ để gen (lease còn hạn). "
+                f"Shot {shot_index} đang do '{safe_identity(holder)}' giữ để gen (lease còn hạn). "
                 "Xin shot khác hoặc chờ hết lease.",
                 "shot_taken",
             )

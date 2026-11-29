@@ -171,6 +171,22 @@ def test_upload_by_holder_clears_claim(client, muses, job, tmp_path, store_fixtu
     assert row["claimed_by"] is None
 
 
+def test_claim_error_does_not_leak_api_key(client, muses, job, store_fixture):
+    """`VIDEO_API_KEYS` dùng chính key làm identity ⇒ message 409 suýt in nguyên
+    văn khoá của người khác. Phải che phần giữa."""
+    secret = "sk-abcdef1234567890abcdef1234567890"
+    store_fixture.execute(
+        "UPDATE shots SET claimed_by=?, claim_lease_until=? "
+        "WHERE item_id=? AND index_num=1",
+        (secret, time.time() + 600, job),
+    )
+    r = _claim(client, muses, job, 1, "muse-b")
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert "abcdef1234567890abcdef" not in detail, detail
+    assert "sk-abcde" in detail
+
+
 # --------------------------------------------------------------------------
 # 3c.2 — cờ "bỏ qua kiểm tra" chỉ manager
 # --------------------------------------------------------------------------
