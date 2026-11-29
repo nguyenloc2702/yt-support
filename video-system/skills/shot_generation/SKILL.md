@@ -24,7 +24,6 @@ description: >-
 | File | Vai trò | Nội dung chính |
 | :--- | :--- | :--- |
 | [`UNIVERSAL_SHOT_FRAMEWORK.md`](UNIVERSAL_SHOT_FRAMEWORK.md) | **Khung sườn vạn năng v2 (Master Framework)** | Bản đầy đủ 845 dòng: Sườn 14 ô v2, 4 loại shot, 4 ảnh mẫu phân tích, công thức prompt 1 dòng, quy tắc Khóa/Biến, timeline 30-40-30 cho từng loại shot, checklist QA 13 điểm, bảng sửa lỗi và chuỗi 4 shot mẫu đủ loại. *(Gốc: `suon-chung-gen-anh-shot-video (1).md`)* |
-| [`CRAYON_EXPLAINER_MOLD.md`](CRAYON_EXPLAINER_MOLD.md) | **Khuôn mẫu Crayon Capital v2 (Style Mold)** | Khối Style Lock v2 nguyên văn, Character Sheet chính & quần chúng, quy tắc trực quan hóa khung hình, quy tắc gen ảnh/video, các biến thể bị loại bỏ và giới hạn đã xác minh. |
 
 ---
 
@@ -82,7 +81,7 @@ Lời thoại + timecode
 11. **Ảnh tham khảo làm mỏ neo sáng tạo (Visual Idea Anchor & Stylization Mandate):**
     - **Nguồn ảnh:** Mỗi TODO trả về 10-20 ảnh tư liệu thực tế (`reference_images`) xuyên suốt kịch bản, và mỗi shot có thể có `reference_image_url`.
     - **Lấy ý tưởng từ ảnh thực tế:** Khi shot có ảnh tham khảo, agent BẮT BUỘC quan sát chi tiết đặc thù của vật thể/bối cảnh/công nghệ/nhân vật trong ảnh tham khảo (ví dụ: dáng xe Yangwang U9 nhảy múa, cụm thanh cell pin Blade Battery mỏng dài, kiến trúc trụ sở, màn hình hệ thống Aladdin) để lấy làm ý tưởng sáng tạo trọng tâm cho cảnh quay — giúp video sinh động, chân thực, bám sát đời thật.
-    - **Chuyển hóa phong cách (Stylization Fusion):** TUYỆT ĐỐI KHÔNG dán ảnh chụp thực tế vào video. Toàn bộ chi tiết từ ảnh tham khảo phải được **chuyển hóa (vectorize / stylize)** sang đúng chuẩn khuôn Crayon Capital: nét mực đen đậm, người que chính da đào / quần chúng mặt trắng, 1 màu đỏ nhấn (muted red) đặt đúng vào chi tiết tiêu điểm, bố cục 3 lớp cắt viền.
+    - **Chuyển hóa phong cách (Stylization Fusion):** TUYỆT ĐỐI KHÔNG dán ảnh chụp thực tế vào video. Toàn bộ chi tiết từ ảnh tham khảo phải được **chuyển hóa (stylize)** sang đúng Style Lock v3 (Stick-Hero in Epic World): nhân vật que giữ 2–3 nét nhận diện + rim-light và bóng đổ, đại cảnh 3D tả thực có chiều sâu, 1 màu nhấn đặt đúng chi tiết tiêu điểm.
 
 ---
 
@@ -194,7 +193,5 @@ graph TD
 
 - Xem sườn 14 ô đầy đủ v2, 4 ảnh mẫu phân tích chi tiết, từ vựng máy quay, 13 điểm checklist QA và chuỗi 4 shot mẫu hoàn chỉnh:  
   👉 Đọc chi tiết tại [`UNIVERSAL_SHOT_FRAMEWORK.md`](UNIVERSAL_SHOT_FRAMEWORK.md).
-- Xem quy chuẩn khuôn mẫu tiếng Anh, ranh giới và bằng chứng kiểm tra Crayon Capital:  
-  👉 Đọc chi tiết tại [`CRAYON_EXPLAINER_MOLD.md`](CRAYON_EXPLAINER_MOLD.md).
 - Kết nối với quy trình sản xuất video tổng thể:  
   👉 Tham khảo [`skills/video_production/SKILL.md`](../video_production/SKILL.md).

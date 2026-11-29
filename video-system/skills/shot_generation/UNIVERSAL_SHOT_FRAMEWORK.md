@@ -2,7 +2,6 @@
 ## (UNIVERSAL SHOT FRAMEWORK v2)
 
 > **Tài liệu cốt lõi trong bộ Skill:** [`skills/shot_generation/`](SKILL.md) *(Tên gốc: `suon-chung-gen-anh-shot-video.md` - Bản v2)*  
-> **Khuôn mẫu Crayon Capital:** Xem [`CRAYON_EXPLAINER_MOLD.md`](CRAYON_EXPLAINER_MOLD.md)  
 > **Quy trình tổng thể dự án:** Xem [`skills/video_production/`](../video_production/SKILL.md)  
 > 
 > Đây là sườn duy nhất bạn cần mang đi. Đừng viết prompt từ đầu mỗi lần.
