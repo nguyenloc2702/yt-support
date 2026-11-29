@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Duyệt Script — Cổng 2 Phiếu Trước Khi Gen</title>
+<link rel="stylesheet" href="/static/css/theme.css?v=b1"/>
+<style>
+  /* script.html — chỉ CSS riêng của trang này; theme.css do agent khác quản lý */
+  .scr-stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .scr-stats .stat-card.is-half { border-left-color: var(--run); }
+  .scr-stats .stat-card.is-reject { border-left-color: var(--held); }
+
+  .scr-updated {
+    font-size: 12px;
+    color: var(--fg-muted);
+    white-space: nowrap;
+  }
+  .scr-updated.is-error { color: var(--held); }
+  .scr-updated.is-paused { color: var(--run); }
+
+  /* Dải lỗi toàn trang: KHÔNG được nhầm với "không có gì để duyệt" */
+  .scr-error {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 11px 14px;
+    margin-bottom: 14px;
+    border: 1px solid rgba(239, 68, 68, 0.45);
+    border-radius: var(--r-lg);
+    background: var(--held-soft);
+  }
+  .scr-error.hidden { display: none; }
+  .scr-error-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--held);
+    margin-bottom: 3px;
+  }
+  .scr-error-detail {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--fg);
+    overflow-wrap: anywhere;
+  }
+  .scr-error-hint {
+    font-size: 12px;
+    color: var(--fg-muted);
+    margin-top: 5px;
+  }
+  .scr-error-actions { flex-shrink: 0; }
+
+  /* Nhóm theo job */
+  .scr-group {
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    background: var(--surface);
+    margin-bottom: 14px;
+    overflow: hidden;
+    box-shadow: var(--shadow);
+  }
+  .scr-group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 14px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    background: var(--surface-muted);
+    border-bottom: 1px solid var(--border);
+  }
+  .scr-group-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--fg);
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+  .scr-group-meta {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--fg-muted);
+    white-space: nowrap;
+  }
+
+  /* Một shot */
+  .scr-row {
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border);
+    transition: background var(--ease);
+  }
+  .scr-row:last-child { border-bottom: none; }
+  .scr-row:hover { background: var(--surface-2); }
+  /* 1/2 phiếu = việc đáng làm ngay: vạch vàng bên trái */
+  .scr-row.is-half { box-shadow: inset 3px 0 0 var(--run); }
+
+  .scr-row-main {
+    display: grid;
+    grid-template-columns: 46px minmax(0, 1fr) auto;
+    gap: 10px 14px;
+    align-items: start;
+  }
+  .scr-index {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--accent);
+    padding-top: 2px;
+    white-space: nowrap;
+  }
+  .scr-body { min-width: 0; }
+  .scr-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 5px;
+  }
+  .scr-approvals {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--fg-muted);
+    white-space: nowrap;
+  }
+  .scr-approvals.is-half {
+    color: var(--run);
+    border-color: rgba(245, 158, 11, 0.45);
+    background: var(--run-soft);
+  }
+  .scr-approvals.is-full {
+    color: var(--ok);
+    border-color: rgba(34, 197, 94, 0.45);
+    background: var(--ok-soft);
+  }
+  .scr-tip {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--run);
+    white-space: nowrap;
+  }
+  .scr-narr {
+    font-size: 13.5px;
+    color: var(--fg);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+  .scr-prompt {
+    margin-top: 5px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--fg-muted);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .scr-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .scr-actions button { min-width: 84px; }
+  .scr-done {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ok);
+    white-space: nowrap;
+  }
+
+  /* Lỗi hiện ngay trên dòng — không đẩy người dùng sang trang khác */
+  .scr-row-error {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 7px 10px;
+    border: 1px solid rgba(239, 68, 68, 0.4);
+    border-radius: var(--r);
+    background: var(--held-soft);
+    font-size: 12px;
+    color: var(--fg);
+    overflow-wrap: anywhere;
+  }
+  .scr-row-error.hidden { display: none; }
+  .scr-row-error-tag {
+    flex-shrink: 0;
+    font-weight: 700;
+    color: var(--held);
+  }
+
+  /* Form từ chối (inline, không dùng prompt) */
+  .scr-form {
+    margin-top: 10px;
+    padding: 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--r);
+    background: var(--surface-muted);
+    display: grid;
+    gap: 10px;
+  }
+  .scr-form-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .scr-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .scr-field-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--fg-muted);
+  }
+  .scr-field select,
+  .scr-field textarea { width: 100%; }
+  .scr-field textarea { min-height: 74px; resize: vertical; line-height: 1.45; }
+  .scr-count {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--fg-muted);
+    text-align: right;
+  }
+  .scr-count.is-ok { color: var(--ok); }
+  .scr-form-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .scr-form-hint {
+    margin-right: auto;
+    font-size: 11.5px;
+    color: var(--fg-muted);
+  }
+
+  /* Trạng thái rỗng: "không có gì để làm" phải KHÁC "tải lỗi" */
+  .scr-empty {
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    background: var(--surface);
+    padding: 34px 18px;
+    text-align: center;
+    box-shadow: var(--shadow);
+  }
+  .scr-empty.is-ok { border-color: rgba(34, 197, 94, 0.35); }
+  .scr-empty-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .scr-empty.is-ok .scr-empty-title { color: var(--ok); }
+  .scr-empty-sub {
+    margin-top: 6px;
+    font-size: 12.5px;
+    color: var(--fg-muted);
+    line-height: 1.5;
+  }
+
+  @media (max-width: 900px) {
+    .scr-form-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 720px) {
+    .scr-row-main { grid-template-columns: 40px minmax(0, 1fr); }
+    .scr-actions {
+      grid-column: 1 / -1;
+      justify-content: stretch;
+    }
+    .scr-actions button { flex: 1; }
+  }
+</style>
+</head>
+<body>
+<div id="authOverlay" class="auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+  <form class="auth-card" onsubmit="submitPin(event)" autocomplete="off">
+    <div class="lock-badge" style="color:var(--fg)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true" style="filter:none"><rect x="5" y="10" width="14" height="10" rx="2" stroke="currentColor" stroke-width="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3" stroke="currentColor" stroke-width="2"/></svg></div>
+    <h2 id="authTitle" style="margin:0 0 4px;font-size:16px;font-weight:600">Xác Thực Truy Cập Hệ Thống</h2>
+    <p id="authSubtitle" style="margin:0;font-size:12px;color:var(--fg-muted)">Nhập mã PIN 6 chữ số để mở bảng duyệt script</p>
+    <div class="seg-tabs auth-mode-tabs" id="authModeTabs" role="group" aria-label="Kiểu đăng nhập">
+      <button type="button" class="seg-tab active" id="authModeOwner" onclick="setAuthMode('owner')">Owner (PIN)</button>
+      <button type="button" class="seg-tab" id="authModeAgent" onclick="setAuthMode('agent')">Agent (mã 6 số)</button>
+    </div>
+    <div class="pin-boxes" id="pinBoxes">
+      <input type="password" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Chữ số 1" id="pin0"/>
+      <input type="password" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Chữ số 2" id="pin1"/>
+      <input type="password" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Chữ số 3" id="pin2"/>
+      <input type="password" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Chữ số 4" id="pin3"/>
+      <input type="password" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Chữ số 5" id="pin4"/>
+      <input type="password" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Chữ số 6" id="pin5"/>
+    </div>
+    <div class="auth-err" id="authErr"></div>
+    <button type="submit" id="authBtn" class="btn-primary" style="width:100%;padding:10px">Mở Khóa</button>
+  </form>
+</div>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <div class="brand-mark">VS</div>
+      <div>
+        <h1 class="brand-title">
+          Duyệt Script — Cổng 2 Phiếu
+          <span class="pill pill-accent">Trước khi gen</span>
+        </h1>
+        <p class="brand-sub">Mỗi shot cần 2 phiếu duyệt script khác người trước khi agent được phép tạo video</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <div class="top-nav-group" role="group" aria-label="Chuyển giữa các trang">
+        <a class="top-nav-btn" href="/todos#/todos" data-nav="todos">Điều phối Shot</a>
+        <a class="top-nav-btn" href="/script" data-nav="script">Duyệt Script</a>
+        <a class="top-nav-btn" href="/shorts#/shorts" data-nav="shorts">Short Studio</a>
+        <a class="top-nav-btn" href="/youtube#/youtube" data-nav="youtube">YouTube</a>
+        <a class="top-nav-btn" href="/publish#/publish" data-nav="publish">Publish</a>
+        <a class="top-nav-btn" href="/library" data-nav="library">Thư viện</a>
+        <a class="top-nav-btn" href="/chat#/chat" data-nav="chat">Agent Chat</a>
+        <a class="top-nav-btn" href="/muse" data-nav="muse">Muse</a>
+      </div>
+      <span class="rb-identity hidden" id="identityChip" title="Danh tính phiên đăng nhập"></span>
+      <button type="button" id="logoutBtn" onclick="logout()" style="display:none">Khóa phiên</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div id="scriptErrorStrip" class="scr-error hidden" role="alert" aria-live="assertive">
+    <div>
+      <div class="scr-error-title">Không tải được danh sách chờ duyệt</div>
+      <div class="scr-error-detail" id="scriptErrorDetail"></div>
+      <div class="scr-error-hint">Danh sách bên dưới có thể là dữ liệu cũ — không đồng nghĩa với “không có gì để duyệt”.</div>
+    </div>
+    <div class="scr-error-actions">
+      <button type="button" class="btn-sm" onclick="loadScriptPending({force:true})">Thử lại</button>
+    </div>
+  </div>
+
+  <section class="scr-stats" aria-label="Số liệu tổng hợp">
+    <div class="stat-card" id="cardPending">
+      <div class="stat-label">Chờ duyệt</div>
+      <div class="stat-value" id="statPending">—</div>
+      <div class="stat-sub" id="statPendingSub">Shot đang mở cổng script</div>
+    </div>
+    <div class="stat-card" id="cardJobs">
+      <div class="stat-label">Job</div>
+      <div class="stat-value" id="statJobs">—</div>
+      <div class="stat-sub">Số job có shot chờ duyệt</div>
+    </div>
+    <div class="stat-card" id="cardHalf">
+      <div class="stat-label">Đã có 1 phiếu</div>
+      <div class="stat-value" id="statHalf">—</div>
+      <div class="stat-sub">Duyệt thêm 1 là chốt</div>
+    </div>
+    <div class="stat-card" id="cardRejected">
+      <div class="stat-label">Bị trả</div>
+      <div class="stat-value" id="statRejected">—</div>
+      <div class="stat-sub">Đang chờ kịch bản mới</div>
+    </div>
+  </section>
+
+  <section class="toolbar">
+    <div class="toolbar-group">
+      <input type="search" id="scriptSearch" class="search-input" placeholder="Lọc theo tên job hoặc lời thoại…" autocomplete="off" aria-label="Lọc theo tên job hoặc lời thoại"/>
+    </div>
+    <div class="toolbar-group">
+      <span class="scr-updated" id="scriptUpdatedAt">Chưa tải dữ liệu</span>
+      <button type="button" class="btn-primary" id="scriptRefreshBtn" onclick="loadScriptPending({force:true})">Làm mới ngay</button>
+    </div>
+  </section>
+
+  <div id="scriptGroups" aria-live="polite">
+    <div class="scr-empty"><div class="scr-empty-title">Đang tải danh sách chờ duyệt…</div></div>
+  </div>
+</main>
+
+<!-- core.js có listener keydown toàn cục trỏ tới #webViewerModal; trang này không dùng
+     modal nên giữ một khung rỗng để listener đó không ném TypeError khi gõ phím. -->
+<div id="webViewerModal" class="modal-backdrop" aria-hidden="true"></div>
+
+<script src="/static/js/core.js?v=b1"></script>
+<script src="/static/js/script.js?v=b1"></script>
+</body>
+</html>

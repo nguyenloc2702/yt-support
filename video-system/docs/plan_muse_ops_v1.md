@@ -91,3 +91,18 @@ Hạn mức mặc định (env ghi đè được):
 - Không tự kill muse treo (chỉ báo). Tự kill cần biết muse chạy ở đâu — chưa có.
 - Không gửi Telegram cảnh báo (làm sau, dùng lại `notify` có sẵn).
 - Không phân quyền theo vai — owner đã chốt một pool.
+
+---
+
+## Vòng 2 (2026-11-30 01:10) — đã giao
+
+| Việc | Kết quả |
+|---|---|
+| Trang `/script` | Duyệt/từ chối script trên web, chặn submit khi lý do <40 ký tự, tạm dừng tự làm mới khi form đang gõ dở |
+| `GET /api/v1/work/next` | Muse xin việc ở **bất kỳ job nào**, không cần biết `item_id`; trả kèm `item_id` + lease |
+| Cảnh báo hồi phục | Muse báo danh lại sau khi bị cảnh báo → gửi 1 tin "đã sống lại" mỗi đợt |
+
+### Nợ kỹ thuật đã biết (chưa sửa, ghi để không quên)
+
+1. **`script_pending` và `missing_info` không giữ chỗ.** `next_shot` trả shot ở hai bucket này mà không có lease, nên hai muse gọi cùng lúc có thể nhận cùng một shot duyệt script. Chỉ hoạt động đúng khi cổng script TẮT (hiện tại: cả 78 job đều tắt). Muốn bật cổng cho job thật thì phải làm trước: thêm cột claim riêng cho duyệt script, hoặc dùng chung `review_claimed_by` với điều kiện bỏ ràng buộc `video_hash IS NOT NULL`.
+2. **Trạng thái hồi phục không bền qua restart.** Dedupe "đã báo sống lại" nằm trong RAM (`_recovered_episodes`), vì bảng `muse_alerts` không có cột `recovered_at` và agent bị giới hạn file. Hệ quả: restart đúng lúc một muse vừa hồi phục → có thể gửi lại 1 tin. Muốn bền: thêm cột `recovered_at` + migration.

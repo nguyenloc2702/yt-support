@@ -29,6 +29,7 @@ from . import service_muse_identity
 from .service_muse_identity import MuseIdentityError
 from . import service_muse_presence as presence
 from . import service_muse_alert as muse_alert
+from . import service_work_dispatch as work_dispatch
 from . import service_rate_limit as ratelimit
 from .service_rate_limit import RateLimitError
 from .service_script_gate import ScriptGateError, script_summary as gate_script_summary
@@ -180,7 +181,7 @@ def _start_news_scheduler() -> None:
 # Ngoại lệ prefix: /b/{slug} + /bio/{handle} (trang công khai cho bio TikTok/IG),
 # /api/v1/instagram/media/ (signed URL để IG pull video), callback OAuth IG.
 _WEB_OPEN_PATHS = {"/", "/todos", "/shorts", "/youtube", "/publish", "/chat",
-                   "/library", "/muse", "/favicon.ico", "/api/v1/health",
+                   "/library", "/muse", "/script", "/favicon.ico", "/api/v1/health",
                    "/api/v1/auth/login", "/api/v1/auth/session", "/api/v1/auth/logout",
                    "/api/v1/youtube/auth/callback",
                    "/api/v1/instagram/auth/callback"}
@@ -455,6 +456,12 @@ def _page(fname: str):
         FRONTEND_DIR / fname,
         headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
     )
+
+
+@app.api_route("/script", methods=["GET", "HEAD"])
+def script_page():
+    """Duyệt script từng shot trước khi cho muse gen."""
+    return _page("script.html")
 
 
 @app.api_route("/muse", methods=["GET", "HEAD"])
@@ -1718,6 +1725,62 @@ async def post_muse_heartbeat(request: Request):
     # Heartbeat KHÔNG bị rate-limit chặn (chặn = mất tín hiệu sống), chỉ đếm.
     _rate_record(caller, "heartbeat")
     return {"ok": True, **result}
+
+
+@app.get("/api/v1/script/pending")
+def get_script_pending(request: Request = None, limit: int = 100):
+    """Shot đang chờ duyệt script, gom theo job — nguồn cho trang /script.
+
+    Chỉ lấy job đã bật cổng (`script_gate_enabled=1`); job tắt cổng thì script
+    coi như đã duyệt nên không có gì để duyệt.
+    """
+    auth.require(request, "manager")
+    limit = max(1, min(int(limit), 500))
+    rows = store.query(
+        "SELECT s.item_id, i.title AS item_title, s.index_num, s.narration, "
+        "s.visual_prompt, COALESCE(s.script_status,'pending_review') AS script_status, "
+        "COALESCE(s.script_review_round,1) AS script_round, "
+        "COALESCE(s.script_reject_count,0) AS reject_count "
+        "FROM shots s JOIN items i ON i.id = s.item_id "
+        "WHERE COALESCE(i.script_gate_enabled,0)=1 "
+        "AND s.status != 'superseded' "
+        "AND COALESCE(s.script_status,'pending_review') IN ('pending_review','rejected') "
+        "ORDER BY i.updated_at ASC, s.index_num ASC "
+        "LIMIT ?", (limit,),
+    )
+    # approvals đếm riêng cho từng shot (bảng phiếu nhỏ, 1 query/shot là chấp nhận
+    # được vì trang chỉ tải tối đa vài trăm dòng).
+    out = []
+    for r in rows:
+        cnt = store.query_one(
+            "SELECT COUNT(*) AS n FROM shot_script_reviews "
+            "WHERE item_id=? AND shot_index=? AND script_round=? AND verdict='approve' "
+            "AND stale=0", (r["item_id"], r["index_num"], r["script_round"]))
+        out.append({
+            "item_id": r["item_id"],
+            "item_title": r["item_title"],
+            "index": r["index_num"],
+            "narration": r["narration"],
+            "visual_prompt": r["visual_prompt"],
+            "script_status": r["script_status"],
+            "script_round": r["script_round"],
+            "approvals": int(cnt["n"]) if cnt else 0,
+            "reject_count": r["reject_count"],
+        })
+    return {"total": len(out), "shots": out}
+
+
+@app.get("/api/v1/work/next")
+def get_work_next(request: Request = None):
+    """Muse xin việc ở BẤT KỲ job nào — không cần biết item_id.
+
+    Trả shot đã được giữ chỗ (claim_lease_until) như `next_shot`, kèm `item_id`
+    để muse biết đang làm ở đâu. Không có việc thì `reason="no_work"`.
+    """
+    auth.require(request, "ingest")
+    caller, scope = auth.identity_for(request)
+    return work_dispatch.next_work(
+        store, board, caller, privileged=_is_board_privileged(caller, scope))
 
 
 @app.get("/api/v1/muse/alerts")

@@ -16,6 +16,27 @@ Nguyên tắc quan trọng nhất — *không* báo:
 - Chỉ báo khi `age_sec >= threshold` (không phụ thuộc `MUSE_STALE_SEC` của
   dashboard), và threshold luôn bị nâng
   lên tối thiểu `MIN_AGE_BEFORE_ALERT_SEC` để jitter vài giây không page owner.
+
+Báo "đã sống lại" (recovery):
+- Một đợt được coi là hồi phục khi `presence.last_seen` hiện tại **mới hơn**
+  `episode_started` của row alert. Chỉ xét row alert *mới nhất* của mỗi
+  identity: nếu row mới nhất vẫn đang là đợt hiện tại (`episode_started ==
+  last_seen`) thì chưa hồi phục; nếu có row mới hơn thì row cũ đã bị đợt sau
+  thay thế nên không còn ý nghĩa.
+- Vì sao không lưu `recovered_at` vào DB: bảng `muse_alerts` cố định (không
+  được sửa `store.py`) và chỉ có `acked_at`, nhưng ack là hành động tay của
+  owner — dùng chung sẽ làm hỏng ngữ nghĩa ack (một row "đã ack" mà thực ra
+  chỉ là "đã hồi phục"). Không thể thêm bảng. Vậy schema **không** diễn đạt
+  được việc này bằng dữ liệu bền vững.
+- Cách chọn: dedupe bằng set trong bộ nhớ `_recovered_episodes`, khoá
+  `(identity, episode_started)`. Hệ quả restart: process khởi động lại thì set
+  rỗng, nên một đợt đã báo hồi phục *có thể* bị báo lại **đúng một lần** nếu
+  muse vẫn đang sống và chưa có đợt im lặng mới. Đây là cái giá đã biết và
+  chấp nhận: thừa một tin "đã sống lại" vô hại, còn thiếu thì owner lại không
+  phân biệt được "hồi phục" với "bỏ lỡ". Không có tin nhắn nào bị gửi lặp
+  trong cùng một vòng đời process.
+- Chỉ đánh dấu đã hồi phục **sau khi gửi thành công**; nếu transport tắt hoặc
+  gửi lỗi thì giữ nguyên để lần quét sau thử lại (không spam vì không gửi gì).
 """
 from __future__ import annotations
 
@@ -42,6 +63,17 @@ MUSE_PAGE_URL = "https://vidfac.gacdero.vn/muse"
 
 _SELECT_COLS = ("id, identity, episode_started, age_sec, item_id, shot_index,"
                 " created_at, acked_at")
+
+# Dedupe hồi phục trong bộ nhớ — xem docstring module để biết vì sao không
+# dùng được cột DB nào và hệ quả khi restart.
+_recovered_episodes: set[tuple[str, float]] = set()
+_recovered_lock = threading.Lock()
+
+
+def _reset_recovery_memory() -> None:
+    """Xoá trí nhớ dedupe. Dùng cho test và để mô phỏng restart."""
+    with _recovered_lock:
+        _recovered_episodes.clear()
 
 
 class MuseAlertError(Exception):
@@ -145,6 +177,25 @@ def format_message(alerts: list[dict], threshold_sec: int | None = None) -> str:
     return "\n".join(lines)
 
 
+def format_recovery_message(recovered: list[dict]) -> str:
+    """Một message cho cả batch hồi phục. Escape mọi giá trị động.
+
+    `age_sec` là thời gian im lặng lúc alert nổ (độ dài đợt treo), không phải
+    tuổi hiện tại — cùng đơn vị với `format_message` để owner so sánh được.
+    """
+    lines = [f"✅ {len(recovered)} muse đã báo danh lại", ""]
+    for item in recovered[:MAX_MESSAGE_LINES]:
+        name = html.escape(str(item.get("identity") or "?"))
+        age = item.get("age_sec") or 0
+        lines.append(
+            f"• <b>{name}</b> — im {_format_duration(float(age))}, đã sống lại")
+    overflow = len(recovered) - MAX_MESSAGE_LINES
+    if overflow > 0:
+        lines.append(f"… và {overflow} con khác")
+    lines += ["", f"Xem: {MUSE_PAGE_URL}"]
+    return "\n".join(lines)
+
+
 # -- scan --------------------------------------------------------------------
 
 def _alert_row(row: dict) -> dict:
@@ -161,13 +212,54 @@ def _alert_row(row: dict) -> dict:
     }
 
 
+def _detect_recoveries(store, muses: list[dict]) -> list[dict]:
+    """Các đợt alert đã hồi phục trong lượt quét này.
+
+    Chỉ xét row alert **mới nhất** của mỗi identity: nếu row đó có
+    `episode_started < last_seen` thì muse đã báo danh lại sau đợt treo. Row
+    cũ hơn đã bị đợt sau thay thế nên không báo. Muse chưa từng có alert
+    (không có row) không bao giờ vào đây.
+    """
+    rows = store.query(f"SELECT {_SELECT_COLS} FROM muse_alerts")
+    latest: dict[str, dict] = {}
+    for row in rows:
+        cur = latest.get(row["identity"])
+        if cur is None or row["episode_started"] > cur["episode_started"]:
+            latest[row["identity"]] = row
+
+    recovered: list[dict] = []
+    for muse in muses:
+        last_seen = muse["last_seen"]
+        if last_seen is None:
+            continue
+        row = latest.get(muse["name"])
+        if row is None or row["episode_started"] >= last_seen:
+            continue
+        key = (row["identity"], row["episode_started"])
+        with _recovered_lock:
+            if key in _recovered_episodes:
+                continue
+        item = _alert_row(row)
+        item["recovered_at"] = last_seen
+        recovered.append(item)
+    return recovered
+
+
+def _mark_recovered(recovered: list[dict]) -> None:
+    with _recovered_lock:
+        for item in recovered:
+            _recovered_episodes.add((item["identity"], item["episode_started"]))
+
+
 def scan_and_alert(store, *, send: Callable[[str], None] | None = None,
                    threshold_sec: int | None = None,
                    now_ts: float | None = None) -> dict:
     """Quét muse treo, ghi row cho đợt mới, gửi 1 message cho các row mới.
 
     `alerted` chỉ chứa row vừa được chèn (`rowcount > 0`), nên quét lại cùng
-    một đợt không bao giờ gửi thêm. Không bao giờ ném vì lỗi gửi — đây là job
+    một đợt không bao giờ gửi thêm. `recovered` chứa các đợt đã có alert và
+    muse đã báo danh lại; mỗi đợt chỉ được đánh dấu sau khi gửi thành công nên
+    không gửi lặp trong cùng process. Không bao giờ ném vì lỗi gửi — đây là job
     nền, một exception sẽ giết vòng scheduler.
     """
     threshold = _resolve_threshold(threshold_sec)
@@ -176,6 +268,11 @@ def scan_and_alert(store, *, send: Callable[[str], None] | None = None,
 
     live = live_muses(store, now_ts=now_ts)
     muses = live["muses"]
+
+    # Phát hiện hồi phục TRƯỚC khi chèn alert mới: nếu muse vừa sống lại rồi
+    # im tiếp trong cùng một khoảng quét, ta vẫn muốn báo "đã sống lại" cho đợt
+    # cũ và alert cho đợt mới.
+    recovered = _detect_recoveries(store, muses)
     alerted: list[dict] = []
 
     for muse in muses:
@@ -216,12 +313,13 @@ def scan_and_alert(store, *, send: Callable[[str], None] | None = None,
         "checked": len(muses),
         "stale": live["stale"],
         "alerted": alerted,
+        "recovered": recovered,
         "sent": False,
         "skipped": None,
         "threshold_sec": threshold,
     }
 
-    if not alerted:
+    if not alerted and not recovered:
         result["skipped"] = "no_new_alerts"
         return result
 
@@ -229,18 +327,37 @@ def scan_and_alert(store, *, send: Callable[[str], None] | None = None,
     if sender is None:
         if not _telegram_configured():
             # Lịch sử alert vẫn có ích khi transport tắt — row đã ghi ở trên.
+            # Recovery không bị đánh dấu nên sẽ được thử lại khi bật lại.
             result["skipped"] = "telegram_not_configured"
             return result
         sender = _send_telegram
 
-    try:
-        sender(format_message(alerted, threshold))
-    except Exception:  # noqa: BLE001 — job nền không được chết vì 1 lần gửi
-        log.exception("gửi cảnh báo muse thất bại (%d alert mới)", len(alerted))
-        result["skipped"] = "send_failed"
-        return result
+    sent_any = False
+    failure: str | None = None
 
-    result["sent"] = True
+    if alerted:
+        try:
+            sender(format_message(alerted, threshold))
+            sent_any = True
+        except Exception:  # noqa: BLE001 — job nền không được chết vì 1 lần gửi
+            log.exception("gửi cảnh báo muse thất bại (%d alert mới)",
+                          len(alerted))
+            failure = "send_failed"
+
+    if recovered:
+        try:
+            sender(format_recovery_message(recovered))
+            sent_any = True
+            # Chỉ chốt sau khi gửi được: gửi lỗi/tắt transport thì lần sau thử
+            # lại, tránh mất tin "đã sống lại".
+            _mark_recovered(recovered)
+        except Exception:  # noqa: BLE001
+            log.exception("gửi hồi phục muse thất bại (%d đợt)",
+                          len(recovered))
+            failure = "send_failed"
+
+    result["sent"] = sent_any
+    result["skipped"] = failure
     return result
 
 
@@ -309,6 +426,9 @@ def start_alert_scheduler(store, interval_sec: int | None = None):
                 if out["alerted"]:
                     log.warning("muse alert: %d muse treo moi (sent=%s)",
                                    len(out["alerted"]), out["sent"])
+                if out["recovered"]:
+                    log.info("muse alert: %d muse hoi phuc (sent=%s)",
+                             len(out["recovered"]), out["sent"])
             except Exception:  # noqa: BLE001 — vòng lặp phải sống
                 log.exception("muse alert scan failed")
             time.sleep(period)

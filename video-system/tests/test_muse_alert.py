@@ -15,8 +15,10 @@ from backend.app.service_muse_alert import (
     DEFAULT_THRESHOLD_SEC,
     MIN_AGE_BEFORE_ALERT_SEC,
     MuseAlertError,
+    _reset_recovery_memory,
     ack_alert,
     format_message,
+    format_recovery_message,
     recent_alerts,
     scan_and_alert,
 )
@@ -47,6 +49,20 @@ def _alert_rows(store):
     return store.query("SELECT * FROM muse_alerts ORDER BY created_at, rowid")
 
 
+def _alert_then_recover(store, sent):
+    """Alert một đợt ở BASE_TS, rồi cho muse báo danh lại ở BASE_TS + 10.
+
+    Trả về kết quả lượt quét thứ hai (lượt phải phát hiện hồi phục).
+    """
+    _add_identity(store, "muse-07")
+    _add_presence(store, "muse-07", last_seen=BASE_TS - 900)
+    scan_and_alert(store, send=sent.append, threshold_sec=600, now_ts=BASE_TS)
+    store.execute("UPDATE muse_presence SET last_seen=? WHERE identity=?",
+                  (BASE_TS + 10, "muse-07"))
+    return scan_and_alert(store, send=sent.append, threshold_sec=600,
+                          now_ts=BASE_TS + 10)
+
+
 @pytest.fixture()
 def muse_store(store_fixture, monkeypatch):
     monkeypatch.delenv("MUSE_ALERT_THRESHOLD_SEC", raising=False)
@@ -56,6 +72,7 @@ def muse_store(store_fixture, monkeypatch):
     def wipe():
         for table in ("muse_alerts", "muse_presence", "muse_identities"):
             store_fixture.execute(f"DELETE FROM {table}")
+        _reset_recovery_memory()
 
     wipe()
     yield store_fixture
@@ -316,3 +333,134 @@ def test_recent_alerts_newest_first_and_clamped(muse_store):
     assert len(recent_alerts(store, limit=0)) == 1
     assert len(recent_alerts(store, limit=-5)) == 1
     assert len(recent_alerts(store, limit=500)) == 3
+
+
+# ---------------------------------------------------------------------------
+# Recovery: "muse đã sống lại". Schema không có cột recovered_at nên dedupe
+# nằm trong bộ nhớ process — xem test restart ở cuối.
+# ---------------------------------------------------------------------------
+
+# R1. Alert → muse báo danh lại → lượt quét sau trả về `recovered` và gửi
+# đúng một message hồi phục.
+def test_recovery_is_detected_and_sent_once(muse_store):
+    store = muse_store
+    sent: list[str] = []
+
+    out = _alert_then_recover(store, sent)
+
+    assert len(out["recovered"]) == 1
+    assert out["recovered"][0]["identity"] == "muse-07"
+    assert out["recovered"][0]["episode_started"] == BASE_TS - 900
+    assert out["alerted"] == []
+    assert out["sent"] is True
+    assert len(sent) == 2  # 1 alert + 1 recovery
+    assert sent[1].startswith("✅ 1 muse đã báo danh lại")
+    assert "im 15 phút, đã sống lại" in sent[1]
+
+
+# R2. Quét lại sau khi đã báo hồi phục → không gửi thêm message thứ hai.
+def test_second_scan_after_recovery_sends_nothing(muse_store):
+    store = muse_store
+    sent: list[str] = []
+    _alert_then_recover(store, sent)
+
+    again = scan_and_alert(store, send=sent.append, threshold_sec=600,
+                           now_ts=BASE_TS + 20)
+
+    assert again["recovered"] == []
+    assert again["alerted"] == []
+    assert again["sent"] is False
+    assert again["skipped"] == "no_new_alerts"
+    assert len(sent) == 2
+
+
+# R3. Muse chưa từng bị alert (chỉ heartbeat bình thường) không bao giờ vào
+# `recovered`.
+def test_healthy_muse_never_reports_recovery(muse_store):
+    store = muse_store
+    _add_identity(store, "muse-ok")
+    _add_presence(store, "muse-ok", last_seen=BASE_TS)
+
+    out = scan_and_alert(store, send=lambda _text: None, now_ts=BASE_TS)
+
+    assert out["recovered"] == []
+    assert out["alerted"] == []
+    assert out["skipped"] == "no_new_alerts"
+
+
+# R4. Hồi phục rồi im tiếp → đợt MỚI, alert lại với episode_started mới.
+def test_new_silence_after_recovery_alerts_again(muse_store):
+    store = muse_store
+    sent: list[str] = []
+    _alert_then_recover(store, sent)
+
+    out = scan_and_alert(store, send=sent.append, threshold_sec=600,
+                         now_ts=BASE_TS + 10 + 900)
+
+    assert len(out["alerted"]) == 1
+    assert out["alerted"][0]["episode_started"] == BASE_TS + 10
+    assert out["recovered"] == []
+    rows = _alert_rows(store)
+    assert len(rows) == 2
+    assert {row["episode_started"] for row in rows} == {BASE_TS - 900,
+                                                        BASE_TS + 10}
+
+
+# R5. Message hồi phục escape identity do agent kiểm soát.
+def test_recovery_message_escapes_identity():
+    text = format_recovery_message([{
+        "identity": "<script>alert(1)</script>",
+        "age_sec": 600,
+    }])
+
+    assert "<script>" not in text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in text
+
+
+# R6. `sent` True khi chỉ có hồi phục được gửi (không có alert mới).
+def test_sent_true_when_only_recovery_was_sent(muse_store):
+    store = muse_store
+    sent: list[str] = []
+    out = _alert_then_recover(store, sent)
+
+    assert out["alerted"] == []
+    assert len(out["recovered"]) == 1
+    assert out["sent"] is True
+
+
+# R7. Không cấu hình Telegram → vẫn xử lý hồi phục, skipped báo rõ.
+def test_recovery_handled_when_telegram_not_configured(muse_store):
+    store = muse_store
+    _add_identity(store, "muse-07")
+    _add_presence(store, "muse-07", last_seen=BASE_TS - 900)
+    first = scan_and_alert(store, threshold_sec=600, now_ts=BASE_TS)
+    assert first["skipped"] == "telegram_not_configured"
+
+    store.execute("UPDATE muse_presence SET last_seen=? WHERE identity=?",
+                  (BASE_TS + 10, "muse-07"))
+    out = scan_and_alert(store, threshold_sec=600, now_ts=BASE_TS + 10)
+
+    assert len(out["recovered"]) == 1
+    assert out["sent"] is False
+    assert out["skipped"] == "telegram_not_configured"
+
+
+# R8. Hệ quả restart đã document: dedupe nằm trong bộ nhớ nên restart làm mất
+# trí nhớ ⇒ một đợt đã báo hồi phục CÓ THỂ bị báo lại đúng một lần, miễn là
+# muse vẫn sống và chưa có đợt im lặng mới. Đây là hành vi cố ý, không phải bug.
+def test_recovery_memory_is_lost_on_restart(muse_store):
+    store = muse_store
+    sent: list[str] = []
+    first = _alert_then_recover(store, sent)
+    assert len(first["recovered"]) == 1
+    assert len(sent) == 2
+
+    # Mô phỏng process restart: bộ nhớ dedupe rỗng.
+    _reset_recovery_memory()
+
+    after = scan_and_alert(store, send=sent.append, threshold_sec=600,
+                           now_ts=BASE_TS + 20)
+
+    assert len(after["recovered"]) == 1
+    assert after["sent"] is True
+    assert len(sent) == 3
