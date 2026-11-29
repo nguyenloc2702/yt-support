@@ -1100,6 +1100,7 @@ class TodoService:
                     "keyframe_url": s["keyframe_url"],
                     "reference_image_url": s["reference_image_url"],
                     "board_status": s["board_status"],
+                    "priority": s["priority"],
                     "grandfathered": s["grandfathered"],
                     "video_version": s["video_version"],
                     "declared_generator": s["declared_generator"],
