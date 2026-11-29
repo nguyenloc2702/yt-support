@@ -1,5 +1,8 @@
 # STYLE BIBLE TEMPLATE — Thuật toán "Style DNA" tái tạo phong cách video hoạt họa kể chuyện
 
+> ⚠️ **Chuẩn hiện hành (2026-11-29):** Macro-Shot **12–18 giây**/cảnh · master **−14 LUFS** (TP −1.0 dBTP) · bed **−34 LUFS**, duck **−20 dB**, SFX **−15 dB**. Nguồn chuẩn: `config/audio_config.yaml`, `config/render_spec.yaml`.
+
+
 > **Mục đích:** Biến 1 video mẫu (YouTube) thành bộ quy tắc **đo được** để mọi video sau follow theo.
 > **Nguyên tắc vàng:** Không đoán. Mọi giá trị trong file này phải đến từ **dữ liệu thật** (transcript, keyframe, audio) hoặc ghi rõ `[GIẢ ĐỊNH]`.
 > **Trạng thái:** 📝 Template — chưa điền. Bản điền thật sẽ lưu thành `plans/style_bible_<ten_kenh>.md`.
@@ -227,7 +230,7 @@ Reverse-engineer its storytelling. Return STRICT JSON:
 | :--- | :--- |
 | Thể loại / nhạc cụ | `[ĐIỀN]` |
 | Tempo ước lượng | `[ĐIỀN] BPM` |
-| Mức dưới voice | `[ĐIỀN] dB` (repo hiện: `volume=0.12` ≈ −18.4 dB) |
+| Mức dưới voice | `[ĐIỀN] dB` (repo hiện: `bgm.bed_target_lufs = -34` + `duck_db = -20` (không dùng volume phẳng)) |
 | Điểm đổi nhạc | gắn theo `beats[].role` — ví dụ crisis → đổi mood / im lặng 0.5s |
 | Nguồn nhạc | **chỉ nhạc có license** (YouTube Audio Library, Pixabay, Epidemic…) |
 

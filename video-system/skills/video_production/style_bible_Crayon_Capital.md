@@ -1,5 +1,9 @@
 # STYLE BIBLE — Crayon Capital ("The Rise of Elon Musk Explained Like You're 5")
 
+> ⚠️ **Đây là SỐ ĐO KÊNH THAM CHIẾU, không phải chuẩn của mình.** Các mốc 5.0s/shot và −18.3 LUFS bên dưới đo từ video Crayon Capital để đối chiếu.
+> Chuẩn sản xuất hiện hành (2026-11-29): Macro-Shot **12–18 giây**/cảnh · master **−14 LUFS** (TP −1.0) · bed **−34 LUFS**, duck **−20 dB**, SFX **−15 dB**. Nguồn: `config/audio_config.yaml`, `config/render_spec.yaml`.
+
+
 > **CẬP NHẬT 2026-10-25:** Phong cách HÌNH đã chuyển sang **Clean Flat Vector Cartoon** (kiểu kênh Tradeoff / ảnh ASML do chủ duyệt) — xem `STYLE_PREFIX` trong `services/prompt_sanitizer.py` và judge mới trong `services/style_checker.py`. Các số đo NHỊP/THỜI LƯỢNG/WPM trong tài liệu này vẫn là chuẩn áp dụng.
 
 > **Mục đích:** Bộ quy tắc đo đạc định lượng thực tế từ video `npoPedEq3hs` để tái tạo các video hoạt họa giải thích kinh doanh/tiểu sử sau này.
@@ -147,7 +151,7 @@ no gradients, no 3D shading, no photorealism --ar 16:9
 
 ### 6.1 Nhạc nền (BGM)
 * **Nhạc cụ chủ đạo:** Pizzicato strings (đàn dây gảy), acoustic guitar, bộ gõ nhẹ lo-fi.
-* **Volume chuẩn:** Đặt mức âm lượng BGM ở mức `-18.5 dB` so với voice (`volume=0.10 - 0.12`).
+* **Volume chuẩn:** Đặt BGM theo `bed_target_lufs = -34 LUFS` (duck -20 dB) — KHÔNG dùng volume phẳng so với voice (`volume=0.10 - 0.12`).
 * **Quy tắc ngắt nhạc:** Ngắt BGM hoàn toàn (0.5s silence) trước các câu chốt hạ hoặc sự cố nổ tên lửa/phá sản.
 
 ### 6.2 Bảng khớp sự kiện SFX (SFX Event Mapping)

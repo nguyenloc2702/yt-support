@@ -1,5 +1,9 @@
 # Pilot Comparison & Blind Test Protocol — Crayon Capital Style
 
+> ⚠️ **Đây là SỐ ĐO KÊNH THAM CHIẾU, không phải chuẩn của mình.** Các mốc 5.0s/shot và −18.3 LUFS bên dưới đo từ video Crayon Capital để đối chiếu.
+> Chuẩn sản xuất hiện hành (2026-11-29): Macro-Shot **12–18 giây**/cảnh · master **−14 LUFS** (TP −1.0) · bed **−34 LUFS**, duck **−20 dB**, SFX **−15 dB**. Nguồn: `config/audio_config.yaml`, `config/render_spec.yaml`.
+
+
 > **Mục đích:** Thiết kế kịch bản thử nghiệm mù (Blind Pilot Test) thời lượng 60–90 giây trên một chủ đề hoàn toàn mới để kiểm chứng tính hiệu quả của Style Bible trước khi sản xuất hàng loạt.
 > **Chủ đề thí điểm được chọn:** *"Cách Jensen Huang biến một quán cà phê Denny's thành đế chế chip AI 3.000 tỷ USD (Nvidia)"*.
 
