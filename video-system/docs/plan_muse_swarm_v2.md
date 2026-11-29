@@ -239,6 +239,8 @@ Sai thì sửa được: `/kind dir_7f3a91c2 fix` hoặc bấm nút đổi loạ
 
 Nhưng khi `kind='idea'` thì directive **sinh ra** 1 proposal với `priority=1` (mức cao nhất đang có), `status='needs_script'` — để dùng lại toàn bộ pipeline cũ (script → TTS → job → shot). Không viết pipeline thứ hai.
 
+Hai cờ để đổi luật mà không sửa code: `DIRECTIVE_CONFIRM=0` (mọi tin thành việc ngay) và `DIRECTIVE_SKIP_QUORUM=0` (bắt ý tưởng của owner qua lại 3 reviewer như ý tưởng của muse).
+
 ### Chống 4 kiểu hỏng
 
 | Hỏng | Cách chặn |
@@ -446,14 +448,14 @@ Trước khi mời muse thứ 20, phải làm 3 việc:
 | 13 | Sửa video đã đăng | **xoá YouTube rồi đẩy bản mới** | "xóa rồi đẩy bản mới" |
 | 14 | Dashboard muse | **không làm**; trạng thái shot + claim là đủ để biết ai đang giữ | "ko cần... nhớ chuyển trạng thái để giữ chân" |
 | 15 | TTS lỗi mạng | thử 3 lần/cue rồi báo Telegram | "1: ok" |
-| 16 | Kênh ra lệnh của owner | **tin nhắn thường trong Telegram**, có xác nhận 1 tap (tắt được bằng `DIRECTIVE_CONFIRM=0`); `/yeucau` là đường tắt | mục 3b — đề xuất, **chờ anh chốt** |
-| 17 | Directive có phải proposal không | **bảng riêng** `owner_directives`; `kind='idea'` thì sinh proposal `priority=1`, **bỏ qua 3 reviewer** | owner đã duyệt rồi, bắt tự duyệt lại là vô nghĩa |
+| 16 | Kênh ra lệnh của owner | **tin nhắn thường trong Telegram**, có xác nhận 1 tap; `/yeucau` là đường tắt; tắt xác nhận bằng `DIRECTIVE_CONFIRM=0` | chốt tạm theo đề xuất (owner bỏ qua câu hỏi 2026-11-29) — đổi được bằng biến môi trường, không phải sửa code |
+| 17 | Directive có phải proposal không | **bảng riêng** `owner_directives`; `kind='idea'` thì sinh proposal `priority=1` `status='needs_script'`, **bỏ qua 3 reviewer** | owner đã duyệt rồi, bắt tự duyệt lại là vô nghĩa; muốn bật lại quorum thì đặt `DIRECTIVE_SKIP_QUORUM=0` |
 | 18 | Ưu tiên | directive `priority=0` đứng trên cả proposal `priority=1`; luôn trả trước trong `GET /work/next` | "hàng ưu tiên hàng đầu" |
 | 19 | Voice/ảnh gửi kèm | **tải file về ngay, không tự STT/OCR** đợt này | thêm dịch vụ = thêm tiền + thêm chỗ hỏng |
 
 ## 9. Không còn câu chặn
 
-Mọi điểm mở đã chốt ở mục 8, trừ **#16** (cách nhận tin Telegram) — đang chờ anh chọn A / B / C trong mục 3b; đề xuất của tôi là **B + xác nhận 1 tap**. Việc duy nhất phải làm **trước khi mời muse thật**: dọn đĩa (mục 7b) — nếu không, muse thứ 20 sẽ làm đầy 6.6 GB còn lại.
+Mọi điểm mở đã chốt ở mục 8 (kể cả #16/#17 — chốt theo đề xuất, đổi được bằng biến môi trường). Việc duy nhất phải làm **trước khi mời muse thật**: dọn đĩa (mục 7b) — nếu không, muse thứ 20 sẽ làm đầy 6.6 GB còn lại.
 
 Bắt đầu code theo mục 6: pha 0 (bảng `muse_identities` + `GET /work/next`) → pha 1 (cổng script) → pha 2 (claim/lease/heartbeat). Pha 7 (Telegram directive) làm **sau pha 0**, không phụ thuộc pha 2 — có thể chen lên nếu anh cần dùng sớm.
 
