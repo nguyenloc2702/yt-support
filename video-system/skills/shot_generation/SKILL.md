@@ -75,7 +75,7 @@ Lời thoại + timecode
 5. **Chữ trích dẫn là Punchline — Giữ nguyên câu đầy đủ:** Không rút cụt chữ trích dẫn thành 1-3 từ. Viết câu ngắn hoàn chỉnh bằng chữ viết tay hoặc đặt trong bong bóng mây trắng viền đen.
 6. **Vẽ vật lớn — Silhouette trước, chỉ 3-4 chi tiết trong:** Vật biểu trưng chiếm $\ge$ 1/3 khung hình. Nhận diện bằng đường viền ngoài trước, bên trong chỉ 3-4 chi tiết (xe: kính, bánh, gương, nóc).
 7. **Luật tỉ lệ khung hình — Tuyệt đối không crop để cứu:** Ngang là 16:9, dọc là 9:16. Trả sai tỉ lệ thì gen lại, crop sẽ cắt mất đầu/vai nhân vật.
-8. **Timeline video 30-40-30 & Máy đứng yên:** Mở 30% $\to$ Diễn 40% (duy nhất 1 chuyển động chậm) $\to$ Kết 30% (giữ yên khung hình để đọc kịp chữ/số). Máy quay mặc định `static camera`.
+8. **Timeline video 30-40-30 & Một chuyển động chậm:** Mở 30% $\to$ Diễn 40% (đúng **1** chuyển động camera chậm liên tục: `slow push-in` / `orbital pan` / `tilt`) $\to$ Kết 30% (giữ yên khung hình để đọc kịp chữ/số). Không cắt trong shot; `static camera` chỉ dùng cho shot kết thúc bằng thẻ chữ/số.
 9. **Nối shot bằng cắt cứng (Hard Cut):** Đổi ý là cắt sang cỡ cảnh mới (Toàn $\to$ Cận $\to$ Thẻ chữ). Không dùng pan/zoom để giả vờ đổi ý.
 10. **Biến hóa chỉ đổi 1 nhóm ô:** Đổi chủ đề (Chủ thể + Bối cảnh); Đổi cảm xúc (Biểu cảm + Hành động); Đổi định dạng (Tỉ lệ + Cỡ cảnh). Không bao giờ đổi mặt/áo nhân vật chính hay vai chính/phụ.
 11. **Ảnh tham khảo làm mỏ neo sáng tạo (Visual Idea Anchor & Stylization Mandate):**
@@ -162,9 +162,9 @@ Negative: small objects, small numbers, technical detail, gradient, garbled text
 then [HÀNH ĐỘNG CHÍNH HOẶC CHỮ/BONG BÓNG HIỆN DẦN (30-70%)],
 finally [TRẠNG THÁI KẾT THÚC GIỮ YÊN ĐỂ ĐỌC KỊP CHỮ/SỐ (70-100%)].
 Setting: [BỐI CẢNH 3 LỚP], [THỜI GIAN].
-Camera: [CỠ CẢNH], [GÓC MÁY], static camera, character/graphic moves only.
+Camera: [CỠ CẢNH], [GÓC MÁY], one slow continuous move (slow push-in / orbital pan / tilt), no cut inside the shot.
 Lighting: [ÁNH SÁNG]. Mood: [CẢM XÚC].
-Duration: [10s]. Aspect ratio: [16:9].
+Duration: [12-18s]. Aspect ratio: [16:9].
 Smooth slow motion, stable final frame, one clear focal point.
 Negative: fast shaky camera, morphing face, changing crowd skin tone,
 extra limbs, realistic hands, unreadable text, garbled text.

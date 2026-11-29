@@ -38,7 +38,7 @@
 
 | # | Mục | Ngưỡng | Đạt? | Ghi chú |
 | :--- | :--- | :--- | :--- | :--- |
-| V1 | Mean shot duration: 4.0–7.0s | 4.0–7.0s | [ ] | Từ shots.json |
+| V1 | Mean shot duration: 12–18s (macro-shot) | 12–18s | [ ] | Từ shots.json; 1 chuyển động camera chậm/shot |
 | V2 | ≥ 1 visual change per shot | ≥ 1 | [ ] | Ken Burns, pop-in, slide-in, v.v. |
 | V3 | Negative space: ≥ 50% | ≥ 50% | [ ] | Đối tượng chiếm ≤ 50% khung hình |
 | V4 | Elements per frame: ≤ 4 | ≤ 4 | [ ] | Nhân vật + vật thể + chữ |
@@ -48,7 +48,7 @@
 
 | # | Mục | Ngưỡng | Đạt? | Ghi chú |
 | :--- | :--- | :--- | :--- | :--- |
-| A1 | Loudness: -23 to -16 LUFS | -23 to -16 | [ ] | Đo bằng EBU R128 (ffmpeg) |
+| A1 | Loudness: -14 LUFS (TP -1.0 dBTP) | -14 ±1 | [ ] | Đo bằng EBU R128 (ffmpeg); chuẩn `audio_config.yaml` |
 | A2 | LRA: ≤ 6 LU | ≤ 6 LU | [ ] | Loudness Range |
 | A3 | True peak: ≤ -1 dBFS | ≤ -1 dBFS | [ ] | Đỉnh âm thanh không vượt quá |
 | A4 | Speech time ratio: 70–85% | 70–85% | [ ] | Thời gian có lời / tổng thời lượng |
@@ -78,7 +78,7 @@
 | V7 | Shot duration P90: ≤ 10s | ≤ 10s | [ ] | 90% shot ≤ 10s |
 | V8 | Visual changes: 2–3 per shot | 2–3 | [ ] | Càng nhiều càng tốt (nhưng không quá tải) |
 | V9 | Color palette: ≤ 8 màu chủ đạo | ≤ 8 | [ ] | Màu sắc đồng nhất |
-| V10 | No 3D shading | 0% | [ ] | Flat 2D only |
+| V10 | Đại cảnh 3D/tả thực bắt buộc (v3) | 100% shot | [ ] | Cấm nền 2D phẳng trống; nhân vật que Stick-Hero đặt trong cảnh 3D |
 
 ### Audio
 
@@ -116,7 +116,7 @@
 | # | Mục | Ngưỡng | Đạt? | Ghi chú |
 | :--- | :--- | :--- | :--- | :--- |
 | A12 | Music fade in/out: 0.5–1.0s | 0.5–1.0s | [ ] | Fade mượt mà |
-| A13 | SFX volume: -12 to -6 dB | -12 to -6 dB | [ ] | SFX nghe rõ nhưng không át |
+| A13 | SFX volume: -15 dB | -15 ±2 dB | [ ] | `audio_config.yaml: sfx.level_db`; nghe rõ nhưng không át voice |
 | A14 | Voice EQ: Balanced | Balanced | [ ] | Tần số voice cân bằng |
 
 ---
@@ -204,7 +204,7 @@
 ### Ví dụ:
 ```
 | S5 | ≥ 45% câu ngắn | ≥ 45% | [ ] | Chỉ đạt 40%. Cần chia 5 câu dài thành câu ngắn hơn. |
-| A1 | Loudness: -23 to -16 LUFS | -23 to -16 | [ ] | Đo được -25 LUFS. Cần normalize lên -18 LUFS. |
+| A1 | Loudness: -14 LUFS | -14 ±1 | [ ] | Đo được -25 LUFS. Cần normalize lên -14 LUFS. |
 | V2 | ≥ 1 visual change per shot | ≥ 1 | [ ] | Shot 3–5 không có visual change. Thêm Ken Burns zoom. |
 ```
 
@@ -253,7 +253,7 @@
 ### 3 ĐIỀU KIỂM TRA TRƯỚC KHI XUẤT BẢN:
 
 1. **Critical 22 mục = 100%** (Không có ngoại lệ)
-2. **Loudness: -23 to -16 LUFS** (Chuẩn phát sóng)
+2. **Loudness: -14 LUFS** (chuẩn phát hành YouTube)
 3. **Callback đến hook** (Kết thúc hoàn chỉnh)
 
 ### 5 ĐIỀU KIỂM TRA TRƯỚC KHI RENDER:
@@ -261,8 +261,8 @@
 1. **Hook ≤ 30 giây**
 2. **≥ 45% câu ngắn**
 3. **≥ 3 open loops**
-4. **Shot duration: 4.0–7.0s**
-5. **BGM: -16 to -24 dB**
+4. **Shot duration: 12–18s** (macro-shot, 1 chuyển động chậm)
+5. **BGM bed: -34 LUFS** (~20 dB dưới voice), duck -20 dB
 
 ---
 
