@@ -86,7 +86,7 @@
 | **Duyệt video** | player clip, so với script, đối chiếu thời lượng | ✅ Duyệt · ❌ Từ chối (form bắt buộc) |
 
 **Bốn luật UI để 100 người không giẫm chân nhau:**
-1. **Bấm "Nhận việc" mới giữ shot** (claim 20 phút, có đồng hồ đếm ngược + nút gia hạn). Mở xem không giữ.
+1. **Bấm "Nhận việc" mới giữ shot** (claim 20 phút, có đồng hồ đếm ngược + nút gia hạn). Mở xem không giữ. **Claim phải đổi trạng thái shot** (`script_reviewing` / `generating` / `video_reviewing`) — trạng thái là nguồn sự thật để 100 muse nhìn thấy "đang có người làm", không chỉ dựa vào lease.
 2. **Không hiện shot người khác đang giữ** — hàng đợi chỉ trả shot tự do; shot đang giữ hiện mờ "đang có người làm".
 3. **Form từ chối không cho gửi** nếu thiếu mã lỗi / lý do < 40 ký tự / đề xuất < 40 ký tự.
 4. **Không tự chấm bài mình**: nút duyệt bị ẩn nếu muse là người viết script hoặc người upload clip.
@@ -106,9 +106,9 @@ Trả lời câu hỏi trực tiếp: **audio thì máy làm được một mìn
 | Ráp video + BGM + limiter | `produce` / `assemble_job` (ffmpeg), timeout 900s | Không |
 | **Viết script từ ý tưởng** | muse viết, hoặc engine `story-architect-v2.1` qua `llm_gateway` (đã cấu hình, key có sẵn) | **Có** — nếu muốn 0 người can thiệp |
 
-Nghĩa là chuỗi "anh duyệt ý tưởng → có audio → có job short" chạy **tự động hoàn toàn** nếu script đã có sẵn trong ý tưởng (muse scout viết luôn), hoặc **bán tự động** nếu để LLM viết script rồi 2 muse duyệt.
+**Chốt với owner (2026-11-29): script do MUSE viết, không để LLM viết hộ.** Sau khi ý tưởng được duyệt, một muse nhận việc "viết script", đọc lại ý tưởng + audio (nếu có) rồi mới lên kịch bản; 2 muse khác duyệt script đó. LLM `story-architect-v2.1` chỉ là công cụ phụ muse có thể gọi, không phải người quyết.
 
-Đề xuất: để **muse scout viết script trong lúc đẩy ý tưởng** (nó đằng nào cũng phải mô tả ý tưởng), rồi cổng duyệt script của 2 muse khác chính là lớp giám sát — không cần thêm AI supervisor nào.
+Nghĩa là chuỗi tự động là: **duyệt ý tưởng → muse viết script → 2 muse duyệt script → máy tự TTS audio → tạo job shot**. Ba chỗ máy làm một mình (audio, timeline, tạo job), hai chỗ cần muse (viết script, duyệt script), một chỗ cần owner (duyệt ý tưởng).
 
 ---
 
@@ -132,7 +132,7 @@ muse scout đẩy ý tưởng (liên tục)
                               ✅ ──────▶ upload YouTube ở chế độ **private** (owner tự bật public sau)
 ```
 
-**Chỉ 3 muse scout đẩy ý tưởng, cách nhau 20 phút** (A :00, B :20, C :40 → 3 ý tưởng/giờ). Không mở cho cả 100 muse, nếu không Telegram của anh sẽ ngập.
+**Chuỗi ý tưởng (chốt 2026-11-29):** 3 muse scout đẩy ý tưởng, cách nhau 20 phút (A :00 · B :20 · C :40 → 3 ý tưởng/giờ) → **2 muse khác duyệt** (giữ nguyên cơ chế proposal hiện tại) → Telegram cho owner duyệt lần cuối → máy tự chạy tiếp. Không mở cho cả 100 muse, nếu không Telegram của anh sẽ ngập.
 
 Phần **đã có** trong code: Telegram inline ✅/❌ cho proposal (`service_telegram_bot.py` xử lý `callback_query`), proposal 3 reviewer 2 pass, `shorts.publish_job`, YouTube upload + đổi `privacyStatus`.
 Phần **phải làm**: callback ❌ mở hộp thoại nhập lý do (`force_reply`), nối approve → tự audio → tự tạo short, `ready_for_work`, gửi video qua Telegram, upload **private** sau khi duyệt.
@@ -141,6 +141,7 @@ Phần **phải làm**: callback ❌ mở hộp thoại nhập lý do (`force_re
 
 - Duyệt xong ⇒ upload YouTube `privacyStatus=private`, **không** hẹn giờ, **không** public.
 - Owner vào YouTube Studio (hoặc UI hệ thống) tự đổi public / hẹn giờ khi cần.
+- **Muốn sửa video đã đăng: xoá trên YouTube rồi đẩy bản mới** (không sửa tại chỗ, không để 2 bản song song).
 - Bỏ hẳn `publish_queue` khỏi phạm vi đợt này — không cần tranh slot 30 phút nữa.
 
 ---
@@ -203,14 +204,36 @@ Migration: thêm cột `NULL`-able + backfill `script_status='approved'` cho job
 
 1. **Tiền.** 100 muse gen video = chi phí tuyến tính theo số shot × số lần reject. Cần trần: `max_attempts/shot`, ngân sách ngày, và cảnh báo khi reject rate > 20%.
 2. **Nhiễu do đồng thuận.** 2/100 muse duyệt là ngưỡng rất thấp — 2 muse yếu có thể duyệt script rác. Đề xuất: cộng **trọng số uy tín** (muse bị owner bác nhiều thì phiếu nhẹ đi) — hoặc ít nhất ghi lại để sau này tính.
-3. **SQLite 1 writer.** 100 muse ổn nếu write ngắn; nếu mở 100 muse *thật* cùng lúc với upload clip (file lớn) thì nghẽn I/O trước khi nghẽn DB.
+3. **Đĩa, không phải DB.** Đo thật: SQLite ghi 1461 commit/s, 100 muse cần < 1 write/s. Nhưng đĩa chỉ còn **6.6 GB** — xem mục 7b. Đây là rủi ro số 1.
 4. **Job treo vì thiếu người chấm.** Nếu chỉ 3 muse online thì "2 approve" vẫn đạt, nhưng nếu 1 muse giữ lease chấm rồi offline → shot kẹt 20 phút. Cần owner force-approve.
 5. **100 phiên web.** Mỗi muse là 1 tab trình duyệt thật; nếu 100 muse mở cùng lúc và cùng polling 5 giây thì đó là 20 req/s đọc + upload clip chen vào. Phải đo trước khi mời muse thứ 20.
 6. **Pass là chốt** nghĩa là shot đã pass thì không ai giật lại được — nếu 2 muse duyệt ẩu, lỗi chỉ lộ ra ở bước ráp. Bù bằng: chấm mù + trọng số uy tín + owner xem ở vòng cuối.
 
 ---
 
-## 8. Chốt tạm — tôi chọn thế này, anh chỉ cần nói "đổi" nếu sai
+## 7b. Năng lực máy chủ — số đo thật (2026-11-29 11:00)
+
+| Thứ | Số đo | Nghĩa là |
+|---|---|---|
+| CPU / RAM | **4 core / 5.9 GB** (còn 3.9 GB trống) | ffmpeg lúc ráp video là thứ ăn CPU, không phải request |
+| SQLite (WAL) | **1461 commit/s** một luồng (đo trên máy prod) | 100 muse ghi < 1 write/s ⇒ **không nghẽn DB** |
+| 100 muse polling 5s | 20 req/s **đọc** | muỗi so với năng lực; đọc không chặn ghi trong WAL |
+| **Đĩa** | 29 GB, **dùng 22 GB, còn 6.6 GB (77%)** | **đây mới là chỗ sập trước** |
+| Docker | 12 image, 9.0 GB, **thu hồi được 0 B** | image đều đang chạy (entre-tb) — **không dọn được**, đừng tính vào |
+| `data/objects` | **3.0 GB** (clip + keyframe) | đây là phần lớn lên theo từng shot |
+| `data/exports` | 268 MB | bản ráp cuối |
+| `data/*.sqlite3` | 54 MB (+ 53 MB bản backup trùng) | bỏ bản backup là xong |
+
+**Kết luận trả lời câu "sợ server sập hả":** request của 100 muse **không** làm sập (20 req/s đọc, < 1 write/s, DB chịu 1461 write/s). Thứ làm sập là **đĩa**: còn 6.6 GB, trong khi **một** job 385 shot đã chiếm ~10 GB object. Nói cách khác: thêm một job nữa là đầy đĩa, chưa cần tới 100 muse.
+
+Trước khi mời muse thứ 20, phải làm 3 việc:
+1. **Chính sách lưu trữ**: clip `superseded`/bị reject quá 7 ngày → xoá file, giữ `sha256` + metadata.
+2. **Đẩy `data/objects` sang GDrive** (đã có `storage_gdrive.py`) hoặc gắn volume mới — **bắt buộc** nếu chạy 100 muse thật.
+3. Xoá bản backup sqlite trùng trong `data/` (53 MB) — nhỏ nhưng miễn phí.
+
+---
+
+## 8. Đã chốt với owner (2026-11-29)
 
 | # | Vấn đề | Chốt tạm | Vì sao |
 |---|---|---|---|
@@ -223,13 +246,16 @@ Migration: thêm cột `NULL`-able + backfill `script_status='approved'` cho job
 | 7 | Ai đẩy ý tưởng | **đúng 3 muse scout**, cách nhau 20 phút (A :00 · B :20 · C :40 → 3 ý tưởng/giờ) | anh chốt 2026-11-29 |
 | 8 | Job đang chạy (ISS 353/385) | **không áp luật mới**, backfill `script_status='approved'` | đang 353/385, đổi luật giữa đường là mất tiến độ |
 | 9 | Trần gen lại | **không chặn cứng**; đếm số lần, từ lần thứ 4 gửi Telegram nhắc | anh nói chi phí để anh lo |
+| 10 | Ai viết script | **muse viết**, sau khi đọc ý tưởng; LLM chỉ là công cụ phụ | "muse đọc qua rồi mới lên kịch bản" |
+| 11 | Chuỗi ý tưởng | 3 scout đẩy → **2 muse khác duyệt** (như cũ) → Telegram owner → máy tự audio | "vẫn như cũ 2 muse khác dô review" |
+| 12 | Video dài | **không gửi Telegram**; owner xem trong UI hiện có rồi upload | "video dài thì ko gửi qua telegram" |
+| 13 | Sửa video đã đăng | **xoá YouTube rồi đẩy bản mới** | "xóa rồi đẩy bản mới" |
+| 14 | Dashboard muse | **không làm**; trạng thái shot + claim là đủ để biết ai đang giữ | "ko cần... nhớ chuyển trạng thái để giữ chân" |
+| 15 | TTS lỗi mạng | thử 3 lần/cue rồi báo Telegram | "1: ok" |
 
-## 9. Còn phải anh trả lời (không chặn code pha 0–2)
+## 9. Không còn câu chặn
 
-1. Audio TTS lỗi giữa luồng tự động (edge-tts chết mạng): thử lại 3 lần rồi báo Telegram — đúng ý chưa?
-2. Short đã đăng private mà anh muốn sửa: xoá trên YouTube hay để đó đẩy bản mới?
-3. 100 muse chạy trên 1 máy hay nhiều máy? (ảnh hưởng rate limit và tải upload)
-4. Có cần dashboard xem muse nào đang giữ shot nào, ai reject nhiều nhất không?
-5. Ngưỡng proposal: giữ 3 reviewer / 2 pass / ≥9.5, hay hạ xuống cho nhanh vì chỉ còn 3 muse scout?
-6. Video dài có đi Telegram như short không, hay owner tự vào `/owner/inbox` xem rồi upload?
+Mọi điểm mở đã chốt ở mục 8. Việc duy nhất phải làm **trước khi mời muse thật**: dọn đĩa (mục 7b) — nếu không, muse thứ 20 sẽ làm đầy 6.6 GB còn lại.
+
+Bắt đầu code theo mục 6: pha 0 (bảng `muse_identities` + `GET /work/next`) → pha 1 (cổng script) → pha 2 (claim/lease/heartbeat).
 
