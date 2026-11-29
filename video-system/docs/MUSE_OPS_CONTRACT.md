@@ -217,12 +217,15 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 
 ## 5. Vòng lặp gen — ĐÃ có giữ chỗ (2026-11-29)
 
-**Không có vai.** Bạn không phải "con chuyên gen" hay "con chuyên chấm". Mỗi muse làm cả ba: gen clip, chấm video, duyệt script. Cứ gọi `next_shot`, server trả việc gì làm việc đó — hết shot trống thì nó tự trả việc chấm. Muốn chấm ngay cả khi còn việc gen thì gọi `?mode=review`.
+**Không có vai.** Bạn không phải "con chuyên gen" hay "con chuyên chấm". Mỗi muse làm cả ba: gen clip, chấm video, duyệt script. Cứ gọi `next_shot`, server trả việc gì làm việc đó.
+
+**Việc CHẤM đứng trước việc GEN** (đổi 2026-11-30): còn shot nào chờ chấm mà bạn đủ điều kiện chấm thì bạn nhận việc chấm trước. Lý do: gen xong không ai chấm thì job chỉ to ra chứ không tốt lên, và phản hồi muộn làm cả job sai một kiểu. Hết việc chấm mới tới gen.
 
 
 ```bash
-# Thứ tự server trả: red_regen (shot đỏ do CHÍNH BẠN gen) → empty_ready → waiting_review → missing_info
-# Server TỰ GIỮ CHỖ cho bạn khi trả việc gen (20 phút) — trả kèm claim_lease_until.
+# Thứ tự server trả: red_regen (shot đỏ do CHÍNH BẠN gen) → script_pending
+#   → waiting_review → empty_ready → missing_info
+# Server TỰ GIỮ CHỖ cả việc gen lẫn việc chấm — trả kèm claim_lease_until.
 curl -s -H "$H" "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/shots/next"
 ```
 
@@ -230,7 +233,7 @@ curl -s -H "$H" "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/shots/next"
 |---|---|---|
 | `red_regen` | shot bạn gen bị chấm đỏ | đọc `regen_brief` của phiếu fail, sửa đúng 4 mục, gen lại |
 | `empty_ready` | shot trống, đủ điều kiện gen | gen theo `AGENT_API_GUIDE` bước 5–6 |
-| `waiting_review` | đang chờ người chấm | đừng gen lại — sẽ tạo version mới, phiếu cũ thành vô hiệu |
+| `waiting_review` | shot đã có clip, đang chờ chấm — **ưu tiên trước gen** | chấm theo §4; đừng gen lại — version mới sẽ vô hiệu phiếu cũ |
 | `missing_info` | thiếu ảnh/audio/prompt | báo owner, đừng tự bịa |
 | `system_frozen` | owner đang đóng băng | nghỉ 5 phút, đừng retry liên tục |
 | `no_work` | hết việc | nghỉ rồi hỏi lại |

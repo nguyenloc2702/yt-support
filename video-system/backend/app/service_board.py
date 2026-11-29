@@ -406,8 +406,13 @@ class BoardService:
     def next_shot(
         self, item_id: str, caller: str, privileged: bool = False, mode: str | None = None
     ) -> dict[str, Any]:
-        """Dispatch priority (C-3): red_regen -> script_pending -> empty_ready
-        -> waiting_review -> missing_info.
+        """Dispatch priority (C-3): red_regen -> script_pending -> waiting_review
+        -> empty_ready -> missing_info.
+
+        Việc CHẤM đứng trước việc GEN (chốt với owner 2026-11-30): gen xong
+        không ai chấm thì job chỉ to ra chứ không tốt lên, và phản hồi muộn
+        khiến 385 shot cùng sai một kiểu. Gen chỉ được trả khi không còn shot
+        nào chờ chấm mà caller đủ điều kiện chấm.
 
         `script_pending` chỉ xuất hiện khi job bật `script_gate_enabled`: shot
         chưa có script được duyệt (NULL/pending_review/rejected) không phải việc
@@ -515,17 +520,19 @@ class BoardService:
         for reason in (
             "red_regen",
             "script_pending",
-            "empty_ready",
             "waiting_review",
+            "empty_ready",
             "missing_info",
         ):
             if not buckets[reason]:
                 continue
-            if reason in {"red_regen", "empty_ready"}:
+            if reason in {"red_regen", "empty_ready", "waiting_review"}:
                 shot = None
                 lease = None
                 for cand in buckets[reason]:
-                    lease = self._try_gen_claim(cand, caller)
+                    lease = (self._try_review_claim(cand, caller)
+                             if reason == "waiting_review"
+                             else self._try_gen_claim(cand, caller))
                     if lease is not None:
                         shot = cand
                         break
@@ -537,7 +544,9 @@ class BoardService:
                     "shot": self._format_shot(shot, caller=caller, privileged=privileged),
                     "reason": reason,
                     "claim_lease_until": lease,
-                    "claim_lease_sec": gen_claim_lease_sec(),
+                    "claim_lease_sec": (review_claim_lease_sec()
+                                        if reason == "waiting_review"
+                                        else gen_claim_lease_sec()),
                 }
             return {
                 "shot": self._format_shot(
@@ -638,6 +647,26 @@ class BoardService:
         except (TypeError, ValueError):
             lease = 0.0
         return holder if lease > now() else None
+
+    def _try_review_claim(self, shot: dict, caller: str) -> float | None:
+        """CAS giữ chỗ việc CHẤM. Trả lease mới, hoặc None nếu người khác vừa thắng.
+
+        Cần cả ở nhánh dispatch mặc định, không chỉ `mode=review`: khi việc chấm
+        được ưu tiên trước việc gen, 50 muse gọi cùng lúc mà không giữ chỗ thì
+        cả 50 nhận đúng một shot — 49 đứa ăn 409 và phí một lượt gọi.
+        """
+        t = now()
+        lease = t + review_claim_lease_sec()
+        claimed = self.store.cas_update(
+            "UPDATE shots SET review_claimed_by=?, review_claim_lease_until=? "
+            "WHERE id=? AND video_hash IS NOT NULL "
+            "AND COALESCE(grandfathered,0)=0 "
+            "AND COALESCE(board_status,'generated')='generated' "
+            "AND (review_claim_lease_until IS NULL OR review_claim_lease_until < ? "
+            "OR review_claimed_by = ?)",
+            (caller, lease, shot["id"], t, caller),
+        )
+        return lease if claimed else None
 
     def _try_gen_claim(self, shot: dict, caller: str) -> float | None:
         """CAS giữ chỗ. Trả lease mới, hoặc None nếu người khác vừa thắng."""

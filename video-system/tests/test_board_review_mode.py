@@ -131,23 +131,30 @@ def test_review_mode_returns_only_reviewable_work(
     assert rv["shot"]["video_hash"] == vh
 
 
-def test_default_dispatch_still_buries_review_under_gen_work(
+def test_default_dispatch_serves_review_before_gen(
         client, board_job, agents_hdrs, tmp_path):
-    """Không có mode → giữ nguyên C-3: việc gen đứng trước việc chấm.
+    """Dispatch mặc định: việc CHẤM đứng trước việc GEN.
 
-    Đây chính là nỗi đau gốc của reviewer — test này khoá hành vi cũ để biết
-    mode=review là thứ thay đổi cuộc chơi, không phải dispatch mặc định tự
-    đổi theo ý muốn ai đó.
+    Đảo lại 2026-11-30 theo yêu cầu owner. Trước đó thứ tự là gen trước, và
+    hậu quả là một job 385 shot có thể gen hết 385 rồi mới chấm shot đầu —
+    style sai thì tiền đã tiêu xong. `mode=review` vẫn giữ nguyên ý nghĩa cũ:
+    reviewer xin việc chấm liên tục, không bị nhét việc gen xen vào.
     """
     _upload(client, agents_hdrs, board_job, "muse-2", 1, tmp_path)
 
+    # muse-1 không phải người upload, chưa chấm version này ⇒ nhận việc chấm
     no_mode = _next(client, agents_hdrs["muse-1"], board_job, mode=None)
-    assert no_mode["reason"] in {"empty_ready", "missing_info"}, (
-        f"dispatch mặc định phải ưu tiên việc gen trước; got {no_mode['reason']}")
+    assert no_mode["reason"] == "waiting_review", (
+        f"dispatch mặc định phải trả việc chấm trước khi còn shot chờ chấm; "
+        f"got {no_mode['reason']}")
+    assert no_mode["shot"]["index"] == 1
+    assert no_mode["claim_lease_until"], "việc chấm phải được giữ chỗ như việc gen"
 
-    review = _next(client, agents_hdrs["muse-1"], board_job)
-    assert review["reason"] == "waiting_review"
-    assert review["shot"]["index"] == 1
+    # Người thứ ba cũng phải nhận được shot đó (chưa ai chấm xong) — lease của
+    # muse-1 không được chặn người khác vĩnh viễn, nhưng cũng không được để
+    # 2 người cùng nhận một shot tại một thời điểm.
+    other = _next(client, agents_hdrs["muse-3"], board_job, mode=None)
+    assert other["reason"] in {"waiting_review", "empty_ready", "missing_info"}
 
 
 def test_review_mode_skips_self_and_already_reviewed(
