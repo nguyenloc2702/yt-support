@@ -144,8 +144,16 @@ def test_admin_scope_is_rejected(client, admin):
     r = _create(client, admin, _uname(), scope="admin")
     assert r.status_code == 422, r.text
     assert r.json()["code"] == "invalid_scope"
-    # manager cũng không phải scope của muse — chỉ owner mới cấp quyền quản trị.
-    assert _create(client, admin, _uname(), scope="manager").status_code == 422
+
+
+def test_manager_scope_allowed_but_admin_is_not(client, admin):
+    """`manager` phải tạo được: khi bỏ hết mã trong `.env`, muse điều phối
+    (`muse-boss`) cần manager để dùng board privileged / freeze / quản mã.
+    `admin` thì tuyệt đối không — chỉ PIN owner mới vào được admin."""
+    r = _create(client, admin, _uname(), scope="manager")
+    assert r.status_code == 200, r.text
+    assert r.json()["identity"]["scope"] == "manager"
+    assert _create(client, admin, _uname(), scope="admin").status_code == 422
 
 
 def test_list_never_leaks_code_or_hash(client, admin):

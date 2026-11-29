@@ -25,7 +25,7 @@ from typing import Any
 
 from .config import agent_codes, session_secret
 
-ALLOWED_SCOPES = frozenset({"read", "ingest"})
+ALLOWED_SCOPES = frozenset({"read", "ingest", "manager"})
 CODE_DIGITS = 6
 MAX_CODE_ATTEMPTS = 500
 MAX_ID_ATTEMPTS = 100
@@ -103,7 +103,10 @@ def create_identity(store, name: str, scope: str = "ingest",
     name = name.strip()
     if scope not in ALLOWED_SCOPES:
         raise MuseIdentityError(
-            422, f"scope phải là một trong {sorted(ALLOWED_SCOPES)}.", "invalid_scope")
+            422,
+            f"scope phải là một trong {sorted(ALLOWED_SCOPES)} "
+            "(admin chỉ vào được bằng PIN owner).",
+            "invalid_scope")
     if store.query_one("SELECT 1 FROM muse_identities WHERE name=?", (name,)):
         raise MuseIdentityError(409, f"Tên muse đã tồn tại: {name}", "name_taken")
 
