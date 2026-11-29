@@ -346,6 +346,7 @@ Dùng để: (a) biết ai đốt tiền, (b) làm trọng số uy tín ở §7.
 | GDrive | 13 `synced` vẫn `purged_bytes=0`; 2 `auth_expired`; 5 `error` | purge sau sync vẫn chưa chạy; janitor là lưới an toàn hiện tại |
 | Webhooks | **0 row** | thông báo cho owner chỉ có Telegram; đừng thiết kế luồng nào phụ thuộc webhook |
 | Đĩa | 30.1 GB, dùng 22.2 GB, **còn 7.8 GB (73.9%)** | ổn sau lần dọn 758 MB; cron janitor 03:30 + guard mỗi giờ đã bật |
+| **Ráp bị kill giữa đường** | 2 lần ráp ISS fail ở shot 105 rồi shot 7, cùng exit 255, clip gốc ffprobe vẫn tốt | **deploy `systemctl restart` giết uvicorn khi ffmpeg đang chạy** — thời điểm lỗi trùng tới giây với thời điểm service stop. Đã sửa 4 thứ: (1) deploy chờ/abort nếu có `.assemble.lock` <90 phút; (2) một item chỉ 1 lượt ráp (lock, chặn 2 lượt song song ghi đè `_tmp_norm` của nhau — đây cũng là nguồn "Invalid data found" trên clip lành); (3) giữ `_tmp_norm` khi lỗi + bỏ qua shot đã chuẩn hoá xong ⇒ chạy lại rẻ; (4) trả `stderr` ffmpeg thật ra API thay vì 500 trắng |
 
 **Đã xử lý (2026-11-29 16:29):** watchdog `service_short_watchdog.py` quét mỗi 30 phút, đóng short kẹt bằng `status='failed'` + `error_detail` (không xoá row/file). Đã đóng đúng 4 short treo, 0 bắt nhầm: `producing` 261.5h và 232.7h (TTL 120m), `scripted` 199.2h (TTL 1440m), `queued` 19.1h (TTL 180m).
 
@@ -513,6 +514,14 @@ Trước khi mời muse thứ 20, phải làm 3 việc:
 1. **Chính sách lưu trữ**: clip `superseded`/bị reject quá 7 ngày → xoá file, giữ `sha256` + metadata.
 2. **Đẩy `data/objects` sang GDrive** (đã có `storage_gdrive.py`) hoặc gắn volume mới — **bắt buộc** nếu chạy 100 muse thật.
 3. Xoá bản backup sqlite trùng trong `data/` (53 MB) — nhỏ nhưng miễn phí.
+
+---
+
+### Bài học vận hành (2026-11-29 17:00)
+
+Ráp ISS 385 shot: chuẩn hoá **385/385 trong ~8 phút** (4 worker), ráp nối + mux ~6 phút, final **206.6 MB / 820.880s** — khớp đúng audio 820.880s, không lệch frame.
+
+**Quy tắc từ nay:** không deploy khi đang ráp. Guard trong `deploy.yml` đã tự chặn (chờ tối đa 15 phút rồi abort), nhưng guard chỉ đọc lock của đường ráp API — nếu ai chạy ffmpeg tay thì vẫn phải tự canh.
 
 ---
 
