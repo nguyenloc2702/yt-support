@@ -34,6 +34,14 @@ storage:
   gdrive_remote: "gdrive:video_system_assets"
   auto_sync_on_assemble: true
   purge_intermediates_on_assemble: true
+  # Dọn clip thô (videos/seq_*.mp4) SAU KHI đã sync lên Drive và verify khớp
+  # số file + tổng byte. 2026-11-29: key này trước đây ghi sai tên
+  # (purge_intermediates_on_assemble) nên code đọc ra False -> purged_bytes luôn 0.
+  # 2026-11-29: key này trước đây ghi sai tên trong config nên code đọc ra False
+  # -> purged_bytes luôn 0 (bug). Nay key đúng, nhưng để FALSE có chủ ý:
+  # ráp lại lần 2 (đổi sub/watermark) cần clip local; việc dọn do
+  # tools/disk_janitor.py lo sau RETENTION_RAW_CLIP_DAYS (7 ngày).
+  purge_raw_clips_on_assemble: false
 watermark:
   default_enabled: true
   text: "@StickSto"

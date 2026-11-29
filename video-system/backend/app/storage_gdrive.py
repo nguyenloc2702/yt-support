@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
+import json
 import logging
 import os
 import shutil
@@ -154,6 +155,52 @@ def check_storage_health(force_refresh: bool = False) -> dict[str, Any]:
         "auto_sync_on_assemble": bool(storage_cfg.get("auto_sync_on_assemble", True)),
         "purge_intermediates_on_assemble": bool(storage_cfg.get("purge_intermediates_on_assemble", True)),
     }
+
+
+
+def _dir_stats(path: Path) -> tuple[int, int]:
+    """(số file, tổng byte) của một thư mục."""
+    n = total = 0
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+                n += 1
+            except OSError:
+                continue
+    return n, total
+
+
+def verify_remote_dir(local: Path, remote: str) -> tuple[bool, str]:
+    """Bản trên Drive có đúng số file + tổng byte như local không.
+
+    Dùng trước khi xoá clip local: `rclone copy` trả 0 vẫn có thể thiếu file nếu
+    remote từ chối giữa đường. So khớp thay vì tin exit code.
+    """
+    if not local.exists():
+        return True, "local không có gì để mất"
+    if shutil.which("rclone") is None:
+        return False, "rclone không có trong PATH"
+    local_files, local_bytes = _dir_stats(local)
+    if local_files == 0:
+        return True, "thư mục rỗng"
+    try:
+        proc = subprocess.run(
+            ["rclone", "size", remote, "--json"],
+            capture_output=True, text=True, timeout=600,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "rclone size quá thời gian"
+    if proc.returncode != 0:
+        return False, f"rclone size lỗi: {(proc.stderr or proc.stdout)[:160]}"
+    try:
+        info = json.loads(proc.stdout.strip() or "{}")
+    except json.JSONDecodeError:
+        return False, f"rclone size trả rác: {proc.stdout[:120]}"
+    if int(info.get("count", -1)) != local_files or int(info.get("bytes", -1)) != local_bytes:
+        return False, (f"Drive lệch: {info.get('count')} file/{info.get('bytes')}B "
+                       f"vs local {local_files}/{local_bytes}B")
+    return True, "khớp số file + tổng byte"
 
 
 def cleanup_item_intermediates(
@@ -321,17 +368,28 @@ def sync_item_to_gdrive(
         )
         if proc.returncode == 0:
             freed = 0
+            purge_note = "" if purge_raw_clips_after_sync else "; giữ clip local (purge_raw_clips_on_assemble=false)"
             if purge_raw_clips_after_sync:
-                clean_res = cleanup_item_intermediates(
-                    item_id, remove_uploaded_clips=True, purge_raw_clips=True
+                # Chỉ xoá clip local khi Drive đã có ĐÚNG số file + tổng byte.
+                # Trước 2026-11-29: xoá ngay sau exit code 0, và vì key config
+                # sai tên nên nhánh này không bao giờ chạy (purged_bytes = 0).
+                ok, why = verify_remote_dir(
+                    item_dir / "videos", f"{remote_item_path}/videos"
                 )
-                freed = clean_res.get("freed_bytes", 0)
+                if ok:
+                    clean_res = cleanup_item_intermediates(
+                        item_id, remove_uploaded_clips=True, purge_raw_clips=True
+                    )
+                    freed = clean_res.get("freed_bytes", 0)
+                else:
+                    purge_note = f"; giữ clip local vì {why}"
+                    logger.warning("Purge skipped for %s: %s", item_id, why)
 
             logger.info("Synced item %s to %s (freed %d bytes)", item_id, remote_item_path, freed)
             return {
                 "status": "synced",
                 "remote_path": remote_item_path,
-                "detail": f"Successfully copied item {item_id} to {remote_item_path}",
+                "detail": f"Successfully copied item {item_id} to {remote_item_path}{purge_note}",
                 "freed_bytes": freed,
             }
         else:
