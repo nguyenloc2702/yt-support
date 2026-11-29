@@ -279,7 +279,7 @@ Xếp theo "rẻ nhất mà chặn được thiệt hại lớn nhất". Cả 4 
 |---|---|---|---|
 | 1 | **Giữ chỗ khi upload clip** | 2 muse cùng gen 1 shot ⇒ **trả tiền 2 lần**, clip thứ hai đè clip thứ nhất | 1 hàm CAS + 1 guard trong `preflight_upload` |
 | 2 | `allow_shortfall` / `allow_missing_thumbnail` → chỉ `manager` | scope `ingest` gọi được ⇒ muse tự ráp khi thiếu thời lượng, ra video câm/hụt mà không ai duyệt | 2 dòng ở route |
-| 3 | **`/dung` — đóng băng nhận việc** | 100 muse, phát hiện gen sai hàng loạt mà phải đi tắt từng job | bảng `system_flags` + 1 guard + 2 lệnh bot |
+| 3 | **`/dung` — đóng băng nhận việc** ✅ đã chạy | 100 muse, phát hiện gen sai hàng loạt mà phải đi tắt từng job | bảng `system_flags` + 1 guard + 2 lệnh bot |
 | 4 | **Đếm chi phí theo muse** | không biết ai đốt tiền, không làm được trọng số uy tín (§7.2) | 1 endpoint đọc, không ghi |
 
 ### 3c.1 Giữ chỗ khi upload — không phải khi "gen"
@@ -347,7 +347,9 @@ Dùng để: (a) biết ai đốt tiền, (b) làm trọng số uy tín ở §7.
 | Webhooks | **0 row** | thông báo cho owner chỉ có Telegram; đừng thiết kế luồng nào phụ thuộc webhook |
 | Đĩa | 30.1 GB, dùng 22.2 GB, **còn 7.8 GB (73.9%)** | ổn sau lần dọn 758 MB; cron janitor 03:30 + guard mỗi giờ đã bật |
 
-**Việc phát sinh từ bảng này:** thêm watchdog cho `producing`/`queued` (đưa vào pha 3). Không làm ngay vì chưa có muse nào chạy short.
+**Đã xử lý (2026-11-29 16:29):** watchdog `service_short_watchdog.py` quét mỗi 30 phút, đóng short kẹt bằng `status='failed'` + `error_detail` (không xoá row/file). Đã đóng đúng 4 short treo, 0 bắt nhầm: `producing` 261.5h và 232.7h (TTL 120m), `scripted` 199.2h (TTL 1440m), `queued` 19.1h (TTL 180m).
+
+Vì sao `queued` = **180 phút** chứ không phải 60: short xếp hàng chờ worker rảnh không bump `updated_at`, nên hàng đợi chậm 2 tiếng trông y hệt short chết — TTL 60 sẽ giết short khoẻ trong lúc render đang bận.
 
 ---
 
@@ -406,7 +408,7 @@ Migration: thêm cột `NULL`-able + backfill `script_status='approved'` cho job
 | Pha | Nội dung | Xong khi |
 |---|---|---|
 | **0.5** | **4 việc rẻ (mục 3c)**: giữ chỗ khi upload · siết `allow_shortfall` · `/dung` · scoreboard | 2 muse cùng upload 1 shot ⇒ 1 người ăn 409; `/dung` chặn giao việc ngay |
-| 0 | `muse_identities` + token identity + `GET /work/next` | 5 muse giả lập bốc việc không trùng |
+| 0 | ~~`muse_identities` + token identity~~ — **đã xong 2026-11-29** (còn `GET /work/next`) | 5 muse giả lập bốc việc không trùng |
 | 1 | Tầng script (long-form), flag theo item | 1 job chạy 2 cổng, reject reset đúng |
 | 2 | Claim + lease + heartbeat + rate limit (nối tiếp pha 0.5) | load test 100 muse/10 phút, 0 shot trùng, 0 phiếu lệch |
 | 3 | Shorts cùng luật + **watchdog `producing`/`queued`** (mục 3d) | 1 short chạy full 2 cổng; không short nào treo quá 2h |

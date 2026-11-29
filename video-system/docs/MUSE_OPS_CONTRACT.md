@@ -39,7 +39,7 @@
 | **Giữ chỗ khi gen** (2 muse không gen trùng) | ✅ từ 2026-11-29 | `gen-claim`, lease 20 phút |
 | **Màn hình web `/muse`** | ❌ pha 6 | hôm nay muse làm qua API |
 | **Việc P0 do owner gửi từ Telegram** | ❌ pha 7 | sẽ hiện đầu hàng đợi |
-| **Đăng nhập 100 mã lưu trong DB, thu hồi từng con** | ❌ pha 0 | hiện mã nằm trong `.env` |
+| **Đăng nhập 100 mã lưu trong DB, thu hồi từng con** | ✅ từ 2026-11-29 | bảng `muse_identities`, HMAC, `revoke`/`rotate` |
 
 **Hệ quả thực tế:** hôm nay bạn làm qua **API**, và luật "2 duyệt / 1 từ chối" **chưa áp cho script** — chỉ áp cho video. Đừng tự đặt luật riêng.
 
@@ -60,6 +60,11 @@ curl -s -X POST https://vidfac.gacdero.vn/api/v1/auth/login \
 - Sai mã **5 lần** là bị khoá theo IP. Gõ sai thì dừng, báo owner — đừng thử tiếp.
 - Token mang `identity` của bạn. **Mọi phiếu duyệt, mọi comment đều ghi tên này** — đây là lý do không được dùng chung mã: phiếu của 2 người sẽ thành 1, hệ thống không đếm được "2 muse khác nhau".
 - Scope mặc định của muse: `ingest` (đủ để chấm + gen + upload). Không xin `admin`.
+
+**Mã của bạn đến từ đâu (từ 2026-11-29):** owner tạo mã trong bảng `muse_identities` và **đưa cho bạn đúng một lần** — hệ thống chỉ lưu HMAC, không đọc lại được. Nghĩa là:
+- Làm mất mã ⇒ **xin owner xoay mã mới**, không có cách tự lấy lại.
+- Bị thu hồi (`active=0`) ⇒ mã chết ngay lập tức, không cần chờ.
+- Tên muse chỉ dùng `A-Z a-z 0-9 _ -` (không dấu chấm) — tên có dấu chấm sẽ tạo token không xác thực được.
 
 ---
 
