@@ -645,6 +645,26 @@ CREATE TABLE IF NOT EXISTS muse_proposal_reviews (
 CREATE INDEX IF NOT EXISTS idx_muse_proposal_reviews_p
   ON muse_proposal_reviews(proposal_id, created_at);
 
+-- Phieu duyet SCRIPT (phase 1) — tach hoan toan khoi shot_reviews (phieu video)
+-- vi hai cong co luat khac nhau: script reject thi phai co ly do + de xuat,
+-- con video reject thi bat buoc co defect_codes + regen_brief.
+CREATE TABLE IF NOT EXISTS shot_script_reviews (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL,
+  shot_id TEXT NOT NULL,
+  shot_index INTEGER NOT NULL,
+  script_round INTEGER NOT NULL,   -- vong duyet (shots.script_review_round)
+  reviewer TEXT NOT NULL,
+  verdict TEXT NOT NULL,            -- approve | reject
+  defect_code TEXT,                 -- bat buoc khi reject
+  reason TEXT,                      -- >= 40 ky tu khi reject
+  suggestion TEXT,                  -- >= 40 ky tu khi reject
+  stale INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_shot_script_reviews_shot
+  ON shot_script_reviews(item_id, shot_index, script_round);
+
 -- Cong tac van hanh (muc 3c.3 plan_muse_swarm_v2): hien chi co `freeze`.
 -- Khong xoa row khi mo lai — giu lich su ai bat/tat va vi sao.
 CREATE TABLE IF NOT EXISTS system_flags (
@@ -674,6 +694,9 @@ CREATE INDEX IF NOT EXISTS idx_muse_identities_active ON muse_identities(active,
 """
 
 _ITEM_MIGRATION_COLS = [
+    # Phase 1: bat cong duyet script THEO TUNG JOB. Mac dinh 0 ⇒ job dang chay
+    # khong bi chan, va bat dan cho job moi.
+    ("script_gate_enabled", "INTEGER DEFAULT 0"),
     ("source_url", "TEXT"),
     ("bgm_enabled", "INTEGER DEFAULT 1"),
     ("subtitles_burned", "INTEGER DEFAULT 0"),
@@ -709,6 +732,17 @@ _SHOT_MIGRATION_COLS = [
     ("claimed_by", "TEXT"),
     ("claim_lease_until", "REAL"),
     ("grandfathered", "INTEGER DEFAULT 0"),
+    # Phase 1 — cong duyet script (muc 1 plan_muse_swarm_v2).
+    # NULL = chua ai dung toi: doc la `pending_review` khi item bat flag, va
+    # `approved` khi tat ⇒ khong can backfill 7725 shot cu.
+    ("script_status", "TEXT"),
+    # Vong duyet script RIENG. Khong duoc dung `script_version` (cot co san =
+    # phien ban kich ban cua job, nam trong UNIQUE(item_id, script_version,
+    # index_num) ⇒ bump no se vo rang buoc va nem IntegrityError).
+    ("script_review_round", "INTEGER DEFAULT 1"),
+    ("script_author", "TEXT"),
+    ("script_claim_lease_until", "REAL"),
+    ("script_reject_count", "INTEGER DEFAULT 0"),
     # B1: soft-claim lease cho đường review (tách khỏi claimed_by = claim gen
     # shot đỏ — hai ngữ nghĩa khác nhau, không dùng chung cột).
     ("review_claimed_by", "TEXT"),

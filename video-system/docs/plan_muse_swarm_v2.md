@@ -410,7 +410,7 @@ Migration: thêm cột `NULL`-able + backfill `script_status='approved'` cho job
 |---|---|---|
 | **0.5** | **4 việc rẻ (mục 3c)**: giữ chỗ khi upload · siết `allow_shortfall` · `/dung` · scoreboard | 2 muse cùng upload 1 shot ⇒ 1 người ăn 409; `/dung` chặn giao việc ngay |
 | 0 | ~~`muse_identities` + token identity~~ — **đã xong 2026-11-29** (còn `GET /work/next`) | 5 muse giả lập bốc việc không trùng |
-| 1 | Tầng script (long-form), flag theo item | 1 job chạy 2 cổng, reject reset đúng |
+| 1 | ~~Tầng script (long-form), flag theo item~~ — **đã xong 2026-11-29** | 1 job chạy 2 cổng, reject reset đúng |
 | 2 | Claim + lease + heartbeat + rate limit (nối tiếp pha 0.5) | load test 100 muse/10 phút, 0 shot trùng, 0 phiếu lệch |
 | 3 | Shorts cùng luật + **watchdog `producing`/`queued`** (mục 3d) | 1 short chạy full 2 cổng; không short nào treo quá 2h |
 | 4 | Telegram: ý tưởng → tự audio → tự tạo job → `ready_for_work` | 1 vòng tự động không tay người |
@@ -516,6 +516,15 @@ Trước khi mời muse thứ 20, phải làm 3 việc:
 3. Xoá bản backup sqlite trùng trong `data/` (53 MB) — nhỏ nhưng miễn phí.
 
 ---
+
+### Pha 1 đã triển khai (2026-11-29 17:40)
+
+- Bảng `shot_script_reviews` + `shots.script_status` / `script_review_round` / `script_author` / `script_reject_count`, cờ `items.script_gate_enabled` (**mặc định 0**).
+- **Không backfill, không sửa import**: `script_status NULL` đọc là `approved` khi cờ tắt, `pending_review` khi cờ bật ⇒ 7725 shot cũ và job đang chạy không đổi hành vi.
+- API: `GET .../shots/{i}/script`, `POST .../shots/{i}/script-reviews`, `POST .../script-gate` (manager).
+- Dispatch: bucket mới `script_pending` đứng trước `empty_ready`. Ráp: `assemble_blocked_script`.
+- **Lỗi thiết kế đã sửa trong lúc làm**: định dùng `shots.script_version` làm số vòng duyệt, nhưng cột đó là *phiên bản kịch bản của job* và nằm trong `UNIQUE(item_id, script_version, index_num)` ⇒ bump sẽ ném `IntegrityError` (500). Tách cột riêng `script_review_round`.
+- Tests: `test_script_gate.py` (16), `test_script_gate_dispatch.py` (7), `test_script_gate_api.py` (7). Full suite 497 passed.
 
 ### Bài học vận hành (2026-11-29 17:00)
 

@@ -27,6 +27,8 @@ from . import domain
 from . import service_flags
 from . import service_muse_identity
 from .service_muse_identity import MuseIdentityError
+from .service_script_gate import ScriptGateError, script_summary as gate_script_summary
+from .service_script_gate import submit_script_review as gate_submit_script_review
 from .service_short_watchdog import find_stuck as short_find_stuck
 from .service_short_watchdog import start_watchdog_scheduler
 from .auth import SESSION_COOKIE, SESSION_TTL_SEC, Auth, bind_store, webauth
@@ -1655,6 +1657,85 @@ def rotate_muse_identity_code(identity_id: str, request: Request = None):
     except MuseIdentityError as e:
         raise ApiError(e.status_code, e.message, e.code)
     return {"identity": identity, "code": code}
+
+
+# -- Phase 1: cổng duyệt SCRIPT (mỗi shot phải 2 approve trước khi gen) -------
+
+def _script_gate_enabled(item_id: str) -> bool:
+    """Đọc cờ cổng script của item (1 query, không đoán)."""
+    row = store.query_one(
+        "SELECT COALESCE(script_gate_enabled,0) AS g FROM items WHERE id=?", (item_id,))
+    return bool(row and row["g"])
+
+
+@app.get("/api/v1/todos/{item_id}/shots/{shot_index}/script")
+def get_shot_script_summary(item_id: str, shot_index: int, request: Request = None):
+    """Trạng thái duyệt script của 1 shot + phiếu hiện hành."""
+    auth.require(request, "read")
+    try:
+        return gate_script_summary(store, item_id, shot_index, _script_gate_enabled(item_id))
+    except ScriptGateError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+    except KeyError:
+        raise HTTPException(404, "todo item not found")
+
+
+@app.post("/api/v1/todos/{item_id}/shots/{shot_index}/script-reviews")
+async def post_script_review(item_id: str, shot_index: int, request: Request):
+    """Nộp phiếu duyệt script: approve (2 phiếu khác người là chốt) hoặc reject.
+
+    Reject bắt buộc `defect_code` + `reason` (>=40 ký tự) + `suggestion` (>=40);
+    thiếu là 422 và KHÔNG ghi gì.
+    """
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        raise ApiError(422, "Invalid JSON payload", "validation_error")
+    if not isinstance(payload, dict):
+        raise ApiError(422, "Review body must be a JSON object", "validation_error")
+    enabled = _script_gate_enabled(item_id)
+    try:
+        return await run_in_threadpool(
+            _idempotent_call,
+            request,
+            payload,
+            lambda: gate_submit_script_review(
+                store, item_id, shot_index, caller, payload, enabled),
+            201,
+            replay_status_200=True,
+            add_replay_flag=True,
+            reject_cross_caller=True,
+        )
+    except ScriptGateError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+    except KeyError:
+        raise HTTPException(404, "todo item not found")
+
+
+@app.post("/api/v1/todos/{item_id}/script-gate")
+async def set_script_gate(item_id: str, request: Request):
+    """Bật/tắt cổng duyệt script cho MỘT job (mặc định tắt).
+
+    Tắt ⇒ mọi shot coi như đã duyệt (job cũ chạy y như trước). Bật ⇒ shot có
+    `script_status` NULL bị coi là chờ duyệt, không được giao để gen.
+    """
+    auth.require(request, "manager")
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict) or "enabled" not in payload:
+        raise ApiError(422, "Body phải có `enabled` (true/false).", "validation_error")
+    enabled = 1 if payload.get("enabled") else 0
+    if not store.query_one("SELECT 1 FROM items WHERE id=?", (item_id,)):
+        raise HTTPException(404, "todo item not found")
+    store.execute(
+        "UPDATE items SET script_gate_enabled=?, updated_at=? WHERE id=?",
+        (enabled, time.time(), item_id),
+    )
+    return {"item_id": item_id, "script_gate_enabled": bool(enabled)}
 
 
 @app.get("/api/v1/muse/stuck-shorts")

@@ -35,7 +35,7 @@
 | Bình luận trên shot | ✅ | `POST .../comments` |
 | Đề xuất ý tưởng + chấm đề xuất (3 reviewer) | ✅ | `muse-proposals/*` |
 | Chat giữa các agent | ✅ | `AGENT_API_GUIDE` §8 |
-| **Cổng duyệt script trước khi gen** | ❌ pha 1 | hiện gen được ngay, không ai kiểm script |
+| **Cổng duyệt script trước khi gen** | ✅ từ 2026-11-29, bật theo từng job | mặc định TẮT; job bật rồi thì shot chưa duyệt không được giao gen |
 | **Giữ chỗ khi gen** (2 muse không gen trùng) | ✅ từ 2026-11-29 | `gen-claim`, lease 20 phút |
 | **Màn hình web `/muse`** | ❌ pha 6 | hôm nay muse làm qua API |
 | **Việc P0 do owner gửi từ Telegram** | ❌ pha 7 | sẽ hiện đầu hàng đợi |
@@ -168,6 +168,48 @@ Hệ quả cần nhớ: **tối đa 2 mã −0.2 vẫn pass** (9.6); **3 mã −
 4. **Cấm chấm khi hash lệch** → `409 stale_video_hash`. Nghĩa là clip đã bị thay sau khi bạn tải — tải lại, đừng gửi phiếu cũ.
 
 **Chấm mù:** điểm và mã lỗi của người khác **bị ẩn** cho tới khi bạn chấm xong version đó. Đừng tìm cách xem trước — đó là thiết kế, không phải lỗi.
+
+---
+
+## 4b. Cổng duyệt SCRIPT — 2 approve mới được gen
+
+Chỉ áp cho job có `script_gate_enabled = 1`. Job chưa bật thì **mọi shot coi như đã duyệt**, hành vi y như trước — nên nếu bạn thấy job vẫn gen bình thường thì không phải lỗi.
+
+**Vì sao có cổng này:** gen một shot tốn tiền; script sai mà không ai kiểm thì cả 385 shot cùng sai. Cổng chặn trước khi tiêu tiền, không phải sau.
+
+```bash
+# Xem trạng thái duyệt script của 1 shot
+curl -s -H "$H" "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/shots/3/script"
+# → {"gate_enabled":true,"script_status":"pending_review","script_round":1,
+#    "approvals":0,"rejects":0,"gate_closed":false,"reviews":[...]}
+
+# Duyệt (approve)
+curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
+  "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/shots/3/script-reviews" \
+  -d '{"verdict":"approve"}'
+
+# Từ chối (reject) — bắt buộc đủ 3 thứ
+curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
+  "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/shots/3/script-reviews" \
+  -d '{"verdict":"reject","defect_code":"TEXT_MISMATCH",
+       "reason":"Câu 2 nói sai số liệu: trạm mất liên lạc 12 phút, không phải 40.",
+       "suggestion":"Sửa câu 2 theo nguồn NASA; giữ nguyên nhịp 8 giây của shot."}'
+```
+
+| Luật | Chi tiết |
+|---|---|
+| Số approve để chốt | **2 phiếu từ 2 muse khác nhau** |
+| Chốt rồi thì sao | Cổng **đóng**; phiếu thứ 3 và reject đến sau đều `409 gate_closed` |
+| 1 reject | Huỷ cả vòng: mọi approve cũ thành `stale`, `script_round` +1, shot về chờ duyệt lại |
+| Reject thiếu gì | `defect_code` + `reason` ≥40 ký tự + `suggestion` ≥40 ký tự → thiếu là `422 reject_detail_required`, **không ghi gì** |
+| Mã lỗi script | `TEXT_MISMATCH` · `AUDIO_MISMATCH` · `MISSING_BEAT` |
+| Lỗi hình ảnh | `STYLE` / `HAND` / `TEXT_LEAK` → **sai cổng**, `422 wrong_gate`: lỗi ảnh thì chấm ở board video, không phải duyệt script |
+| Tự chấm script mình viết | `403 self_review` |
+| Cổng chưa bật | `409 gate_disabled` — bảo owner bật, đừng thử lại |
+
+**Trong dispatch:** shot có script chưa duyệt không xuất hiện ở `empty_ready` mà ở bucket `script_pending`. Nghĩa là nếu bạn nhận `reason: "script_pending"` thì việc cần làm là **duyệt script**, không phải gen.
+
+**Cổng ráp:** job bật cổng mà còn shot chưa duyệt script thì `confirm-assemble` trả `409 assemble_blocked_script` kèm danh sách shot.
 
 ---
 

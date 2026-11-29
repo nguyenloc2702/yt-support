@@ -320,6 +320,17 @@ class BoardService:
         has_narr = bool((shot.get("narration") or "").strip())
         return has_prompt and (exp_dur > 0 or has_narr)
 
+    def _script_ready(self, shot: dict, gate_enabled: bool) -> bool:
+        """Cổng duyệt script — gate tắt thì mọi shot đều sẵn sàng.
+
+        Gate bật: chỉ `script_status='approved'` mới được gen. NULL nghĩa là
+        "chưa ai duyệt" nên KHÔNG sẵn sàng (khác với gate tắt, nơi NULL là
+        trạng thái mặc định hợp lệ của 7725 shot cũ).
+        """
+        if not gate_enabled:
+            return True
+        return (shot.get("script_status") or "") == "approved"
+
     def _reviewed_by(self, item_id: str, shot_index: int, video_hash: str, caller: str) -> bool:
         row = self.store.query_one(
             "SELECT 1 AS ok FROM shot_reviews "
@@ -394,7 +405,14 @@ class BoardService:
     def next_shot(
         self, item_id: str, caller: str, privileged: bool = False, mode: str | None = None
     ) -> dict[str, Any]:
-        """Dispatch priority (C-3): red_regen -> empty_ready -> waiting_review -> missing_info.
+        """Dispatch priority (C-3): red_regen -> script_pending -> empty_ready
+        -> waiting_review -> missing_info.
+
+        `script_pending` chỉ xuất hiện khi job bật `script_gate_enabled`: shot
+        chưa có script được duyệt (NULL/pending_review/rejected) không phải việc
+        gen — nó là việc duyệt script, nên không được nằm trong `empty_ready`
+        hay `red_regen`. Gate tắt (mặc định mọi row cũ) thì bucket này luôn
+        rỗng và hành vi giữ nguyên từng byte.
 
         Never returns red_unreviewed.
 
@@ -405,7 +423,9 @@ class BoardService:
         """
         if mode and mode != "review":
             raise BoardError(422, f"Unknown dispatch mode: {mode}", "invalid_mode")
-        self._require_item(item_id)
+        item = self._require_item(item_id)
+        # Đọc cờ MỘT lần cho cả lượt dispatch (không query theo từng shot).
+        gate_enabled = bool(int(item.get("script_gate_enabled") or 0))
         # 3c.3: freeze chặn GIAO VIỆC MỚI, không chặn đọc/sửa. Trả lý do để vòng
         # lặp agent biết đường nghỉ thay vì quay 409 rồi retry liên tục.
         frozen = service_flags.frozen_error(self.store)
@@ -450,20 +470,31 @@ class BoardService:
 
         buckets: dict[str, list[dict]] = {
             "red_regen": [],
+            "script_pending": [],
             "empty_ready": [],
             "waiting_review": [],
             "missing_info": [],
         }
         for s in shots:
             bs = self._board_status(s)
+            ready = self._script_ready(s, gate_enabled)
             if bs == "red":
-                if self._is_owner_of_red(s, caller):
+                if not ready:
+                    # Gate bật + script chưa duyệt: không được là việc gen lại.
+                    # Thiếu prompt/narration thì vẫn ưu tiên missing_info.
+                    if self._has_info(s):
+                        buckets["script_pending"].append(s)
+                    else:
+                        buckets["missing_info"].append(s)
+                elif self._is_owner_of_red(s, caller):
                     buckets["red_regen"].append(s)
             elif bs == "empty":
-                if self._has_info(s):
-                    buckets["empty_ready"].append(s)
-                else:
+                if not self._has_info(s):
                     buckets["missing_info"].append(s)
+                elif not ready:
+                    buckets["script_pending"].append(s)
+                else:
+                    buckets["empty_ready"].append(s)
 
         buckets["waiting_review"] = self._review_bucket(
             caller, shots, self._group_active_reviews(item_id)
@@ -472,7 +503,13 @@ class BoardService:
         # 3c.1: việc gen phải GIỮ CHỖ trước khi trả, nếu không 2 muse cùng nhận
         # 1 shot và cùng tiêu tiền gen. Việc chấm đã tự giữ chỗ trong
         # _review_bucket (mode=review + nhánh waiting_review bên dưới).
-        for reason in ("red_regen", "empty_ready", "waiting_review", "missing_info"):
+        for reason in (
+            "red_regen",
+            "script_pending",
+            "empty_ready",
+            "waiting_review",
+            "missing_info",
+        ):
             if not buckets[reason]:
                 continue
             if reason in {"red_regen", "empty_ready"}:
@@ -508,25 +545,46 @@ class BoardService:
         người gen/upload, chưa chấm version này, không grandfathered), xếp
         1-pass trước. `reviewable_counts` nhóm theo item để reviewer thấy job
         nào còn chỗ chấm mà không phải quét hết danh sách shot.
+
+        `script_pending_shots` / `script_pending_counts` song song với
+        `empty_ready_shots`: chỉ có nội dung khi job bật `script_gate_enabled`,
+        liệt kê shot đủ text nhưng script chưa được duyệt để muse duyệt script
+        nhận việc. Gate tắt ⇒ hai key này luôn rỗng, các key cũ không đổi.
         """
         rows = self.store.query(
-            "SELECT s.* FROM shots s JOIN items i ON s.item_id = i.id "
+            "SELECT s.*, i.script_gate_enabled AS item_script_gate_enabled "
+            "FROM shots s JOIN items i ON s.item_id = i.id "
             "WHERE i.status != 'deleted' AND s.status != 'superseded' "
             "ORDER BY s.item_id ASC, s.index_num ASC",
         )
         red_regen_shots: list[dict[str, Any]] = []
         red_unclaimed: list[dict[str, Any]] = []
         empty_ready_shots: list[dict[str, Any]] = []
+        script_pending_shots: list[dict[str, Any]] = []
 
         for s in rows:
             bs = self._board_status(s)
+            gate_enabled = bool(int(s.get("item_script_gate_enabled") or 0))
+            ready = self._script_ready(s, gate_enabled)
             if bs == "red":
-                if self._is_owner_of_red(s, caller):
+                if not ready:
+                    # Không phải việc gen lại khi script chưa duyệt; đủ text
+                    # thì đây là việc duyệt script, thiếu text thì bỏ qua.
+                    if self._has_info(s):
+                        script_pending_shots.append(
+                            self._format_shot(s, include_reviews=False)
+                        )
+                elif self._is_owner_of_red(s, caller):
                     red_regen_shots.append(self._format_shot(s, include_reviews=False))
                 elif not s.get("claimed_by"):
                     red_unclaimed.append(self._format_shot(s, include_reviews=False))
             elif bs == "empty" and self._has_info(s):
-                empty_ready_shots.append(self._format_shot(s, include_reviews=False))
+                if ready:
+                    empty_ready_shots.append(self._format_shot(s, include_reviews=False))
+                else:
+                    script_pending_shots.append(
+                        self._format_shot(s, include_reviews=False)
+                    )
 
         waiting_review_shots = [
             self._format_shot(s, include_reviews=False)
@@ -537,6 +595,12 @@ class BoardService:
         for s in waiting_review_shots:
             reviewable_counts[s["item_id"]] = reviewable_counts.get(s["item_id"], 0) + 1
 
+        script_pending_counts: dict[str, int] = {}
+        for s in script_pending_shots:
+            script_pending_counts[s["item_id"]] = (
+                script_pending_counts.get(s["item_id"], 0) + 1
+            )
+
         return {
             "caller": caller,
             "red_regen_shots": red_regen_shots,
@@ -544,6 +608,8 @@ class BoardService:
             "waiting_review_shots": waiting_review_shots,
             "empty_ready_shots": empty_ready_shots,
             "reviewable_counts": reviewable_counts,
+            "script_pending_shots": script_pending_shots,
+            "script_pending_counts": script_pending_counts,
         }
 
     # -- 3c.1: giữ chỗ khi gen/upload (claim theo shot, lease 20 phút) -----
@@ -1153,10 +1219,18 @@ class BoardService:
         }
 
     def check_assemble_gate(self, item_id: str) -> None:
-        """C-6 assemble gate: grandfathered=true passes; new board videos must be green."""
+        """C-6 assemble gate: grandfathered=true passes; new board videos must be green.
+
+        Thêm cổng duyệt script: khi job bật `script_gate_enabled`, mọi shot phải
+        có `script_status='approved'` (NULL tính là chưa duyệt) mới ráp được.
+        """
+        gate_row = self.store.query_one(
+            "SELECT script_gate_enabled FROM items WHERE id=?", (item_id,)
+        )
+        gate_enabled = bool(int((gate_row or {}).get("script_gate_enabled") or 0))
         shots = self.store.query(
-            "SELECT index_num, board_status, video_hash, grandfathered FROM shots "
-            "WHERE item_id=? AND status != 'superseded'",
+            "SELECT index_num, board_status, video_hash, grandfathered, script_status "
+            "FROM shots WHERE item_id=? AND status != 'superseded'",
             (item_id,),
         )
         red_shots = [s["index_num"] for s in shots if self._board_status(s) == "red"]
@@ -1179,3 +1253,17 @@ class BoardService:
                 f"Video mới sau khi bật board phải qua 2 review pass (xanh) trước khi assemble: {unreviewed_new}",
                 "assemble_blocked_unreviewed",
             )
+        if gate_enabled:
+            unapproved = [
+                s["index_num"]
+                for s in shots
+                if (s.get("script_status") or "") != "approved"
+            ]
+            if unapproved:
+                shown = unapproved[:20]
+                more = f" … +{len(unapproved) - 20} more" if len(unapproved) > 20 else ""
+                raise BoardError(
+                    409,
+                    f"Script chưa được 2 muse duyệt trước khi assemble: {shown}{more}",
+                    "assemble_blocked_script",
+                )
