@@ -27,6 +27,9 @@ from . import domain
 from . import service_flags
 from . import service_muse_identity
 from .service_muse_identity import MuseIdentityError
+from . import service_muse_presence as presence
+from . import service_rate_limit as ratelimit
+from .service_rate_limit import RateLimitError
 from .service_script_gate import ScriptGateError, script_summary as gate_script_summary
 from .service_script_gate import submit_script_review as gate_submit_script_review
 from .service_short_watchdog import find_stuck as short_find_stuck
@@ -174,7 +177,7 @@ def _start_news_scheduler() -> None:
 # Ngoại lệ prefix: /b/{slug} + /bio/{handle} (trang công khai cho bio TikTok/IG),
 # /api/v1/instagram/media/ (signed URL để IG pull video), callback OAuth IG.
 _WEB_OPEN_PATHS = {"/", "/todos", "/shorts", "/youtube", "/publish", "/chat",
-                   "/library", "/favicon.ico", "/api/v1/health",
+                   "/library", "/muse", "/favicon.ico", "/api/v1/health",
                    "/api/v1/auth/login", "/api/v1/auth/session", "/api/v1/auth/logout",
                    "/api/v1/youtube/auth/callback",
                    "/api/v1/instagram/auth/callback"}
@@ -449,6 +452,12 @@ def _page(fname: str):
         FRONTEND_DIR / fname,
         headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
     )
+
+
+@app.api_route("/muse", methods=["GET", "HEAD"])
+def muse_page():
+    """Bảng vận hành muse: con nào sống, đang làm gì, con nào treo."""
+    return _page("muse.html")
 
 
 @app.api_route("/todos", methods=["GET", "HEAD"])
@@ -1139,6 +1148,7 @@ async def submit_todo_video(item_id: str, request: Request):
     """
     auth.require(request, "ingest")
     caller, _ = auth.identity_for(request)
+    _rate_guard(caller, "upload")
     ctype = (request.headers.get("content-type") or "").lower()
     shot_index: int | None = None
     declared_generator: str | None = None
@@ -1481,6 +1491,7 @@ async def post_shot_review(item_id: str, shot_index: int, request: Request):
         raise ApiError(422, "Invalid JSON payload", "validation_error")
     if not isinstance(payload, dict):
         raise ApiError(422, "Review body must be a JSON object", "validation_error")
+    _rate_guard(caller, "review")
     try:
         return await run_in_threadpool(
             _idempotent_call,
@@ -1659,6 +1670,60 @@ def rotate_muse_identity_code(identity_id: str, request: Request = None):
     return {"identity": identity, "code": code}
 
 
+# -- Hiện diện + phanh nhịp (plan_muse_ops_v1) -------------------------------
+
+def _rate_guard(caller: str, action: str) -> None:
+    """Phanh theo từng muse. Chỉ áp cho identity có trong `muse_identities`.
+
+    Vì sao loại trừ owner/legacy key: phanh sinh ra để chặn MUSE kẹt vòng lặp,
+    không phải để chặn owner thao tác tay hay khoá tài khoản cũ đang chạy. Nếu
+    áp cho mọi identity thì chính owner cũng bị 429 khi sửa dữ liệu hàng loạt.
+    """
+    if not store.query_one("SELECT 1 FROM muse_identities WHERE name=?", (caller,)):
+        return
+    try:
+        ratelimit.check(store, caller, action)
+    except RateLimitError as e:
+        raise ApiError(429, str(e), "rate_limited")
+
+
+def _rate_record(caller: str, action: str) -> None:
+    """Ghi nhận hành động SAU khi đã thành công — chỉ đếm việc thật sự xảy ra."""
+    if not store.query_one("SELECT 1 FROM muse_identities WHERE name=?", (caller,)):
+        return
+    try:
+        ratelimit.record(store, caller, action)
+    except Exception:  # noqa: BLE001 — đếm hỏng không được làm fail request
+        logger.warning("rate limit record failed for %s/%s", caller, action, exc_info=True)
+
+
+@app.post("/api/v1/muse/heartbeat")
+async def post_muse_heartbeat(request: Request):
+    """Muse tự báo "tôi còn sống, đang làm gì". Không bao giờ bị chặn bởi phanh."""
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        raise ApiError(422, "Body phải là JSON object.", "validation_error")
+    try:
+        result = presence.heartbeat(store, caller, payload)
+    except presence.PresenceError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+    # Heartbeat KHÔNG bị rate-limit chặn (chặn = mất tín hiệu sống), chỉ đếm.
+    _rate_record(caller, "heartbeat")
+    return {"ok": True, **result}
+
+
+@app.get("/api/v1/muse/live")
+def get_muse_live(request: Request = None):
+    """Danh sách muse còn sống / đang làm gì / con nào treo."""
+    auth.require(request, "manager")
+    return presence.live_muses(store)
+
+
 # -- Phase 1: cổng duyệt SCRIPT (mỗi shot phải 2 approve trước khi gen) -------
 
 def _script_gate_enabled(item_id: str) -> bool:
@@ -1727,6 +1792,7 @@ async def post_script_review(item_id: str, shot_index: int, request: Request):
         raise ApiError(422, "Invalid JSON payload", "validation_error")
     if not isinstance(payload, dict):
         raise ApiError(422, "Review body must be a JSON object", "validation_error")
+    _rate_guard(caller, "review")
     enabled = _script_gate_enabled(item_id)
     try:
         return await run_in_threadpool(

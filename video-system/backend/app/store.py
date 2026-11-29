@@ -691,6 +691,29 @@ CREATE TABLE IF NOT EXISTS muse_identities (
   last_login_at REAL
 );
 CREATE INDEX IF NOT EXISTS idx_muse_identities_active ON muse_identities(active, name);
+
+-- Hiện diện của muse (phase 2): muse tự báo "tôi còn sống, đang làm gì".
+-- Thiếu nó thì 50 con chạy mà owner không biết con nào treo, con nào chết.
+-- Một row / identity; `last_seen` cũ đi là dấu hiệu treo, không cần xoá row.
+CREATE TABLE IF NOT EXISTS muse_presence (
+  identity TEXT PRIMARY KEY,
+  state TEXT NOT NULL DEFAULT 'idle',   -- idle | working | blocked
+  item_id TEXT,
+  shot_index INTEGER,
+  note TEXT,
+  last_seen REAL NOT NULL
+);
+
+-- Đếm hành động để giới hạn nhịp (phase 2). Ghi từng event rồi count trong
+-- cửa sổ trượt — rẻ hơn khoá theo phút và chính xác khi restart.
+CREATE TABLE IF NOT EXISTS muse_rate_events (
+  id TEXT PRIMARY KEY,
+  identity TEXT NOT NULL,
+  action TEXT NOT NULL,
+  at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_muse_rate_events
+  ON muse_rate_events(identity, action, at);
 """
 
 _ITEM_MIGRATION_COLS = [

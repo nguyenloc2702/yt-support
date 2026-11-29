@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Muse Ops — Trạng Thái 54 Agent Trực Tiếp</title>
+<link rel="stylesheet" href="/static/css/theme.css?v=b1"/>
+<style>
+  /* muse.html — chỉ CSS riêng của trang này; theme.css do agent khác quản lý */
+  .muse-stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(158px, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .muse-stats .stat-card.is-stale { border-left-color: var(--held); }
+  .muse-stats .stat-card.is-never { border-left-color: var(--run); }
+
+  .muse-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--fg-muted);
+    background: var(--surface-muted);
+    border: 1px solid var(--border);
+    border-radius: var(--r);
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+  }
+  .muse-toggle:hover { color: var(--fg); border-color: var(--border-strong); }
+  .muse-toggle input {
+    margin: 0;
+    width: 14px;
+    height: 14px;
+    accent-color: var(--held);
+    cursor: pointer;
+  }
+  .muse-toggle.is-on {
+    color: var(--held);
+    border-color: rgba(239, 68, 68, 0.45);
+    background: var(--held-soft);
+  }
+
+  .muse-updated {
+    font-size: 12px;
+    color: var(--fg-muted);
+    white-space: nowrap;
+  }
+  .muse-updated.is-error { color: var(--held); }
+
+  .muse-panel {
+    padding: 0;
+    overflow: hidden;
+  }
+  .muse-panel .panel-header {
+    margin: 0;
+    padding: 13px 16px 11px;
+  }
+  .muse-panel .panel-title { font-size: 14px; }
+
+  .muse-table-wrap {
+    overflow: auto;
+    max-height: 68vh;
+    border-top: 1px solid var(--border);
+  }
+  .muse-table {
+    width: 100%;
+    min-width: 780px;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  .muse-table th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    text-align: left;
+    padding: 9px 14px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--fg-muted);
+    background: var(--surface);
+    border-bottom: 1px solid var(--border-strong);
+    white-space: nowrap;
+  }
+  .muse-table td {
+    padding: 9px 14px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: middle;
+  }
+  .muse-table tbody tr:last-child td { border-bottom: none; }
+  .muse-table tbody tr:hover td { background: var(--surface-2); }
+
+  /* TREO — dấu hiệu quan trọng nhất trên trang, phải bật ngay bằng mắt */
+  .muse-table tbody tr.muse-row-stale td { background: rgba(239, 68, 68, 0.09); }
+  .muse-table tbody tr.muse-row-stale:hover td { background: rgba(239, 68, 68, 0.15); }
+  .muse-table tbody tr.muse-row-stale td:first-child {
+    box-shadow: inset 3px 0 0 var(--held);
+  }
+
+  .muse-name {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--fg);
+    white-space: nowrap;
+  }
+  .muse-revoked {
+    display: inline-block;
+    margin-top: 3px;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--fg-muted);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 0 6px;
+  }
+  .muse-scope {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--fg-muted);
+  }
+  .muse-badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .muse-work {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .muse-item {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--fg);
+  }
+  .muse-shot {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--accent);
+  }
+  .muse-note {
+    flex-basis: 100%;
+    max-width: 360px;
+    font-size: 12px;
+    color: var(--fg-muted);
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .muse-dash { color: var(--ghost); }
+  .muse-age { white-space: nowrap; }
+  .muse-age.is-stale { color: var(--held); font-weight: 600; }
+  .muse-age.is-never { color: var(--fg-muted); font-style: italic; }
+
+  .muse-empty {
+    padding: 26px 16px;
+    text-align: center;
+    color: var(--fg-muted);
+    font-size: 13px;
+  }
+  .muse-empty b { display: block; color: var(--fg); font-size: 14px; margin-bottom: 4px; }
+
+  .muse-error {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 11px 14px;
+    margin-bottom: 14px;
+    border: 1px solid rgba(239, 68, 68, 0.45);
+    border-radius: var(--r-lg);
+    background: var(--held-soft);
+  }
+  /* theme.css đặt .hidden trước file này nên phải khai báo lại cho chắc */
+  .muse-error.hidden { display: none; }
+  .muse-error-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--held);
+    margin-bottom: 3px;
+  }
+  .muse-error-detail {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--fg);
+    overflow-wrap: anywhere;
+  }
+  .muse-error-hint {
+    font-size: 12px;
+    color: var(--fg-muted);
+    margin-top: 5px;
+  }
+  .muse-error-actions { flex-shrink: 0; }
+
+  @media (max-width: 720px) {
+    .muse-table-wrap { max-height: none; }
+  }
+</style>
+</head>
+<body>
+<div id="authOverlay" class="auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+  <form class="auth-card" onsubmit="submitPin(event)" autocomplete="off">
+    <div class="lock-badge" style="color:var(--fg)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true" style="filter:none"><rect x="5" y="10" width="14" height="10" rx="2" stroke="currentColor" stroke-width="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3" stroke="currentColor" stroke-width="2"/></svg></div>
+    <h2 id="authTitle" style="margin:0 0 4px;font-size:16px;font-weight:600">Xác Thực Truy Cập Hệ Thống</h2>
+    <p id="authSubtitle" style="margin:0;font-size:12px;color:var(--fg-muted)">Nhập mã PIN 6 chữ số để mở bảng theo dõi trạng thái các muse</p>
+    <div class="seg-tabs auth-mode-tabs" id="authModeTabs" role="group" aria-label="Kiểu đăng nhập">
+      <button type="button" class="seg-tab active" id="authModeOwner" onclick="setAuthMode('owner')">Owner (PIN)</button>
+      <button type="button" class="seg-tab" id="authModeAgent" onclick="setAuthMode('agent')">Agent (mã 6 số)</button>
+    </div>
+    <div class="pin-boxes" id="pinBoxes">
+      <input type="password" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Chữ số 1" id="pin0"/>
+      <input type="password" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Chữ số 2" id="pin1"/>
+      <input type="password" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Chữ số 3" id="pin2"/>
+      <input type="password" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Chữ số 4" id="pin3"/>
+      <input type="password" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Chữ số 5" id="pin4"/>
+      <input type="password" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Chữ số 6" id="pin5"/>
+    </div>
+    <div class="auth-err" id="authErr"></div>
+    <button type="submit" id="authBtn" class="btn-primary" style="width:100%;padding:10px">Mở Khóa</button>
+  </form>
+</div>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <div class="brand-mark">VS</div>
+      <div>
+        <h1 class="brand-title">
+          Muse Ops — Trạng Thái Agent
+          <span class="pill pill-accent">Chỉ đọc</span>
+        </h1>
+        <p class="brand-sub">Theo dõi muse song song: con nào còn sống, đang làm gì, con nào đã tắt tiếng</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <div class="top-nav-group" role="group" aria-label="Chuyển giữa các trang">
+        <a class="top-nav-btn" href="/todos#/todos" data-nav="todos">Điều phối Shot</a>
+        <a class="top-nav-btn" href="/shorts#/shorts" data-nav="shorts">Short Studio</a>
+        <a class="top-nav-btn" href="/youtube#/youtube" data-nav="youtube">YouTube</a>
+        <a class="top-nav-btn" href="/publish#/publish" data-nav="publish">Publish</a>
+        <a class="top-nav-btn" href="/library" data-nav="library">Thư viện</a>
+        <a class="top-nav-btn" href="/chat#/chat" data-nav="chat">Agent Chat</a>
+        <a class="top-nav-btn" href="/muse" data-nav="muse">Muse</a>
+      </div>
+      <span class="rb-identity hidden" id="identityChip" title="Danh tính phiên đăng nhập"></span>
+      <button type="button" id="logoutBtn" onclick="logout()" style="display:none">Khóa phiên</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div id="museErrorStrip" class="muse-error hidden" role="alert" aria-live="assertive">
+    <div>
+      <div class="muse-error-title">Không tải được trạng thái muse</div>
+      <div class="muse-error-detail" id="museErrorDetail"></div>
+      <div class="muse-error-hint">Bảng bên dưới có thể là dữ liệu cũ hoặc rỗng — không đồng nghĩa với “mọi thứ bình thường”.</div>
+    </div>
+    <div class="muse-error-actions">
+      <button type="button" class="btn-sm" onclick="loadMuseLive({force:true})">Thử lại</button>
+    </div>
+  </div>
+
+  <section class="muse-stats" aria-label="Số liệu tổng hợp">
+    <div class="stat-card" id="cardTotal">
+      <div class="stat-label">Tổng</div>
+      <div class="stat-value" id="statTotal">—</div>
+      <div class="stat-sub">Danh tính muse trong hệ thống</div>
+    </div>
+    <div class="stat-card" id="cardWorking">
+      <div class="stat-label">Đang làm</div>
+      <div class="stat-value" id="statWorking">—</div>
+      <div class="stat-sub">state = working</div>
+    </div>
+    <div class="stat-card" id="cardIdle">
+      <div class="stat-label">Rảnh</div>
+      <div class="stat-value" id="statIdle">—</div>
+      <div class="stat-sub">state = idle</div>
+    </div>
+    <div class="stat-card" id="cardStale">
+      <div class="stat-label">Treo</div>
+      <div class="stat-value" id="statStale">—</div>
+      <div class="stat-sub" id="statStaleSub">Quá hạn báo danh</div>
+    </div>
+    <div class="stat-card" id="cardNever">
+      <div class="stat-label">Chưa báo danh</div>
+      <div class="stat-value" id="statNever">—</div>
+      <div class="stat-sub">Chưa từng gửi nhịp tim</div>
+    </div>
+  </section>
+
+  <section class="toolbar">
+    <div class="toolbar-group">
+      <input type="search" id="museSearch" class="search-input" placeholder="Lọc theo tên muse…" autocomplete="off" aria-label="Lọc theo tên muse"/>
+      <label class="muse-toggle" id="onlyStaleToggle" for="museOnlyStale">
+        <input type="checkbox" id="museOnlyStale"/>
+        <span>Chỉ hiện con treo</span>
+      </label>
+    </div>
+    <div class="toolbar-group">
+      <span class="muse-updated" id="museUpdatedAt">Chưa tải dữ liệu</span>
+      <button type="button" class="btn-primary" id="museRefreshBtn" onclick="loadMuseLive({force:true})">Làm mới ngay</button>
+    </div>
+  </section>
+
+  <section class="panel muse-panel">
+    <div class="panel-header">
+      <h2 class="panel-title">Danh sách muse</h2>
+      <div class="panel-subtitle" id="museCountLabel">Đang tải…</div>
+    </div>
+    <div class="muse-table-wrap">
+      <table class="muse-table">
+        <thead>
+          <tr>
+            <th scope="col">Tên</th>
+            <th scope="col">Scope</th>
+            <th scope="col">Trạng thái</th>
+            <th scope="col">Đang làm</th>
+            <th scope="col">Báo danh cuối</th>
+            <th scope="col">Đăng nhập cuối</th>
+          </tr>
+        </thead>
+        <tbody id="museRows">
+          <tr><td colspan="6" class="muse-empty">Đang tải trạng thái muse…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script src="/static/js/core.js?v=b1"></script>
+<script src="/static/js/muse.js?v=b1"></script>
+</body>
+</html>
