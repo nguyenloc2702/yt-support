@@ -265,6 +265,26 @@ Job (row trong DB, kịch bản, lịch sử duyệt, audio, phụ đề) **gi�
 
 Với 100 short/tháng: 100 × 27 MB ≈ **2,7 GB/tháng** tồn local nếu giữ final 30 ngày — vừa với 6,6 GB hiện có, miễn là clip thô và `article_images` bị dọn đúng hạn. Nếu giữ final vĩnh viễn thì mỗi tháng cộng 2,7 GB và sẽ đầy trong ~2 tháng.
 
+### Đã triển khai (2026-11-29 11:50)
+
+`tools/disk_janitor.py` — chạy hằng đêm 03:30 qua `/etc/cron.d/video-janitor`:
+
+```
+python tools/disk_janitor.py                          # xem sẽ dọn gì (dry-run)
+python tools/disk_janitor.py --apply --archive        # dọn thật: copy Drive → verify → xoá
+```
+
+| Nhóm | Hành vi |
+|---|---|
+| `orphans` | thư mục không còn row DB → archive Drive rồi xoá |
+| `article_images` | xoá thẳng (cào lại được), chỉ với short đã `ready`/`failed`/`cancelled` |
+| `raw_clips` | `itm_*/videos` của job đã export, quá `RETENTION_RAW_CLIP_DAYS` (7) |
+| `finals` | `exports/` quá `RETENTION_FINAL_DAYS` (30) |
+
+An toàn: mặc định dry-run; `--apply` mới xoá; archive phải khớp **số file + tổng byte** trên Drive mới xoá local; không đụng job đang chạy; không xoá row DB/script/audio/phụ đề; trần 5 GB/lần; log JSONL ở `data/janitor_log.jsonl`.
+
+**Kết quả lần đầu:** giải phóng **758,7 MB** (16 thư mục), đĩa **6,55 GB → 7,84 GB** trống; Drive nhận 90 file / 236 MB (phần orphan + raw_clips; `article_images` cố ý không archive).
+
 **Đường đi đúng:** `article_images` + clip thô **archive lên Drive rồi xoá local** (không xoá trần), giữ lại `final.mp4` + `audio` + `script` để còn đăng lại/sửa sub.
 
 **Lỗi đang có:** 13 item báo `gdrive_status='synced'` nhưng `purged_bytes` tổng = **0** — tức là sync xong **không xoá gì**. Thêm 2 item `auth_expired`, 5 `error`. Cơ chế có nhưng chưa chạy đúng, phải sửa trước khi tin vào nó.
