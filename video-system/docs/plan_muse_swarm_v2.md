@@ -11,8 +11,8 @@
 2. Mỗi shot đi qua **2 cổng**: `script` (2 muse approve) → `video` (2 muse approve). **1 muse reject là reset**, bắt buộc kèm lý do + đề xuất.
 3. Muse **bốc việc** (pull), không ai giao việc: claim nguyên tử + lease, chịu được 100 muse cùng lúc.
 4. Muse phải có **danh tính riêng** — nếu không, "2 muse khác nhau" không kiểm được (đây là điều kiện tiên quyết, không phải chi tiết).
-5. Shorts dùng **cùng state machine**, thêm vòng Telegram: muse đẩy ý tưởng → anh duyệt → hệ thống tự làm audio + tạo job + bật cờ sẵn sàng → làm xong gửi video → anh duyệt → **tự đăng YouTube, hẹn giờ cách nhau 30 phút**.
-6. Toàn bộ chạy sau feature flag, bật theo từng job — không big-bang.
+5. Shorts dùng **cùng state machine**, thêm vòng Telegram: 3 muse scout đẩy ý tưởng (cách 20 phút) → anh duyệt → hệ thống tự làm audio + tạo job + bật cờ sẵn sàng → làm xong gửi video → anh duyệt → **upload YouTube ở chế độ private**, anh tự bật public sau.
+6. Muse làm việc **trên web**, không phải bằng script gọi API; toàn bộ chạy sau feature flag, bật theo từng job — không big-bang.
 
 ---
 
@@ -41,11 +41,12 @@
 | `video_approved` | đủ 2 approve | hệ thống | ≥2 muse khác nhau |
 | `rejected` | bị từ chối | muse | **bắt buộc** defect_code + lý do + đề xuất |
 
-**Luật reject (theo yêu cầu):**
-- 1 reject ⇒ **huỷ hiệu lực mọi approve cũ** của phiên bản đó (đánh `stale=1`) và **bỏ video cũ** (không tái sử dụng).
-- **Phạm vi reset theo mã lỗi** (chốt tạm, xem mục 8): lỗi thuộc script ⇒ shot về `script_pending_review`; lỗi thuộc hình ảnh ⇒ về `script_approved` + `generating` lại. Mặc định an toàn: nếu muse không chọn được mã lỗi rõ ràng thì reset cả hai.
-- Reject **bắt buộc**: `defect_code` (danh mục có sẵn `/board/defect-codes`) + `reason` (≥ 40 ký tự) + `suggestion` (≥ 40 ký tự). Thiếu → 422, không ghi nhận.
-- Sau **3 lần reject** liên tiếp cùng shot ⇒ escalate Telegram cho owner (tránh 100 muse đốt tiền vào 1 shot hỏng).
+**Luật duyệt / reject (đã chốt với owner 2026-11-29):**
+- **Đủ 2 phiếu approve là CHỐT.** Cổng đóng, phiếu đến sau không tính, reject đến sau không giật lại được. Muốn làm lại thì owner mở ticket rework.
+- Reject chỉ có hiệu lực **khi shot còn trong cổng review** (chưa đủ 2 approve). 1 reject ⇒ huỷ hiệu lực mọi approve cũ của phiên bản đó (`stale=1`) và bỏ video cũ.
+- **Phạm vi reset theo mã lỗi**: lỗi thuộc script (`TEXT_MISMATCH`, `AUDIO_MISMATCH`, `MISSING_BEAT`) ⇒ về `script_pending_review`; lỗi hình ảnh (`STYLE`, `HAND`, `TEXT_LEAK`) ⇒ chỉ gen lại video. Không chọn được mã rõ ràng ⇒ reset cả hai (an toàn).
+- Reject **bắt buộc**: `defect_code` + `reason` (≥ 40 ký tự) + `suggestion` (≥ 40 ký tự). Thiếu → 422, không ghi nhận.
+- Đếm số lần reject để hiện cho owner; **không chặn cứng** (chi phí owner tự lo), nhưng từ lần thứ 4 gửi Telegram nhắc.
 
 ---
 
@@ -68,6 +69,47 @@
 
 ---
 
+## 2b. Muse làm việc trên GIAO DIỆN, không phải qua API
+
+Đây là thay đổi lớn so với kế hoạch đầu: 100 muse là **100 phiên web**, không phải 100 script gọi API.
+
+**Đăng nhập:** mỗi muse vào `https://vidfac.gacdero.vn`, nhập **mã 6 số riêng** → cookie session mang `identity=<tên muse>`. Không dùng chung PIN của owner (PIN = admin, muse chỉ `ingest`).
+
+**Ba màn hình, đúng ba trạng thái việc:**
+
+| Màn | Muse thấy gì | Nút |
+|---|---|---|
+| **Duyệt script** | audio player phát đúng cửa sổ `start–end` của shot, text narration, visual prompt, on-screen text | ✅ Duyệt · ❌ Từ chối (mở form: mã lỗi + lý do + đề xuất) |
+| **Gen video** | script đã duyệt + prompt + ảnh/keyframe tham chiếu, ô upload clip | Nhận việc · Gia hạn · Gửi clip |
+| **Duyệt video** | player clip, so với script, đối chiếu thời lượng | ✅ Duyệt · ❌ Từ chối (form bắt buộc) |
+
+**Bốn luật UI để 100 người không giẫm chân nhau:**
+1. **Bấm "Nhận việc" mới giữ shot** (claim 20 phút, có đồng hồ đếm ngược + nút gia hạn). Mở xem không giữ.
+2. **Không hiện shot người khác đang giữ** — hàng đợi chỉ trả shot tự do; shot đang giữ hiện mờ "đang có người làm".
+3. **Form từ chối không cho gửi** nếu thiếu mã lỗi / lý do < 40 ký tự / đề xuất < 40 ký tự.
+4. **Không tự chấm bài mình**: nút duyệt bị ẩn nếu muse là người viết script hoặc người upload clip.
+
+**Kỹ thuật:** hàng đợi cập nhật bằng polling 5 giây (`GET /work/next`) — 100 muse = 20 req/s đọc, không ghi, SQLite chịu được. Không dùng WebSocket ở pha đầu để tránh phức tạp.
+
+---
+
+## 2c. TTS ra audio — tự động, KHÔNG cần LLM giám sát
+
+Trả lời câu hỏi trực tiếp: **audio thì máy làm được một mình**, phần "nghĩ ra chữ" mới cần nguồn.
+
+| Việc | Ai làm | Có cần AI/LLM không |
+|---|---|---|
+| Chữ → audio + mốc thời gian từng từ | `pipeline_short/tts_vi.py` dùng **edge-tts** (Microsoft, miễn phí), trả cả `WordBoundary` để làm karaoke | **Không** — thuần gọi dịch vụ, retry 3 lần/cue, có fallback WAV khi offline |
+| Cắt timeline scene theo audio | `_validate_audio_shots` + `_ensure_voice_timeline` | Không |
+| Ráp video + BGM + limiter | `produce` / `assemble_job` (ffmpeg), timeout 900s | Không |
+| **Viết script từ ý tưởng** | muse viết, hoặc engine `story-architect-v2.1` qua `llm_gateway` (đã cấu hình, key có sẵn) | **Có** — nếu muốn 0 người can thiệp |
+
+Nghĩa là chuỗi "anh duyệt ý tưởng → có audio → có job short" chạy **tự động hoàn toàn** nếu script đã có sẵn trong ý tưởng (muse scout viết luôn), hoặc **bán tự động** nếu để LLM viết script rồi 2 muse duyệt.
+
+Đề xuất: để **muse scout viết script trong lúc đẩy ý tưởng** (nó đằng nào cũng phải mô tả ý tưởng), rồi cổng duyệt script của 2 muse khác chính là lớp giám sát — không cần thêm AI supervisor nào.
+
+---
+
 ## 3. Shorts — cùng state machine + vòng Telegram
 
 ```
@@ -85,21 +127,19 @@ muse scout đẩy ý tưởng (liên tục)
                                         ráp xong → Telegram gửi video cho owner
                                                     │
                               ❌ lý do ──▶ comment vào short + quay lại bước hỏng
-                              ✅ ──────▶ đăng YouTube, publish_at = slot kế tiếp (cách 30 phút)
+                              ✅ ──────▶ upload YouTube ở chế độ **private** (owner tự bật public sau)
 ```
 
-Phần **đã có** trong code: Telegram inline ✅/❌ cho proposal (`service_telegram_bot.py` xử lý `callback_query`), proposal 3 reviewer 2 pass, `shorts.publish_job`, YouTube `publish_at` (đã validate ISO-8601).
-Phần **phải làm**: callback ❌ mở hộp thoại nhập lý do (`force_reply`), nối approve → tự audio → tự tạo short, `ready_for_work`, gửi video qua Telegram, hàng đợi slot 30 phút.
+**Chỉ 3 muse scout đẩy ý tưởng, cách nhau 20 phút** (A :00, B :20, C :40 → 3 ý tưởng/giờ). Không mở cho cả 100 muse, nếu không Telegram của anh sẽ ngập.
 
-### Hàng đợi giờ đăng
+Phần **đã có** trong code: Telegram inline ✅/❌ cho proposal (`service_telegram_bot.py` xử lý `callback_query`), proposal 3 reviewer 2 pass, `shorts.publish_job`, YouTube upload + đổi `privacyStatus`.
+Phần **phải làm**: callback ❌ mở hộp thoại nhập lý do (`force_reply`), nối approve → tự audio → tự tạo short, `ready_for_work`, gửi video qua Telegram, upload **private** sau khi duyệt.
 
-```
-slot = max(now + 5 phút, slot cuối + 30 phút)
-```
-- Bảng `publish_queue(id, target_type, target_id, scheduled_at, status, youtube_video_id)`.
-- Chọn slot trong **1 transaction** để 2 video không giành cùng giờ.
-- Múi giờ cố định `Asia/Ho_Chi_Minh`; `privacy=public`, `publish_at` ISO-8601 có offset.
-- Nếu YouTube từ chối giờ (quá khứ / quá xa) ⇒ fallback `private` + báo Telegram.
+### Đăng bài
+
+- Duyệt xong ⇒ upload YouTube `privacyStatus=private`, **không** hẹn giờ, **không** public.
+- Owner vào YouTube Studio (hoặc UI hệ thống) tự đổi public / hẹn giờ khi cần.
+- Bỏ hẳn `publish_queue` khỏi phạm vi đợt này — không cần tranh slot 30 phút nữa.
 
 ---
 
@@ -114,13 +154,22 @@ slot = max(now + 5 phút, slot cuối + 30 phút)
 | `short_script_reviews`, `short_clip_reviews` (mới) | như trên | shorts |
 | `shorts` | `ready_for_work_at` | cờ "sẵn sàng cho muse vào làm" |
 | `muse_identities` (mới) | `id, name, code_hash, scope, active, created_at` | 100 muse, thu hồi từng con |
-| `publish_queue` (mới) | như mục 3 | hẹn giờ 30 phút |
 
 Migration: thêm cột `NULL`-able + backfill `script_status='approved'` cho job đang chạy (không được chặn job cũ).
 
 ---
 
-## 5. API mới (muse dùng)
+## 5. Màn hình + API mới
+
+**Màn hình (đường chính của muse):**
+
+| Route | Vai | Nội dung |
+|---|---|---|
+| `/muse` | muse | 3 tab: Duyệt script · Gen video · Duyệt video; mỗi tab là danh sách thẻ shot tự do |
+| `/muse/shot/<id>` | muse | audio player (phát đúng cửa sổ shot), script, prompt, form duyệt/từ chối |
+| `/owner/inbox` | owner | việc cần anh: video chờ duyệt, shot bị reject nhiều, lỗi audio |
+
+**API (UI gọi, cũng mở cho script tự động):**
 
 | Endpoint | Việc |
 |---|---|
@@ -143,8 +192,8 @@ Migration: thêm cột `NULL`-able + backfill `script_status='approved'` cho job
 | 2 | Claim + lease + heartbeat + rate limit | load test 100 muse/10 phút, 0 shot trùng, 0 phiếu lệch |
 | 3 | Shorts cùng luật | 1 short chạy full 2 cổng |
 | 4 | Telegram: ý tưởng → tự audio → tự tạo job → `ready_for_work` | 1 vòng tự động không tay người |
-| 5 | Telegram: video → duyệt → `publish_queue` 30 phút | 3 video ra lịch cách nhau đúng 30' |
-| 6 | Escalate + owner inbox + dashboard | 3 lần reject tự báo |
+| 5 | Telegram: video → duyệt → upload **private** | 1 video lên YouTube ở chế độ private, owner tự bật public |
+| 6 | UI `/muse` + `/owner/inbox` + đếm reject | 5 muse thật làm việc trên web, không cần API |
 
 ---
 
@@ -154,7 +203,8 @@ Migration: thêm cột `NULL`-able + backfill `script_status='approved'` cho job
 2. **Nhiễu do đồng thuận.** 2/100 muse duyệt là ngưỡng rất thấp — 2 muse yếu có thể duyệt script rác. Đề xuất: cộng **trọng số uy tín** (muse bị owner bác nhiều thì phiếu nhẹ đi) — hoặc ít nhất ghi lại để sau này tính.
 3. **SQLite 1 writer.** 100 muse ổn nếu write ngắn; nếu mở 100 muse *thật* cùng lúc với upload clip (file lớn) thì nghẽn I/O trước khi nghẽn DB.
 4. **Job treo vì thiếu người chấm.** Nếu chỉ 3 muse online thì "2 approve" vẫn đạt, nhưng nếu 1 muse giữ lease chấm rồi offline → shot kẹt 20 phút. Cần owner force-approve.
-5. **Reject reset cả script** (theo yêu cầu) rất tốn: một lỗi hình ảnh cũng làm mất duyệt script. Đây là điểm tôi muốn grill nhất (mục 8, câu 3).
+5. **100 phiên web.** Mỗi muse là 1 tab trình duyệt thật; nếu 100 muse mở cùng lúc và cùng polling 5 giây thì đó là 20 req/s đọc + upload clip chen vào. Phải đo trước khi mời muse thứ 20.
+6. **Pass là chốt** nghĩa là shot đã pass thì không ai giật lại được — nếu 2 muse duyệt ẩu, lỗi chỉ lộ ra ở bước ráp. Bù bằng: chấm mù + trọng số uy tín + owner xem ở vòng cuối.
 
 ---
 
@@ -162,22 +212,22 @@ Migration: thêm cột `NULL`-able + backfill `script_status='approved'` cho job
 
 | # | Vấn đề | Chốt tạm | Vì sao |
 |---|---|---|---|
-| 1 | Ngưỡng duyệt | **2 phiếu, 2 muse khác nhau** | đúng câu "chỉ cần 2 muse approve"; bù rủi ro bằng trọng số uy tín ở pha 6 |
-| 2 | Reject có reset script? | **Theo mã lỗi**: lỗi script (`TEXT_MISMATCH`, `AUDIO_MISMATCH`, `MISSING_BEAT`) reset cả script; lỗi hình ảnh (`STYLE`, `HAND`, `TEXT_LEAK`) chỉ reset video | giữ đúng ý "1 reject là gen lại" nhưng không bắt duyệt lại script vì một lỗi bóng đổ |
-| 3 | Danh tính muse | **mỗi muse 1 mã 6 số, lưu bảng `muse_identities`** (bật/tắt/thu hồi, không sửa `.env`) | đã có sẵn `login_with_code` sinh token mang identity; 100 dòng trong `.env` là không quản nổi |
-| 4 | Video dài sau khi ráp | **giống short**: Telegram → anh duyệt → vào `publish_queue` (30 phút) | một luật cho cả hai loại; video dài gửi link tải, không preview |
+| 1 | Ngưỡng duyệt | **2 phiếu, 2 muse khác nhau; đủ 2 là CHỐT** (phiếu/reject đến sau không tính) | anh chốt 2026-11-29 |
+| 2 | Reject có reset script? | **Theo mã lỗi**: lỗi script reset cả script; lỗi hình ảnh chỉ reset video | anh chốt 2026-11-29 |
+| 3 | Danh tính + nơi làm việc | **mỗi muse 1 mã 6 số, lưu `muse_identities`; làm việc trên web** (API chỉ là phụ) | anh chốt 2026-11-29 |
+| 4 | Đăng bài | **chỉ upload private**; owner tự bật public / hẹn giờ sau | anh chốt 2026-11-29 — bỏ hẳn `publish_queue` |
 | 5 | Keyframe | **gộp vào bước gen**: muse tự lo ảnh/keyframe trong 1 lần claim, không còn cổng duyệt keyframe riêng | anh không nhắc tới keyframe; giữ cổng đó là thêm 1 vòng chờ vô ích |
 | 6 | Muse tự chấm script mình viết | **không** (chặn như video) | cùng lý do với video: tự duyệt bài mình là vô nghĩa |
-| 7 | Ai đẩy ý tưởng | **mọi muse**, nhưng rate limit 5 ý tưởng/ngày/muse, trùng URL thì gộp | anh nói "muse đẩy job liên tục" — cần trần để không ngập Telegram |
+| 7 | Ai đẩy ý tưởng | **đúng 3 muse scout**, cách nhau 20 phút (A :00 · B :20 · C :40 → 3 ý tưởng/giờ) | anh chốt 2026-11-29 |
 | 8 | Job đang chạy (ISS 353/385) | **không áp luật mới**, backfill `script_status='approved'` | đang 353/385, đổi luật giữa đường là mất tiến độ |
-| 9 | Trần gen lại | **3 lần/shot**, lần thứ 4 bắt buộc owner xem | chặn 100 muse đốt tiền vào 1 shot hỏng |
+| 9 | Trần gen lại | **không chặn cứng**; đếm số lần, từ lần thứ 4 gửi Telegram nhắc | anh nói chi phí để anh lo |
 
 ## 9. Còn phải anh trả lời (không chặn code pha 0–2)
 
-1. Audio TTS lỗi giữa luồng tự động: thử lại mấy lần, báo ai?
-2. Giờ đăng 30 phút: tính từ lúc duyệt, hay nối tiếp slot cuối? Giới hạn bao nhiêu video/ngày?
-3. Short đã đăng mà anh muốn sửa: xoá trên YouTube hay để đó đăng bản mới?
-4. 100 muse là chạy trên máy của anh hay nhiều máy? (ảnh hưởng rate limit theo IP)
-5. Có cần dashboard xem muse nào đang làm shot nào, ai reject nhiều nhất không?
-6. Ngưỡng chất lượng: có giữ điểm ≥9.5 cho proposal không, hay hạ xuống cho nhanh?
+1. Audio TTS lỗi giữa luồng tự động (edge-tts chết mạng): thử lại 3 lần rồi báo Telegram — đúng ý chưa?
+2. Short đã đăng private mà anh muốn sửa: xoá trên YouTube hay để đó đẩy bản mới?
+3. 100 muse chạy trên 1 máy hay nhiều máy? (ảnh hưởng rate limit và tải upload)
+4. Có cần dashboard xem muse nào đang giữ shot nào, ai reject nhiều nhất không?
+5. Ngưỡng proposal: giữ 3 reviewer / 2 pass / ≥9.5, hay hạ xuống cho nhanh vì chỉ còn 3 muse scout?
+6. Video dài có đi Telegram như short không, hay owner tự vào `/owner/inbox` xem rồi upload?
 
