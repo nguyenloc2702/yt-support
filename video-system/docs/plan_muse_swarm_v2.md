@@ -5,7 +5,7 @@
 
 ---
 
-## 0. Tóm tắt 6 câu
+## 0. Tóm tắt 7 câu
 
 1. Thêm **một tầng duyệt mới ở cấp shot: duyệt script** — trước khi shot được phép gen video.
 2. Mỗi shot đi qua **2 cổng**: `script` (2 muse approve) → `video` (2 muse approve). **1 muse reject là reset**, bắt buộc kèm lý do + đề xuất.
@@ -13,6 +13,7 @@
 4. Muse phải có **danh tính riêng** — nếu không, "2 muse khác nhau" không kiểm được (đây là điều kiện tiên quyết, không phải chi tiết).
 5. Shorts dùng **cùng state machine**, thêm vòng Telegram: 3 muse scout đẩy ý tưởng (cách 20 phút) → anh duyệt → hệ thống tự làm audio + tạo job + bật cờ sẵn sàng → làm xong gửi video → anh duyệt → **upload YouTube ở chế độ private**, anh tự bật public sau.
 6. Muse làm việc **trên web**, không phải bằng script gọi API; toàn bộ chạy sau feature flag, bật theo từng job — không big-bang.
+7. Owner **gõ tin trong Telegram → thành việc P0** (`owner_directives`) hiện đầu hàng đợi của mọi muse, 4 loại `idea / fix / note / ask` (mục 3b).
 
 ---
 
@@ -146,6 +147,128 @@ Phần **phải làm**: callback ❌ mở hộp thoại nhập lý do (`force_re
 
 ---
 
+## 3b. Owner ra lệnh từ Telegram → việc P0 cho mọi muse
+
+Yêu cầu: anh gõ một câu trong Telegram, câu đó **vào hệ thống thành việc ưu tiên cao nhất**, muse nào online cũng đọc được và làm.
+
+**Hiện trạng (đã kiểm tra code):** bot chỉ nhận tin bắt đầu bằng `/`. Tin thường bị bỏ ngay ở `service_telegram_bot.py:33-34`:
+
+```python
+if not text.startswith("/"):
+    return None          # ← tin nhắn thường của owner đang bị vứt
+```
+
+Nghĩa là chỗ cắm đã có sẵn, chỉ thiếu nhánh xử lý + bảng lưu. Không phải làm lại bot.
+
+### Ba cách nhận tin — chọn 1
+
+| Cách | Anh làm gì | Ưu | Nhược |
+|---|---|---|---|
+| **A. Lệnh rõ ràng** `/yeucau <nội dung>` | gõ thêm 8 ký tự | không bao giờ tạo rác; parse chắc; dễ test | phải nhớ lệnh; forward link/tin dài phải copy tay |
+| **B. Mọi tin thường = yêu cầu** | gõ thẳng, không nhớ gì | nhanh nhất, giống nhắn cho trợ lý | mọi câu ("ok", "ừ để mai", "sốt ruột quá") đều thành việc P0 → hàng đợi 100 muse bị rác |
+| **C. Nút "📌 Yêu cầu" trên tin của bot** | bấm nút → bot hỏi → gõ | có ngữ cảnh, rõ ràng | thêm 1 tap; không dùng được khi anh *chủ động* muốn ra lệnh trước |
+
+### Đề xuất: **B + xác nhận 1 tap** (giữ A làm đường tắt)
+
+Mọi tin text / forward / caption ảnh từ chat owner → bot dựng **bản nháp** và trả về 2 nút:
+
+```
+📌 Đưa lên hệ thống   🗑 Bỏ
+
+Nháp việc P0:
+"sửa shot 12 của ISS, tay bị 6 ngón"
+→ loại: fix · đích: shot 12 · item ISS
+```
+
+Bấm 📌 → tạo directive, bot trả mã `dir_7f3a91c2` + link. Không bấm → **30 phút tự huỷ**, không tạo gì.
+
+Vì sao cần 1 tap: hàng đợi P0 là thứ **100 muse đọc trước tiên**, rác ở đây đắt hơn 1 tap rất nhiều. Nhưng vẫn để cửa tắt: `DIRECTIVE_CONFIRM=0` trong `.env` ⇒ mọi tin thành directive ngay (dùng khi anh đã quen). Lệnh `/yeucau ...` luôn bỏ qua bước xác nhận.
+
+### Directive gồm gì
+
+```sql
+CREATE TABLE IF NOT EXISTS owner_directives (
+  id TEXT PRIMARY KEY,               -- dir_<8hex>
+  tg_update_id INTEGER UNIQUE,       -- chống trùng khi Telegram retry
+  tg_message_id INTEGER,
+  raw_text TEXT NOT NULL,            -- nguyên văn, không cắt
+  text_norm TEXT NOT NULL,           -- lower + bỏ dấu + gộp space → dedupe
+  kind TEXT NOT NULL,                -- idea | fix | note | ask
+  priority INTEGER NOT NULL DEFAULT 0,   -- 0 = P0, đứng trên proposal priority 1
+  target_type TEXT, target_id TEXT,  -- fix: shot | short | item
+  status TEXT NOT NULL DEFAULT 'open',   -- open | claimed | done | cancelled
+  claimed_by TEXT, claim_lease_until REAL,
+  result_note TEXT,                  -- muse báo cáo khi xong
+  attach_json TEXT,                  -- file/ảnh đã tải về (xem "Giới hạn")
+  created_at REAL NOT NULL, updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_directives_queue
+  ON owner_directives(status, priority, created_at);
+
+CREATE TABLE IF NOT EXISTS directive_acks (   -- cho kind='note'
+  directive_id TEXT NOT NULL, identity TEXT NOT NULL,
+  created_at REAL NOT NULL, PRIMARY KEY (directive_id, identity)
+);
+```
+
+### Phân loại — bằng luật, không cần LLM
+
+| Dấu hiệu trong tin | `kind` | Vì sao |
+|---|---|---|
+| có `shot #12` / `shot_ab12` / `short_xxx` / `itm_xxx` | `fix` | trỏ đúng một chỗ hỏng |
+| bắt đầu bằng "sửa / làm lại / đổi / thiếu / lỗi / sai / xoá" | `fix` | mệnh lệnh sửa |
+| chỉ có 1 URL, không có động từ mệnh lệnh | `idea` | gửi link để muse khai thác |
+| có "ghi nhớ / từ giờ / luật mới / đừng" | `note` | đổi cách làm, không phải sửa 1 shot |
+| có "?" ở cuối | `ask` | hỏi, cần trả lời chứ không cần làm |
+| còn lại | `idea` | mặc định an toàn nhất |
+
+Sai thì sửa được: `/kind dir_7f3a91c2 fix` hoặc bấm nút đổi loại trên tin xác nhận.
+
+### Bốn loại việc, bốn đích đến
+
+| `kind` | Muse thấy ở đâu | Phải làm gì | Xong khi |
+|---|---|---|---|
+| `idea` | banner P0 đầu `/muse`, và `GET /work/next` trả **đầu tiên** | 1 muse nhận → viết proposal (script) từ ý tưởng; **bỏ qua 3 reviewer** vì owner đã duyệt rồi | proposal ở `needs_script` |
+| `fix` | banner P0 + badge đỏ trên đúng shot/short | mở shot, đọc lỗi, sửa; lỗi script ⇒ reset `script_pending_review`, lỗi hình ⇒ chỉ gen lại | shot về `video_pending_review` |
+| `note` | banner P0 "phải đọc" | đọc + bấm **Đã đọc** (ghi theo identity) | đủ muse đang online ack, hoặc owner đóng |
+| `ask` | banner P0 | trả lời vào `result_note` | owner đọc câu trả lời trên Telegram |
+
+### Vì sao bảng riêng, không nhồi vào `muse_proposals`
+
+`muse_proposals` có quorum **3 reviewer / 2 pass / ≥9.5 / hết hạn 12h** — đúng cho ý tưởng do muse đề xuất (cần lọc), **sai** cho mệnh lệnh của owner: bắt owner tự duyệt lại việc mình vừa ra lệnh là vô nghĩa, và `fix`/`note`/`ask` không phải proposal.
+
+Nhưng khi `kind='idea'` thì directive **sinh ra** 1 proposal với `priority=1` (mức cao nhất đang có), `status='needs_script'` — để dùng lại toàn bộ pipeline cũ (script → TTS → job → shot). Không viết pipeline thứ hai.
+
+### Chống 4 kiểu hỏng
+
+| Hỏng | Cách chặn |
+|---|---|
+| Telegram retry ⇒ 1 tin thành 3 việc | `tg_update_id UNIQUE` + `INSERT OR IGNORE`; trùng thì trả lại directive cũ |
+| Anh gõ 5 tin liền cho 1 ý | dedupe `text_norm` trong **10 phút**: gộp vào directive cũ, tăng `+1 tin`, không tạo việc mới |
+| Directive P0 nằm mãi không ai làm | >2h chưa claim ⇒ nhắc Telegram 1 lần; >24h ⇒ nhắc lại kèm **danh sách muse đang online** |
+| Muse nhận rồi biến mất | lease **20 phút** như shot; hết lease tự về `open` (không khoá việc của cả hệ vì 1 người) |
+
+### Bot nói lại với anh
+
+| Lệnh | Việc |
+|---|---|
+| `/yeucau <nội dung>` | tạo directive, bỏ qua bước xác nhận |
+| `/viec` | 10 directive gần nhất + trạng thái + ai đang giữ |
+| `/xong <dir_id> <kết quả>` | đóng việc, ghi `result_note` |
+| `/huy <dir_id>` | huỷ |
+| `/kind <dir_id> <idea\|fix\|note\|ask>` | đổi loại |
+
+Bot **tự** gửi tin khi trạng thái đổi: *đã có muse nhận* (kèm tên muse), *đã xong* (kèm kết quả), *quá hạn*. Không cần anh vào web kiểm.
+
+### Giới hạn phải nói trước
+
+1. **Telegram không phải kho lưu.** Ảnh/file/voice gửi kèm phải tải về ngay bằng `getFile` → `data/directives/<dir_id>/`, nếu không link sẽ hỏng. Tin quá 48h không sửa được (đã gặp ở `_edit_or_fallback`).
+2. **Voice/ảnh: không tự đọc.** Đợt này lưu file + ghi chú "cần người xem"; **không** thêm STT (thêm 1 dịch vụ, thêm tiền, thêm chỗ hỏng).
+3. **P0 không có nghĩa là tức thì.** Nếu không muse nào online thì việc vẫn nằm đó — P0 chỉ đảm bảo **thứ tự**, không đảm bảo **có người**. Trần thực tế là số muse đang mở web.
+4. **Directive không thay được quyết định nội dung.** `idea` vẫn phải qua 2 muse duyệt script; anh ra lệnh không miễn cho script khỏi bị chấm.
+
+---
+
 ## 4. Thay đổi dữ liệu
 
 | Bảng | Thêm | Vì sao |
@@ -157,6 +280,8 @@ Phần **phải làm**: callback ❌ mở hộp thoại nhập lý do (`force_re
 | `short_script_reviews`, `short_clip_reviews` (mới) | như trên | shorts |
 | `shorts` | `ready_for_work_at` | cờ "sẵn sàng cho muse vào làm" |
 | `muse_identities` (mới) | `id, name, code_hash, scope, active, created_at` | 100 muse, thu hồi từng con |
+| `owner_directives` (mới) | `id, tg_update_id, tg_message_id, raw_text, text_norm, kind, priority, target_type, target_id, status, claimed_by, claim_lease_until, result_note, attach_json, created_at, updated_at` | lệnh của owner từ Telegram thành việc P0 (mục 3b) |
+| `directive_acks` (mới) | `directive_id, identity, created_at` | `kind='note'` phải đọc, biết ai đã đọc |
 
 Migration: thêm cột `NULL`-able + backfill `script_status='approved'` cho job đang chạy (không được chặn job cũ).
 
@@ -168,21 +293,25 @@ Migration: thêm cột `NULL`-able + backfill `script_status='approved'` cho job
 
 | Route | Vai | Nội dung |
 |---|---|---|
-| `/muse` | muse | 3 tab: Duyệt script · Gen video · Duyệt video; mỗi tab là danh sách thẻ shot tự do |
+| `/muse` | muse | **banner P0** (directive của owner, luôn trên cùng) + 3 tab: Duyệt script · Gen video · Duyệt video; mỗi tab là danh sách thẻ shot tự do |
 | `/muse/shot/<id>` | muse | audio player (phát đúng cửa sổ shot), script, prompt, form duyệt/từ chối |
-| `/owner/inbox` | owner | việc cần anh: video chờ duyệt, shot bị reject nhiều, lỗi audio |
+| `/owner/inbox` | owner | việc cần anh: video chờ duyệt, shot bị reject nhiều, lỗi audio, **directive P0 quá hạn chưa ai nhận** |
 
 **API (UI gọi, cũng mở cho script tự động):**
 
 | Endpoint | Việc |
 |---|---|
-| `GET /api/v1/work/next?stage=script_review\|gen\|video_review` | hàng đợi chung, trả shot + script + audio window, **không** trả shot người khác đang giữ |
+| `GET /api/v1/work/next?stage=script_review\|gen\|video_review` | hàng đợi chung, trả shot + script + audio window, **không** trả shot người khác đang giữ; **directive P0 luôn trả trước** |
 | `POST /api/v1/shots/{id}/script-claim` | giữ shot để chấm script (lease) |
 | `POST /api/v1/shots/{id}/script-reviews` | approve/reject script (reject bắt buộc lý do + đề xuất) |
 | `POST /api/v1/shots/{id}/gen-claim` | giữ shot để gen video |
 | `POST /api/v1/shots/{id}/heartbeat` | gia hạn lease |
 | `POST /api/v1/shots/{id}/reviews` | đã có, thêm ràng buộc reject |
 | `GET /api/v1/owner/inbox` | việc cần owner: shot reject ≥3 lần, video chờ đăng, lỗi audio |
+| `GET /api/v1/directives?status=open` | hàng đợi P0 cho muse (kèm `kind`, `target`, người đang giữ) |
+| `POST /api/v1/directives/{id}/claim` | nhận việc P0 (lease 20 phút, `rowcount=0` ⇒ 409) |
+| `POST /api/v1/directives/{id}/ack` | `kind='note'`: đã đọc |
+| `POST /api/v1/directives/{id}/done` | báo xong + `result_note` |
 
 ---
 
@@ -197,6 +326,7 @@ Migration: thêm cột `NULL`-able + backfill `script_status='approved'` cho job
 | 4 | Telegram: ý tưởng → tự audio → tự tạo job → `ready_for_work` | 1 vòng tự động không tay người |
 | 5 | Telegram: video → duyệt → upload **private** | 1 video lên YouTube ở chế độ private, owner tự bật public |
 | 6 | UI `/muse` + `/owner/inbox` + đếm reject | 5 muse thật làm việc trên web, không cần API |
+| 7 | Telegram → directive P0: nhận tin thường + xác nhận 1 tap + 4 kind + banner | anh gõ "sửa shot 12", 1 muse nhận và sửa, bot báo lại khi xong |
 
 ---
 
@@ -208,6 +338,7 @@ Migration: thêm cột `NULL`-able + backfill `script_status='approved'` cho job
 4. **Job treo vì thiếu người chấm.** Nếu chỉ 3 muse online thì "2 approve" vẫn đạt, nhưng nếu 1 muse giữ lease chấm rồi offline → shot kẹt 20 phút. Cần owner force-approve.
 5. **100 phiên web.** Mỗi muse là 1 tab trình duyệt thật; nếu 100 muse mở cùng lúc và cùng polling 5 giây thì đó là 20 req/s đọc + upload clip chen vào. Phải đo trước khi mời muse thứ 20.
 6. **Pass là chốt** nghĩa là shot đã pass thì không ai giật lại được — nếu 2 muse duyệt ẩu, lỗi chỉ lộ ra ở bước ráp. Bù bằng: chấm mù + trọng số uy tín + owner xem ở vòng cuối.
+7. **P0 bị lạm dụng.** Nếu mọi việc đều P0 thì không còn gì là ưu tiên. Chặn: tối đa **5 directive `open`** cùng lúc — quá thì bot từ chối và bắt anh đóng bớt; mỗi directive chỉ 1 muse giữ, không broadcast cho cả 100.
 
 ---
 
@@ -315,10 +446,14 @@ Trước khi mời muse thứ 20, phải làm 3 việc:
 | 13 | Sửa video đã đăng | **xoá YouTube rồi đẩy bản mới** | "xóa rồi đẩy bản mới" |
 | 14 | Dashboard muse | **không làm**; trạng thái shot + claim là đủ để biết ai đang giữ | "ko cần... nhớ chuyển trạng thái để giữ chân" |
 | 15 | TTS lỗi mạng | thử 3 lần/cue rồi báo Telegram | "1: ok" |
+| 16 | Kênh ra lệnh của owner | **tin nhắn thường trong Telegram**, có xác nhận 1 tap (tắt được bằng `DIRECTIVE_CONFIRM=0`); `/yeucau` là đường tắt | mục 3b — đề xuất, **chờ anh chốt** |
+| 17 | Directive có phải proposal không | **bảng riêng** `owner_directives`; `kind='idea'` thì sinh proposal `priority=1`, **bỏ qua 3 reviewer** | owner đã duyệt rồi, bắt tự duyệt lại là vô nghĩa |
+| 18 | Ưu tiên | directive `priority=0` đứng trên cả proposal `priority=1`; luôn trả trước trong `GET /work/next` | "hàng ưu tiên hàng đầu" |
+| 19 | Voice/ảnh gửi kèm | **tải file về ngay, không tự STT/OCR** đợt này | thêm dịch vụ = thêm tiền + thêm chỗ hỏng |
 
 ## 9. Không còn câu chặn
 
-Mọi điểm mở đã chốt ở mục 8. Việc duy nhất phải làm **trước khi mời muse thật**: dọn đĩa (mục 7b) — nếu không, muse thứ 20 sẽ làm đầy 6.6 GB còn lại.
+Mọi điểm mở đã chốt ở mục 8, trừ **#16** (cách nhận tin Telegram) — đang chờ anh chọn A / B / C trong mục 3b; đề xuất của tôi là **B + xác nhận 1 tap**. Việc duy nhất phải làm **trước khi mời muse thật**: dọn đĩa (mục 7b) — nếu không, muse thứ 20 sẽ làm đầy 6.6 GB còn lại.
 
-Bắt đầu code theo mục 6: pha 0 (bảng `muse_identities` + `GET /work/next`) → pha 1 (cổng script) → pha 2 (claim/lease/heartbeat).
+Bắt đầu code theo mục 6: pha 0 (bảng `muse_identities` + `GET /work/next`) → pha 1 (cổng script) → pha 2 (claim/lease/heartbeat). Pha 7 (Telegram directive) làm **sau pha 0**, không phụ thuộc pha 2 — có thể chen lên nếu anh cần dùng sớm.
 
