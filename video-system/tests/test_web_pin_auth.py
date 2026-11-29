@@ -179,7 +179,7 @@ def test_list_todos_returns_full_shot_checklist_for_all_11_items(client, ingest)
 
 
 def test_confirm_assemble_preserves_raw_shot_videos_for_4col_grid(
-        client, ingest, approve_shots, monkeypatch, tmp_path):
+        client, ingest, admin, approve_shots, monkeypatch, tmp_path):
     """Verify POST /api/v1/todos/{item_id}/confirm-assemble builds final_en.mp4 AND
     preserves individual shot videos (videos/seq_*.mp4) so the 4-column web grid still plays them."""
     monkeypatch.setenv("VIDEO_OFFLINE_TTS", "1")
@@ -226,7 +226,7 @@ def test_confirm_assemble_preserves_raw_shot_videos_for_4col_grid(
     approve_shots(item_id)
     r_asm = client.post(
         f"/api/v1/todos/{item_id}/confirm-assemble",
-        headers=ingest,
+        headers=admin,  # allow_shortfall chi manager bat duoc (muc 3c.2)
         json={"burn_subtitles": False, "allow_shortfall": True, "allow_missing_thumbnail": True},
     )
     assert r_asm.status_code == 200, r_asm.text

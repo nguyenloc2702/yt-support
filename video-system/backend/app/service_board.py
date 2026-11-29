@@ -5,7 +5,7 @@ import json
 import os
 from typing import Any
 
-from . import new_id, now
+from . import new_id, now, service_flags
 from .service_items import ItemService
 from .store import Store
 
@@ -35,6 +35,19 @@ def review_claim_lease_sec() -> float:
         return float(os.environ.get("VIDEO_REVIEW_CLAIM_LEASE_SEC") or 900)
     except (TypeError, ValueError):
         return 900.0
+
+
+def gen_claim_lease_sec() -> float:
+    """3c.1: thời hạn giữ chỗ khi nhận việc gen/upload.
+
+    Dài hơn lease review vì gen ngoài hệ thống mất hàng chục phút (ảnh → video
+    → tải lên), không phải vài phút đọc frame. 20 phút là mốc owner chốt; muse
+    gen lâu hơn thì claim lại để gia hạn.
+    """
+    try:
+        return float(os.environ.get("VIDEO_GEN_CLAIM_LEASE_SEC") or 1200)
+    except (TypeError, ValueError):
+        return 1200.0
 
 
 class BoardError(Exception):
@@ -247,6 +260,7 @@ class BoardService:
             "uploaded_by": shot.get("uploaded_by"),
             "declared_generator": shot.get("declared_generator"),
             "claimed_by": shot.get("claimed_by"),
+            "claim_lease_until": shot.get("claim_lease_until"),
             "visual_prompt": shot.get("visual_prompt"),
             "narration": shot.get("narration"),
             "expected_duration_sec": exp_dur,
@@ -373,6 +387,12 @@ class BoardService:
         if mode and mode != "review":
             raise BoardError(422, f"Unknown dispatch mode: {mode}", "invalid_mode")
         self._require_item(item_id)
+        # 3c.3: freeze chặn GIAO VIỆC MỚI, không chặn đọc/sửa. Trả lý do để vòng
+        # lặp agent biết đường nghỉ thay vì quay 409 rồi retry liên tục.
+        frozen = service_flags.frozen_error(self.store)
+        if frozen:
+            return {"shot": None, "reason": "system_frozen",
+                    "frozen_reason": frozen, "retry_after_sec": 300}
         shots = self.store.query(
             "SELECT * FROM shots WHERE item_id=? AND status != 'superseded' ORDER BY index_num ASC",
             (item_id,),
@@ -430,14 +450,36 @@ class BoardService:
             caller, shots, self._group_active_reviews(item_id)
         )
 
+        # 3c.1: việc gen phải GIỮ CHỖ trước khi trả, nếu không 2 muse cùng nhận
+        # 1 shot và cùng tiêu tiền gen. Việc chấm đã tự giữ chỗ trong
+        # _review_bucket (mode=review + nhánh waiting_review bên dưới).
         for reason in ("red_regen", "empty_ready", "waiting_review", "missing_info"):
-            if buckets[reason]:
+            if not buckets[reason]:
+                continue
+            if reason in {"red_regen", "empty_ready"}:
+                shot = None
+                lease = None
+                for cand in buckets[reason]:
+                    lease = self._try_gen_claim(cand, caller)
+                    if lease is not None:
+                        shot = cand
+                        break
+                if shot is None:
+                    # Cả bucket đang bị người khác giữ — thử bucket tiếp theo
+                    # thay vì trả về "không có việc" trong khi vẫn còn việc khác.
+                    continue
                 return {
-                    "shot": self._format_shot(
-                        buckets[reason][0], caller=caller, privileged=privileged
-                    ),
+                    "shot": self._format_shot(shot, caller=caller, privileged=privileged),
                     "reason": reason,
+                    "claim_lease_until": lease,
+                    "claim_lease_sec": gen_claim_lease_sec(),
                 }
+            return {
+                "shot": self._format_shot(
+                    buckets[reason][0], caller=caller, privileged=privileged
+                ),
+                "reason": reason,
+            }
         return {"shot": None, "reason": "no_work"}
 
     def agent_inbox(self, caller: str, privileged: bool = False) -> dict[str, Any]:
@@ -485,6 +527,79 @@ class BoardService:
             "reviewable_counts": reviewable_counts,
         }
 
+    # -- 3c.1: giữ chỗ khi gen/upload (claim theo shot, lease 20 phút) -----
+
+    def _gen_claim_conflict(self, shot: dict, caller: str) -> str | None:
+        """Tên người đang giữ shot nếu caller KHÔNG được đụng vào — None nếu được.
+
+        Chỉ tính claim còn hạn: lease hết thì coi như không có ai giữ (muse bỏ
+        ngang không khoá việc của cả hệ). Tương thích ngược: ai không claim thì
+        `claimed_by` rỗng ⇒ không chặn ai, kể cả agent cũ chưa biết tính năng.
+        """
+        holder = (shot.get("claimed_by") or "").strip()
+        if not holder or holder == caller:
+            return None
+        try:
+            lease = float(shot.get("claim_lease_until") or 0.0)
+        except (TypeError, ValueError):
+            lease = 0.0
+        return holder if lease > now() else None
+
+    def _try_gen_claim(self, shot: dict, caller: str) -> float | None:
+        """CAS giữ chỗ. Trả lease mới, hoặc None nếu người khác vừa thắng."""
+        t = now()
+        lease = t + gen_claim_lease_sec()
+        claimed = self.store.cas_update(
+            "UPDATE shots SET claimed_by=?, claim_lease_until=?, updated_at=? "
+            "WHERE id=? AND status != 'superseded' "
+            "AND (claimed_by IS NULL OR claimed_by=? "
+            "OR claim_lease_until IS NULL OR claim_lease_until < ?)",
+            (caller, lease, t, shot["id"], caller, t),
+        )
+        return lease if claimed else None
+
+    def claim_for_generation(self, item_id: str, shot_index: int, caller: str) -> dict[str, Any]:
+        """Giữ shot để gen/upload (muse gọi trước khi tiêu tiền gen).
+
+        Vì sao phải có: tiền được tiêu ở bước gen NGOÀI hệ thống, còn chỗ chặn
+        trùng duy nhất là lúc upload — quá muộn. Claim trước để muse thứ hai
+        biết mà bỏ, không đốt thêm một lượt gen nữa.
+        """
+        self._require_item(item_id)
+        frozen = service_flags.frozen_error(self.store)
+        if frozen:
+            raise BoardError(409, f"Hệ thống đang đóng băng nhận việc: {frozen}", "system_frozen")
+        shot = self.store.query_one(
+            "SELECT * FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
+            (item_id, shot_index),
+        )
+        if not shot:
+            raise BoardError(404, f"Shot {shot_index} not found in item {item_id}.", "shot_not_found")
+        holder = self._gen_claim_conflict(shot, caller)
+        if holder:
+            raise BoardError(
+                409, f"Shot {shot_index} đang do '{holder}' giữ để gen.", "shot_taken"
+            )
+        lease = self._try_gen_claim(shot, caller)
+        if lease is None:
+            raise BoardError(
+                409, f"Shot {shot_index} vừa bị người khác giữ (đua).", "shot_taken"
+            )
+        return {
+            "shot": self.get_shot(item_id, shot_index, caller=caller),
+            "claim_lease_until": lease,
+            "claim_lease_sec": gen_claim_lease_sec(),
+        }
+
+    def release_gen_claim(self, item_id: str, shot_index: int, caller: str) -> dict[str, Any]:
+        """Nhả chỗ sớm (muse bỏ việc). Chỉ người đang giữ mới nhả được."""
+        released = self.store.cas_update(
+            "UPDATE shots SET claimed_by=NULL, claim_lease_until=NULL, updated_at=? "
+            "WHERE item_id=? AND index_num=? AND claimed_by=?",
+            (now(), item_id, shot_index, caller),
+        )
+        return {"released": bool(released), "shot_index": shot_index}
+
     def preflight_upload(
         self,
         item_id: str,
@@ -495,12 +610,26 @@ class BoardService:
     ) -> None:
         """Validate board upload constraints BEFORE reading/saving media (C-2)."""
         self._require_item(item_id)
+        frozen = service_flags.frozen_error(self.store)
+        if frozen:
+            raise BoardError(
+                409, f"Hệ thống đang đóng băng nhận việc: {frozen}", "system_frozen"
+            )
         shot = self.store.query_one(
             "SELECT * FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
             (item_id, shot_index),
         )
         if not shot:
             raise BoardError(404, f"Shot {shot_index} not found in item {item_id}.", "shot_not_found")
+
+        holder = self._gen_claim_conflict(shot, caller)
+        if holder:
+            raise BoardError(
+                409,
+                f"Shot {shot_index} đang do '{holder}' giữ để gen (lease còn hạn). "
+                "Xin shot khác hoặc chờ hết lease.",
+                "shot_taken",
+            )
 
         bs = self._board_status(shot)
         next_ver = int(shot.get("video_version") or 0) + 1

@@ -219,7 +219,7 @@ def test_sequential_videos_shortfall_warning_and_confirm_assemble(
 
 
 def test_confirm_assemble_with_explicit_allow_shortfall(
-    client, ingest, fast_offline_tts, tmp_path, approve_shots
+    client, ingest, admin, fast_offline_tts, tmp_path, approve_shots
 ):
     """If uploaded videos are shorter than EN audio, confirm-assemble succeeds when allow_shortfall=True."""
     r = client.post(
@@ -253,7 +253,7 @@ def test_confirm_assemble_with_explicit_allow_shortfall(
     # Confirm with allow_shortfall=True pads the last frame to cover the full audio duration
     r_confirm = client.post(
         f"/api/v1/todos/{item_id}/confirm-assemble",
-        headers=ingest,
+        headers=admin,  # allow_shortfall chi manager bat duoc (muc 3c.2)
         json={"burn_subtitles": False, "allow_shortfall": True, "allow_missing_thumbnail": True},
     )
     assert r_confirm.status_code == 200, r_confirm.text
@@ -470,7 +470,7 @@ def test_shot_checklist_sparse_missing_shots_and_inline_viewers(
 
 
 def test_multi_shot_video_override_status_filters_and_ui_contracts(
-    client, ingest, read_key, fast_offline_tts, tmp_path, approve_shots
+    client, ingest, admin, read_key, fast_offline_tts, tmp_path, approve_shots
 ):
     """Verify:
     1. Multi-shot merged video covering [1, 2, 3] where Shot #2 is later replaced by an
@@ -590,7 +590,7 @@ def test_multi_shot_video_override_status_filters_and_ui_contracts(
     approve_shots(item_id)
     r_asm = client.post(
         f"/api/v1/todos/{item_id}/confirm-assemble",
-        headers=ingest,
+        headers=admin,  # allow_shortfall chi manager bat duoc (muc 3c.2)
         json={"burn_subtitles": False, "allow_shortfall": True, "allow_missing_thumbnail": True},
     )
     assert r_asm.status_code == 200, r_asm.text
@@ -601,7 +601,7 @@ def test_multi_shot_video_override_status_filters_and_ui_contracts(
 
 
 def test_assemble_trims_each_layer_to_planned_milliseconds_and_ignores_orphan_clips(
-    client, ingest, read_key, fast_offline_tts, tmp_path, approve_shots
+    client, ingest, admin, read_key, fast_offline_tts, tmp_path, approve_shots
 ):
     """Verify:
     1. When Shot #1 has a huge overrun clip covering only [1] while Shots #2 & #3 are missing,
@@ -650,7 +650,7 @@ def test_assemble_trims_each_layer_to_planned_milliseconds_and_ignores_orphan_cl
 
     r_orph_asm = client.post(
         f"/api/v1/todos/{item_id}/confirm-assemble",
-        headers=ingest,
+        headers=admin,  # allow_shortfall chi manager bat duoc (muc 3c.2)
         json={"burn_subtitles": False, "allow_shortfall": True, "allow_missing_thumbnail": True},
     )
     assert r_orph_asm.status_code == 422, r_orph_asm.text

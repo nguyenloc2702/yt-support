@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import sqlite3
+import time
 import uuid
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from . import domain
+from . import service_flags
 from .auth import SESSION_COOKIE, SESSION_TTL_SEC, Auth, webauth
 from .config import db_path, data_dir, RENDER_SPEC, AUDIO_CONFIG, REPO_ROOT
 from .pipeline_en.script_generator_en import llm_status
@@ -1484,6 +1486,110 @@ async def post_shot_review(item_id: str, shot_index: int, request: Request):
         raise HTTPException(404, "todo item not found")
 
 
+@app.post("/api/v1/todos/{item_id}/shots/{shot_index}/gen-claim")
+def post_gen_claim(item_id: str, shot_index: int, request: Request = None):
+    """3c.1: giữ shot để gen/upload (lease 20 phút).
+
+    Gọi TRƯỚC khi tiêu tiền gen. Shot đã bị người khác giữ (lease còn hạn) thì
+    409 `shot_taken` — muse thứ hai bỏ, không đốt thêm một lượt gen.
+    """
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    try:
+        return board.claim_for_generation(item_id, shot_index, caller)
+    except BoardError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+    except KeyError:
+        raise HTTPException(404, "todo item not found")
+
+
+@app.delete("/api/v1/todos/{item_id}/shots/{shot_index}/gen-claim")
+def delete_gen_claim(item_id: str, shot_index: int, request: Request = None):
+    """Nhả chỗ sớm khi muse bỏ việc. Chỉ người đang giữ mới nhả được."""
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    return board.release_gen_claim(item_id, shot_index, caller)
+
+
+@app.get("/api/v1/system/flags")
+def get_system_flags(request: Request = None):
+    """Trạng thái công tắc vận hành — hiện chỉ `freeze` (mục 3c.3)."""
+    auth.require(request, "read")
+    return {"freeze": service_flags.freeze_state(store)}
+
+
+@app.post("/api/v1/system/freeze")
+async def post_system_freeze(request: Request):
+    """Đóng băng nhận việc (tương đương `/dung` bên Telegram). Không chặn đọc/sửa."""
+    auth.require(request, "manager")
+    caller, _ = auth.identity_for(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    reason = (payload or {}).get("reason") if isinstance(payload, dict) else None
+    return {"freeze": service_flags.set_freeze(store, True, caller, reason)}
+
+
+@app.post("/api/v1/system/unfreeze")
+def post_system_unfreeze(request: Request = None):
+    auth.require(request, "manager")
+    caller, _ = auth.identity_for(request)
+    return {"freeze": service_flags.set_freeze(store, False, caller)}
+
+
+@app.get("/api/v1/muse/scoreboard")
+def get_muse_scoreboard(days: int = 7, request: Request = None):
+    """3c.4: đếm chi phí/chất lượng theo từng muse. Đọc, không ghi.
+
+    Nguồn: `shots.uploaded_by` + `shots.declared_generator` + `shots.video_version`
+    (version > 1 = đã phải làm lại) + `shot_reviews.reviewer/verdict`.
+    """
+    auth.require(request, "manager")
+    days = max(1, min(int(days or 7), 90))
+    cutoff = time.time() - days * 86400
+    rows: dict[str, dict] = {}
+
+    def _slot(identity: str | None) -> dict:
+        key = (identity or "").strip() or "(không rõ)"
+        return rows.setdefault(key, {
+            "identity": key, "uploads": 0, "reuploads": 0,
+            "fails_received": 0, "reviews_given": 0, "pass_given": 0,
+        })
+
+    for r in store.query(
+        "SELECT COALESCE(NULLIF(declared_generator,''), uploaded_by) AS who, "
+        "COUNT(*) AS n, SUM(CASE WHEN video_version > 1 THEN 1 ELSE 0 END) AS again "
+        "FROM shots WHERE uploaded_by IS NOT NULL AND updated_at >= ? GROUP BY who",
+        (cutoff,),
+    ):
+        s = _slot(r["who"])
+        s["uploads"] = int(r["n"] or 0)
+        s["reuploads"] = int(r["again"] or 0)
+
+    for r in store.query(
+        "SELECT COALESCE(NULLIF(s.declared_generator,''), s.uploaded_by) AS who, "
+        "COUNT(*) AS n FROM shot_reviews rv JOIN shots s ON s.id = rv.shot_id "
+        "WHERE rv.verdict='fail' AND rv.created_at >= ? GROUP BY who",
+        (cutoff,),
+    ):
+        _slot(r["who"])["fails_received"] = int(r["n"] or 0)
+
+    for r in store.query(
+        "SELECT reviewer AS who, COUNT(*) AS n, "
+        "SUM(CASE WHEN verdict='pass' THEN 1 ELSE 0 END) AS p "
+        "FROM shot_reviews WHERE created_at >= ? GROUP BY reviewer",
+        (cutoff,),
+    ):
+        s = _slot(r["who"])
+        s["reviews_given"] = int(r["n"] or 0)
+        s["pass_given"] = int(r["p"] or 0)
+
+    for s in rows.values():
+        s["reject_rate"] = round(s["fails_received"] / s["uploads"], 3) if s["uploads"] else None
+    return {"days": days, "identities": sorted(rows.values(), key=lambda x: -x["uploads"])}
+
+
 @app.get("/api/v1/board/defect-codes")
 def get_board_defect_codes(request: Request = None):
     """Bảng trừ điểm §4.2 — UI render checkbox từ đây, không hardcode."""
@@ -1749,6 +1855,14 @@ def confirm_assemble_todo(
 ):
     auth.require(request, "ingest")
     req = body or ConfirmAssembleRequest()
+    # 3c.2: `allow_shortfall` = ráp dù tổng clip NGẮN hơn audio ⇒ ra video hụt,
+    # không được để scope `ingest` tự bật (muse tự miễn kiểm tra là vô nghĩa).
+    # `allow_missing_thumbnail` thì GIỮ cho ingest: thiếu thumbnail là thiếu file
+    # phụ, không làm hỏng video, và agent hiện tại không upload thumbnail.
+    # Cửa thoát cho job cũ bị kẹt: VIDEO_ALLOW_INGEST_SHORTFALL_BYPASS=1.
+    if req.allow_shortfall and os.environ.get(
+            "VIDEO_ALLOW_INGEST_SHORTFALL_BYPASS", "0") != "1":
+        auth.require(request, "manager")
     try:
         board.check_assemble_gate(item_id)
         result = assembler.confirm_and_assemble(

@@ -271,6 +271,86 @@ Bot **tự** gửi tin khi trạng thái đổi: *đã có muse nhận* (kèm t�
 
 ---
 
+## 3c. Bốn việc rẻ, chặn tiền ngay — làm trước pha 1
+
+Xếp theo "rẻ nhất mà chặn được thiệt hại lớn nhất". Cả 4 không phụ thuộc pha 0, không cần chờ UI.
+
+| # | Việc | Thiệt hại nếu không làm | Code phải sửa |
+|---|---|---|---|
+| 1 | **Giữ chỗ khi upload clip** | 2 muse cùng gen 1 shot ⇒ **trả tiền 2 lần**, clip thứ hai đè clip thứ nhất | 1 hàm CAS + 1 guard trong `preflight_upload` |
+| 2 | `allow_shortfall` / `allow_missing_thumbnail` → chỉ `manager` | scope `ingest` gọi được ⇒ muse tự ráp khi thiếu thời lượng, ra video câm/hụt mà không ai duyệt | 2 dòng ở route |
+| 3 | **`/dung` — đóng băng nhận việc** | 100 muse, phát hiện gen sai hàng loạt mà phải đi tắt từng job | bảng `system_flags` + 1 guard + 2 lệnh bot |
+| 4 | **Đếm chi phí theo muse** | không biết ai đốt tiền, không làm được trọng số uy tín (§7.2) | 1 endpoint đọc, không ghi |
+
+### 3c.1 Giữ chỗ khi upload — không phải khi "gen"
+
+Sửa một hiểu nhầm quan trọng: **`POST /items/{id}/shots/{shot_id}/generate` không phải luồng thật trên prod.** Nó đòi `keyframe_approved`, mà cả **7725 shot đang ở `pending`** — tức là không muse nào đi qua đó. Luồng thật là: muse gen ngoài hệ thống → **upload clip** qua `POST /todos/{item}/videos`. Tiền được tiêu ở bước **gen ngoài**, nhưng chỗ chặn trùng chỉ có một: **lúc upload**.
+
+```
+next_shot (không mode) ──▶ CAS claim: claimed_by + claim_lease_until (20 phút)
+                                    │
+                                    ▼
+                     muse gen ngoài (tiền đã tiêu)
+                                    │
+                                    ▼
+              preflight_upload: nếu claimed_by khác người gọi và lease còn sống
+                                 ⇒ 409 shot_taken (chặn TRƯỚC khi đọc vài chục MB)
+```
+
+- Cột `claimed_by` / `claim_lease_until` **đã có sẵn** trong bảng `shots` (dùng cho review từ trước) → không cần migration.
+- `agent_inbox` đã đọc `claimed_by` để tách `red_unclaimed` — nghĩa là ý định có từ trước, chỉ thiếu người ghi.
+- **Tương thích ngược:** ai không claim thì không giữ gì ⇒ guard không chặn. Job ISS đang chạy (370/385) không bị ảnh hưởng.
+- Lease mặc định **20 phút** (`VIDEO_GEN_CLAIM_LEASE_SEC`), gia hạn bằng cách claim lại; hết lease tự nhả.
+- Upload xong ⇒ nhả claim ngay (shot đã có clip, tự rời khỏi hàng chờ).
+
+### 3c.2 `allow_shortfall` không được để `ingest`
+
+`POST /todos/{id}/confirm-assemble` đang `auth.require(request, "ingest")` và nhận `allow_shortfall` từ body. Nghĩa là **muse tự bỏ qua cảnh báo thiếu thời lượng** và ráp ra bản ngắn hơn audio — không ai duyệt. Cùng lỗ với `allow_missing_thumbnail` (bỏ qua yêu cầu thumbnail).
+
+Sửa: vẫn cho `ingest` ráp bình thường, nhưng **2 cờ "bỏ qua kiểm tra" chỉ `manager`/`admin`** dùng được. Không đổi hành vi của ai không dùng cờ.
+
+### 3c.3 `/dung` — công tắc đóng băng
+
+Bảng `system_flags(key TEXT PRIMARY KEY, value TEXT, updated_by TEXT, updated_at REAL)`.
+
+| Lệnh Telegram | Việc |
+|---|---|
+| `/dung [lý do]` | đặt `freeze=1` + lý do; bot xác nhận kèm số shot đang bị giữ |
+| `/chay` | `freeze=0` |
+| `/trangthai` | freeze? bao nhiêu muse online, bao nhiêu shot chờ |
+
+Chặn ở **2 chỗ**, không chặn ở tầng auth (để owner vẫn xem/sửa được):
+- `next_shot` trả `{"shot": null, "reason": "system_frozen", "frozen_reason": ...}` thay vì giao việc.
+- `preflight_upload` trả `409 system_frozen` — chặn trước khi đọc media.
+
+Mặc định **không** freeze. Freeze không xoá gì, chỉ ngừng giao việc mới.
+
+### 3c.4 Đếm chi phí theo muse
+
+`GET /api/v1/muse/scoreboard?days=7` (đọc, `manager`) trả theo từng identity: số clip upload, số shot bị chấm đỏ, số lần gen lại, tỉ lệ reject, số phiếu chấm, số phiếu bị owner bác.
+
+Nguồn dữ liệu **đã có**, không thêm bảng: `shots.uploaded_by` + `shots.declared_generator` + `shot_reviews.reviewer/verdict` + `shots.attempts`.
+
+Dùng để: (a) biết ai đốt tiền, (b) làm trọng số uy tín ở §7.2 khi đã đủ dữ liệu.
+
+---
+
+## 3d. Phát hiện khi soi prod (2026-11-29 12:20) — cần lưu ý
+
+| Phát hiện | Số liệu | Nghĩa là |
+|---|---|---|
+| **3 short treo** | `producing` **228h** và **257h**, `queued` 15h, `scripted` 195h | không có watchdog cho `producing` — treo 10 ngày không ai biết. Cần TTL + quét định kỳ, nếu không 100 short/tháng sẽ thành bãi rác trạng thái |
+| **`shots.status` là trang trí** | **7725/7725 = `pending`** | state machine `ShotStatus` trong `domain.py` không phản ánh thực tế; nguồn sự thật thật là `board_status` + `video_hash` + `uploaded_by`. Đừng thiết kế tiếp dựa trên `ShotStatus` |
+| Job ISS | **370/385 có clip** (96%) | còn 15 shot; luật mới phải không chặn job này |
+| Review claim chết | 1 claim `muse-gen-2`, lease hết **1412 phút** trước | lease hoạt động đúng (CAS tự nhả) — không cần can thiệp tay |
+| GDrive | 13 `synced` vẫn `purged_bytes=0`; 2 `auth_expired`; 5 `error` | purge sau sync vẫn chưa chạy; janitor là lưới an toàn hiện tại |
+| Webhooks | **0 row** | thông báo cho owner chỉ có Telegram; đừng thiết kế luồng nào phụ thuộc webhook |
+| Đĩa | 30.1 GB, dùng 22.2 GB, **còn 7.8 GB (73.9%)** | ổn sau lần dọn 758 MB; cron janitor 03:30 + guard mỗi giờ đã bật |
+
+**Việc phát sinh từ bảng này:** thêm watchdog cho `producing`/`queued` (đưa vào pha 3). Không làm ngay vì chưa có muse nào chạy short.
+
+---
+
 ## 4. Thay đổi dữ liệu
 
 | Bảng | Thêm | Vì sao |
@@ -284,6 +364,7 @@ Bot **tự** gửi tin khi trạng thái đổi: *đã có muse nhận* (kèm t�
 | `muse_identities` (mới) | `id, name, code_hash, scope, active, created_at` | 100 muse, thu hồi từng con |
 | `owner_directives` (mới) | `id, tg_update_id, tg_message_id, raw_text, text_norm, kind, priority, target_type, target_id, status, claimed_by, claim_lease_until, result_note, attach_json, created_at, updated_at` | lệnh của owner từ Telegram thành việc P0 (mục 3b) |
 | `directive_acks` (mới) | `directive_id, identity, created_at` | `kind='note'` phải đọc, biết ai đã đọc |
+| `system_flags` (mới) | `key, value, updated_by, updated_at` | công tắc `/dung` đóng băng nhận việc (mục 3c.3) |
 
 Migration: thêm cột `NULL`-able + backfill `script_status='approved'` cho job đang chạy (không được chặn job cũ).
 
@@ -310,6 +391,9 @@ Migration: thêm cột `NULL`-able + backfill `script_status='approved'` cho job
 | `POST /api/v1/shots/{id}/heartbeat` | gia hạn lease |
 | `POST /api/v1/shots/{id}/reviews` | đã có, thêm ràng buộc reject |
 | `GET /api/v1/owner/inbox` | việc cần owner: shot reject ≥3 lần, video chờ đăng, lỗi audio |
+| `POST /api/v1/todos/{item}/shots/{index}/gen-claim` · `DELETE` | **đã có (3c.1)**: giữ/nhả shot để gen, lease 20 phút, `409 shot_taken` |
+| `GET /api/v1/system/flags` · `POST /system/freeze` · `POST /system/unfreeze` | **đã có (3c.3)**: trạng thái + bật/tắt đóng băng (manager) |
+| `GET /api/v1/muse/scoreboard?days=7` | **đã có (3c.4)**: upload / gen lại / bị chấm đỏ / phiếu đã chấm theo identity |
 | `GET /api/v1/directives?status=open` | hàng đợi P0 cho muse (kèm `kind`, `target`, người đang giữ) |
 | `POST /api/v1/directives/{id}/claim` | nhận việc P0 (lease 20 phút, `rowcount=0` ⇒ 409) |
 | `POST /api/v1/directives/{id}/ack` | `kind='note'`: đã đọc |
@@ -321,10 +405,11 @@ Migration: thêm cột `NULL`-able + backfill `script_status='approved'` cho job
 
 | Pha | Nội dung | Xong khi |
 |---|---|---|
+| **0.5** | **4 việc rẻ (mục 3c)**: giữ chỗ khi upload · siết `allow_shortfall` · `/dung` · scoreboard | 2 muse cùng upload 1 shot ⇒ 1 người ăn 409; `/dung` chặn giao việc ngay |
 | 0 | `muse_identities` + token identity + `GET /work/next` | 5 muse giả lập bốc việc không trùng |
 | 1 | Tầng script (long-form), flag theo item | 1 job chạy 2 cổng, reject reset đúng |
-| 2 | Claim + lease + heartbeat + rate limit | load test 100 muse/10 phút, 0 shot trùng, 0 phiếu lệch |
-| 3 | Shorts cùng luật | 1 short chạy full 2 cổng |
+| 2 | Claim + lease + heartbeat + rate limit (nối tiếp pha 0.5) | load test 100 muse/10 phút, 0 shot trùng, 0 phiếu lệch |
+| 3 | Shorts cùng luật + **watchdog `producing`/`queued`** (mục 3d) | 1 short chạy full 2 cổng; không short nào treo quá 2h |
 | 4 | Telegram: ý tưởng → tự audio → tự tạo job → `ready_for_work` | 1 vòng tự động không tay người |
 | 5 | Telegram: video → duyệt → upload **private** | 1 video lên YouTube ở chế độ private, owner tự bật public |
 | 6 | UI `/muse` + `/owner/inbox` + đếm reject | 5 muse thật làm việc trên web, không cần API |
@@ -452,6 +537,9 @@ Trước khi mời muse thứ 20, phải làm 3 việc:
 | 17 | Directive có phải proposal không | **bảng riêng** `owner_directives`; `kind='idea'` thì sinh proposal `priority=1` `status='needs_script'`, **bỏ qua 3 reviewer** | owner đã duyệt rồi, bắt tự duyệt lại là vô nghĩa; muốn bật lại quorum thì đặt `DIRECTIVE_SKIP_QUORUM=0` |
 | 18 | Ưu tiên | directive `priority=0` đứng trên cả proposal `priority=1`; luôn trả trước trong `GET /work/next` | "hàng ưu tiên hàng đầu" |
 | 19 | Voice/ảnh gửi kèm | **tải file về ngay, không tự STT/OCR** đợt này | thêm dịch vụ = thêm tiền + thêm chỗ hỏng |
+| 20 | Chỗ chặn trùng khi gen | **ở lúc upload clip**, không phải ở `generate` (luồng đó không ai dùng: 7725/7725 shot `pending`) | đo trên prod 2026-11-29 |
+| 21 | Cờ "bỏ qua kiểm tra" | `allow_shortfall` / `allow_missing_thumbnail` **chỉ `manager`** | muse không được tự miễn kiểm tra |
+| 22 | Công tắc dừng | `/dung` đặt `system_flags.freeze=1`, chặn ở dispatch + preflight upload, **không** chặn đọc/sửa | owner phải ngừng được trong 1 lệnh |
 
 ## 9. Không còn câu chặn
 

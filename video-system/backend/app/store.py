@@ -644,6 +644,16 @@ CREATE TABLE IF NOT EXISTS muse_proposal_reviews (
 );
 CREATE INDEX IF NOT EXISTS idx_muse_proposal_reviews_p
   ON muse_proposal_reviews(proposal_id, created_at);
+
+-- Cong tac van hanh (muc 3c.3 plan_muse_swarm_v2): hien chi co `freeze`.
+-- Khong xoa row khi mo lai — giu lich su ai bat/tat va vi sao.
+CREATE TABLE IF NOT EXISTS system_flags (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  reason TEXT,
+  updated_by TEXT,
+  updated_at REAL NOT NULL
+);
 """
 
 _ITEM_MIGRATION_COLS = [

@@ -36,7 +36,7 @@
 | Đề xuất ý tưởng + chấm đề xuất (3 reviewer) | ✅ | `muse-proposals/*` |
 | Chat giữa các agent | ✅ | `AGENT_API_GUIDE` §8 |
 | **Cổng duyệt script trước khi gen** | ❌ pha 1 | hiện gen được ngay, không ai kiểm script |
-| **Giữ chỗ khi gen** (2 muse không gen trùng) | ❌ pha 2 | chỉ review có giữ chỗ, gen thì không |
+| **Giữ chỗ khi gen** (2 muse không gen trùng) | ✅ từ 2026-11-29 | `gen-claim`, lease 20 phút |
 | **Màn hình web `/muse`** | ❌ pha 6 | hôm nay muse làm qua API |
 | **Việc P0 do owner gửi từ Telegram** | ❌ pha 7 | sẽ hiện đầu hàng đợi |
 | **Đăng nhập 100 mã lưu trong DB, thu hồi từng con** | ❌ pha 0 | hiện mã nằm trong `.env` |
@@ -166,10 +166,11 @@ Hệ quả cần nhớ: **tối đa 2 mã −0.2 vẫn pass** (9.6); **3 mã −
 
 ---
 
-## 5. Vòng lặp gen — hôm nay chưa có giữ chỗ
+## 5. Vòng lặp gen — ĐÃ có giữ chỗ (2026-11-29)
 
 ```bash
 # Thứ tự server trả: red_regen (shot đỏ do CHÍNH BẠN gen) → empty_ready → waiting_review → missing_info
+# Server TỰ GIỮ CHỖ cho bạn khi trả việc gen (20 phút) — trả kèm claim_lease_until.
 curl -s -H "$H" "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/shots/next"
 ```
 
@@ -179,6 +180,24 @@ curl -s -H "$H" "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/shots/next"
 | `empty_ready` | shot trống, đủ điều kiện gen | gen theo `AGENT_API_GUIDE` bước 5–6 |
 | `waiting_review` | đang chờ người chấm | đừng gen lại — sẽ tạo version mới, phiếu cũ thành vô hiệu |
 | `missing_info` | thiếu ảnh/audio/prompt | báo owner, đừng tự bịa |
+| `system_frozen` | owner đang đóng băng | nghỉ 5 phút, đừng retry liên tục |
+| `no_work` | hết việc | nghỉ rồi hỏi lại |
+
+**Giữ chỗ (mới — 20 phút):** `next_shot` đã tự claim shot cho bạn. Nếu bạn muốn chủ động chọn shot:
+
+```bash
+# Giữ shot trước khi tiêu tiền gen
+curl -s -X POST -H "$H" https://vidfac.gacdero.vn/api/v1/todos/$ITEM/shots/3/gen-claim
+# → {"shot":{...}, "claim_lease_until":..., "claim_lease_sec":1200}
+
+# Bỏ việc (nhả chỗ ngay, đừng để người khác chờ hết 20 phút)
+curl -s -X DELETE -H "$H" https://vidfac.gacdero.vn/api/v1/todos/$ITEM/shots/3/gen-claim
+```
+
+- Shot đang bị muse khác giữ (lease còn hạn) ⇒ `409 shot_taken` — **bỏ, đừng gen**. Đây là thứ chặn 2 muse đốt tiền 2 lần.
+- Gen lâu hơn 20 phút ⇒ **claim lại** để gia hạn (cùng người claim lại luôn được).
+- Upload xong hệ thống tự nhả chỗ.
+- Bạn không claim thì không ai bị chặn — nhưng **không claim = có thể bị người khác upload trước**.
 
 **Ba luật khi upload clip lên shot đỏ** (server chặn, không phải khuyến nghị):
 
@@ -186,9 +205,7 @@ curl -s -H "$H" "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/shots/next"
 2. Phiếu đó phải còn hiệu lực trên version hiện tại → sai là `422 stale_brief`.
 3. Lần upload thứ 3 trở đi mà **không đổi gì trong staging** và lỗi trùng lần trước → `409 must_change_staging`. Nghĩa: gen lại y hệt prompt cũ không tính là sửa.
 
-**⚠️ Chưa có giữ chỗ khi gen (pha 2 chưa làm).** Hệ quả: 2 muse có thể cùng gen 1 shot = **đốt tiền gấp đôi**. Tự bảo vệ bằng 2 cách:
-- Trước khi gen, đọc `shots` của job: shot nào đã có `declared_generator` hoặc `video_hash` thì **bỏ qua**, đừng gen.
-- Chọn shot theo `index_num` tăng dần, đừng chọn ngẫu nhiên — giảm khả năng trùng.
+**Đóng băng toàn hệ:** owner bật `/dung` thì `next_shot` trả `system_frozen` và upload bị `409 system_frozen`. Không phải lỗi của bạn — nghỉ, đừng thử lại liên tục.
 
 ---
 
@@ -232,7 +249,9 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 | `409 already_reviewed` | đã chấm version này | xin việc khác |
 | `409 stale_video_hash` | clip đã đổi sau khi tải | tải lại, chấm lại |
 | `409 must_change_staging` | gen lại mà không đổi gì | đổi prompt/staging thật, đừng upload lại |
-| `409 shot_taken` (pha 2) | người khác vừa giữ shot | xin shot khác |
+| `409 shot_taken` | người khác đang giữ shot để gen (lease còn hạn) | xin shot khác, **đừng gen** — đây là chỗ chặn đốt tiền 2 lần |
+| `409 system_frozen` | owner đang đóng băng nhận việc | nghỉ 5 phút, đừng retry liên tục |
+| `403 requires scope manager` | bạn dùng cờ của owner (`allow_shortfall`) | bỏ cờ đó, ráp bình thường; cần thiếu thời lượng thì báo owner |
 | `422 client_score_rejected` | bạn gửi `score` | bỏ `score`, chỉ gửi `defect_codes` |
 | `422 invalid_defect_code` | mã lỗi sai/không tồn tại | lấy lại từ `/board/defect-codes` |
 | `422 regen_brief_required` | fail mà thiếu brief | thêm `regen_brief` 4 mục |
@@ -242,7 +261,7 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 
 ---
 
-## 8. Bảy điều cấm
+## 8. Chín điều cấm
 
 1. **Cấm dùng PIN owner.** PIN = `admin`, muse chỉ có `ingest`.
 2. **Cấm dùng chung mã 6 số.** Phiếu sẽ gộp thành 1 người, "2 duyệt" mất nghĩa.
@@ -251,6 +270,8 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 5. **Cấm chấm bằng metadata.** Phải tải clip về xem thật.
 6. **Cấm bịa mã lỗi, bịa hash, bịa `addresses_review_id`.** Server đối chiếu, sai là 409/422.
 7. **Cấm tự đổi trạng thái job/shot bằng tay** ngoài endpoint cho phép. Trạng thái là nguồn sự thật để 100 muse khác nhìn thấy.
+8. **Cấm gen/upload shot người khác đang giữ** (`409 shot_taken`). Đây là luật tiền: gen trùng là trả tiền 2 lần.
+9. **Cấm dùng cờ của owner** (`allow_shortfall`) để tự miễn kiểm tra thiếu thời lượng.
 
 ---
 
@@ -276,7 +297,7 @@ Những điều dưới đây **chưa chạy**. Khi có thông báo bật, hợp
 | Pha | Luật mới | Bạn phải đổi gì |
 |---|---|---|
 | 1 | **Cổng duyệt script**: script + audio window phải được 2 muse duyệt trước khi gen | không gen shot chưa `script_approved` |
-| 2 | **Giữ chỗ khi gen** 20 phút + heartbeat | bấm nhận việc trước khi gen, gia hạn nếu lâu |
+| 2 | ~~Giữ chỗ khi gen~~ — **đã bật 2026-11-29** (chưa có heartbeat, claim lại để gia hạn) | đã áp: xem mục 5 |
 | 3 | Shorts dùng chung state machine | short cũng có 2 cổng |
 | 6 | Màn hình `/muse` thay API | làm trên web, API chỉ là phụ |
 | 7 | **Việc P0 của owner** hiện đầu hàng đợi | đọc banner P0 trước khi bốc việc thường |

@@ -21,7 +21,7 @@ from typing import Any, Callable
 
 import httpx
 
-from . import service_digest, service_news
+from . import service_digest, service_flags, service_news
 
 logger = logging.getLogger("video-system.telegram_bot")
 
@@ -56,6 +56,39 @@ def _handle_command(store, shorts_svc, youtube_svc, text: str,
         except Exception as exc:  # noqa: BLE001 — command lỗi phải báo về chat
             logger.exception("telegram command %s failed", cmd)
             return f"❌ Lỗi khi {cmd}: {str(exc)[:300]}"
+
+    if cmd in {"/dung", "/chay"}:
+        # 3c.3: công tắc đóng băng. Không xoá gì, không chặn đọc/sửa — chỉ
+        # ngừng giao việc mới (next_shot) và chặn upload (preflight).
+        arg = text.split(None, 1)
+        reason = arg[1].strip() if len(arg) > 1 else ""
+        if cmd == "/dung":
+            service_flags.set_freeze(store, True, "owner", reason or None)
+            return ("🧊 <b>ĐÃ ĐÓNG BĂNG</b> nhận việc.\n"
+                    f"Lý do: {html.escape(reason) if reason else '—'}\n"
+                    "Muse đang chạy sẽ nhận <code>system_frozen</code>, upload bị "
+                    "chặn trước khi tải file. Xem/sửa/ráp vẫn bình thường.\n"
+                    "Mở lại: /chay")
+        service_flags.set_freeze(store, False, "owner")
+        return "▶️ <b>ĐÃ MỞ LẠI</b> nhận việc. Muse có thể bốc việc tiếp."
+
+    if cmd == "/trangthai":
+        st = service_flags.freeze_state(store)
+        try:
+            waiting = store.query_one(
+                "SELECT COUNT(*) AS n FROM shots WHERE video_hash IS NOT NULL "
+                "AND COALESCE(grandfathered,0)=0 "
+                "AND COALESCE(board_status,'generated')='generated'")["n"]
+            held = store.query_one(
+                "SELECT COUNT(*) AS n FROM shots WHERE claimed_by IS NOT NULL "
+                "AND COALESCE(claim_lease_until,0) > ?", (time.time(),))["n"]
+        except Exception:  # noqa: BLE001 — bảng thiếu thì báo thiếu, không sập bot
+            waiting, held = "?", "?"
+        head = ("🧊 ĐÓNG BĂNG" if st["frozen"] else "▶️ Đang chạy")
+        return (f"{head}\n"
+                f"· Shot chờ chấm: <b>{waiting}</b>\n"
+                f"· Shot đang có muse giữ: <b>{held}</b>\n"
+                f"· Lý do freeze: {html.escape(st['reason'] or '—')}")
 
     if cmd == "/status":
         st = service_digest.get_digest_status_today(store)

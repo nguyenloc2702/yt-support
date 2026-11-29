@@ -185,9 +185,10 @@ def test_c6_grandfathered_idempotent_and_assemble_gate(
     assert r3.json()["board_shot"]["grandfathered"] is False
 
     # Assemble gate now blocks because shot 3 is new & unreviewed
+    # (allow_shortfall giờ chỉ manager bật được — dùng owner để test đúng cái gate)
     asm = client.post(
         f"/api/v1/todos/{board_job}/confirm-assemble",
-        headers=agents_hdrs["muse-2"],
+        headers=agents_hdrs["owner"],
         json={"allow_shortfall": True, "allow_missing_thumbnail": True},
     )
     assert asm.status_code == 409, asm.text
