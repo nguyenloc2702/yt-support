@@ -5,20 +5,60 @@ tts_en:
   fallback_voice: "en-US-ChristopherNeural"
   # Giọng thứ hai cho các beat dialog (shot.voice = "character_2") — skit đối thoại 2 voice
   dialog_voice: "en-US-EmmaMultilingualNeural"
-  rate: "+8%"
-  atempo: 1.08
+  # 2026-11-26: đo trên chính bản render 12:46 (2.084 từ, 385 gap):
+  #   nhịp TỔNG 163,1 WPM (trông ổn) nhưng nhịp PHÁT ÂM 204,6 WPM — nhanh hơn
+  #   chuẩn 176 tới 16%. Chênh lệch bị che vì 20,3% timeline là lặng.
+  #   Calib 3 beat × 4 mức: +0% -> 201,3 · -8% -> 186,2 · -12% -> 181,7 · -16% -> 169,3.
+  #   Nội suy mức khớp 176 WPM phát âm: -14%.
+  rate: "-14%"
+  atempo: 0.86
   words_per_sec_estimate: 2.85
-  inter_shot_pause_sec: 0.25
-  intra_sentence_pause_sec: 0.20
+  # 2026-11-26 (độ "nuột"): script có 337 câu, TB 6,2 từ/câu -> 486 chỗ ngắt trong
+  # 13:33 (clip mẫu: 83 chỗ trong 9:33). Dấu câu là thứ duy nhất TTS dùng để lấy hơi,
+  # nên các câu ngắn được nối bằng dấu phẩy TRƯỚC khi synth, thành cụm ~16 từ.
+  # Chỉ đổi chuỗi đưa vào TTS; narration hiển thị và phụ đề giữ nguyên.
+  # 0 = tắt.
+  phrase_merge_words: 16
+  # edge-tts ngắt ~0,4s ở dấu phẩy y như ở dấu chấm, nên mỗi dấu phẩy
+  # tốn một hơi thở bằng một câu. Đo trên 8 beat: bỏ phẩy 53 -> 47 chỗ ngắt,
+  # lặng 17,5 -> 13,3s, nhịp phát âm 182 -> 177 (chuẩn 176).
+  strip_commas: true
+  inter_shot_pause_sec: 0.26
+  # 2026-11-25: đo lại trên video chuẩn cùng thể loại (youtube GA9AbDpGY60,
+  # 597s / 1601 từ): nhịp tổng 160,8 WPM, khoảng lặng chiếm ~8% thời lượng,
+  # gap dài nhất 0,79s ở chỗ đổi cảnh. Trước đây 0.20 chỉ nằm trong config,
+  # KHÔNG code nào đọc -> gap giữa câu bị clamp còn 0,32s.
+  # 2026-11-26: 0,50 -> 0,20 -> 0,40 -> 0,24. Chuỗi này là để tìm độ "nuột":
+  # 0,20 nghe gấp (mọi câu ngắt đúng 0,20s), 0,40 nghe rời (14:50).
+  # 0,24 + phrase_merge + strip_commas cho nhịp liền mạch mà vẫn còn hơi.
+  intra_sentence_pause_sec: 0.24
+  # Chuẩn có gap 10,17s ở chỗ chuyển chương — ta chỉ có 0,90s. Nâng lên 2,20s
+  # để mỗi chương có một nhịp thở thật thay vì 385 gap đều nhau 0,40s.
+  inter_chapter_pause_sec: 2.20
 master:
-  loudness_lufs: -16
-  true_peak_dbtp: -1.5
+  # YouTube normalize về -14 LUFS; video chuẩn đo được -14,16 / TP -0,49 / LRA 2,80.
+  # Để -16 thì video của mình phát nhỏ hơn ~2 dB so với cùng thể loại.
+  loudness_lufs: -14
+  true_peak_dbtp: -1.0
   lra: warn_only
+pace_reference:
+  # Số đo thật, dùng làm ngưỡng cho cổng QC audio (xem service_qc).
+  source: "youtube GA9AbDpGY60 — Found Valuable, 597,3s / 1601 từ"
+  measured_at: "2026-11-25"
+  overall_wpm: 160.8
+  articulation_wpm: 176
+  pause_ratio: 0.084
+  max_gap_sec: 0.79
+  gaps_per_min: 13.6
 bgm:
   # 2026-11-06: yêu cầu user "nhạc nền nhẹ xuống 1 xíu" cho slate 8 bộ mới
   # (trước: duck_db -16.5 / bed_target_lufs -34.5)
   duck_db: -20.0
-  bed_target_lufs: -38.0
+  # 2026-11-25: master lên -14 nên bed phải lên theo để giữ đúng khoảng cách
+  # 22 dB dưới giọng mà user đã duyệt (-14 - 22 = -36). KHÔNG kéo lên mức của
+  # video tham chiếu (~17 dB) vì user đã yêu cầu nhạc nhẹ đi.
+  # 2026-11-26: owner nghe thấy nhạc hơi nhỏ, nâng 2 dB (vẫn cách master 20 dB).
+  bed_target_lufs: -34.0
   music_break_sec: 10.0
   bgm_dir: "/opt/video-system/assets/music/bgm"
 sfx:

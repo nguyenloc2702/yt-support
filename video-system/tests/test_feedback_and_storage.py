@@ -357,22 +357,37 @@ def test_agent_feedback_full_lifecycle(client, ingest, read_key, fast_offline_tt
 
 
 def test_audio_config_spec():
-    """Verifies audio_config.yaml tuning: 165-180 WPM target pacing, crisp pauses, and BGM mix."""
+    """Verifies audio_config.yaml tuning: pacing, pauses, loudness and BGM mix.
+
+    2026-11-25: pacing/loudness re-anchored to a measured reference in the same genre
+    (youtube GA9AbDpGY60, 597.3s / 1601 words): overall 160.8 WPM, ~8% silence,
+    max gap 0.79s at scene cuts, -14.16 LUFS, TP -0.49 dBTP, LRA 2.80.
+    """
     audio_cfg_path = Path(__file__).resolve().parents[1] / "config" / "audio_config.yaml"
     assert audio_cfg_path.exists()
     cfg = yaml.safe_load(audio_cfg_path.read_text(encoding="utf-8"))
 
     assert cfg.get("version") == 2
     tts = cfg["tts_en"]
-    assert tts["rate"] == "+8%", "Speech rate must be tuned to +8% (165-180 WPM)"
-    assert tts["atempo"] == 1.08
+    assert tts["rate"] == "-14%", "Rate must hold articulation at the 176 WPM reference"
+    assert tts["atempo"] == 0.86
     assert tts["words_per_sec_estimate"] == 2.85
-    assert tts["inter_shot_pause_sec"] == 0.25, "Inter-shot pause must be 0.25s"
-    assert tts["intra_sentence_pause_sec"] == 0.20, "Intra-sentence pause must be 0.20s"
+    assert tts["inter_shot_pause_sec"] == 0.26, "Inter-shot pause must be 0.26s"
+    assert tts["intra_sentence_pause_sec"] == 0.24, "Intra-sentence pause must be 0.24s"
+    assert tts["inter_chapter_pause_sec"] == 2.20, "Chapter beat must be 2.20s"
+    assert tts["phrase_merge_words"] == 16, "Short sentences must merge into 16-word phrases"
+    assert tts["strip_commas"] is True, "Commas cost a full breath in edge-tts"
+
+    master = cfg["master"]
+    assert master["loudness_lufs"] == -14, "YouTube normalizes to -14 LUFS"
+    assert master["true_peak_dbtp"] == -1.0, "True peak ceiling drives the alimiter limit"
+
+    pace = cfg["pace_reference"]
+    assert 155 <= pace["overall_wpm"] <= 166, "Reference overall WPM must be the measured 160.8"
 
     bgm = cfg["bgm"]
     assert bgm["duck_db"] == -20.0, "Ducking level must match audio_config.yaml (-20.0 dB)"
-    assert bgm["bed_target_lufs"] == -38.0, "BGM bed target must match audio_config.yaml (-38.0 LUFS)"
+    assert bgm["bed_target_lufs"] == -34.0, "BGM bed must stay 20 dB under the -14 LUFS master"
     assert bgm["music_break_sec"] == 10.0, "Closing music break must be 10.0s"
 
 

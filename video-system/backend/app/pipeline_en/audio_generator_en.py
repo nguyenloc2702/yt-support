@@ -388,13 +388,25 @@ def _trim_and_smooth_voice_pcm(
     raw_pcm_s16le: bytes,
     rate: int = 24000,
     rms_threshold: float = 22.0,
-    max_intra_pause_sec: float = 0.36,
-    target_intra_pause_sec: float = 0.32,
+    max_intra_pause_sec: float | None = None,
+    target_intra_pause_sec: float | None = None,
     fade_in_ms: float = 18.0,
     fade_out_ms: float = 25.0,
 ) -> bytes:
-    """Trim leading/trailing silence, tighten excessive intra-shot dead pauses, and apply cosine fades."""
+    """Trim leading/trailing silence, tighten excessive intra-shot dead pauses, and apply cosine fades.
+
+    Pause budget comes from `audio_config.yaml:tts_en.intra_sentence_pause_sec` (single source of
+    truth). 2026-11-25: was hardcoded 0.36/0.32, which flattened every sentence break to 0.32s and
+    left the narration with ~1% total silence (reference genre benchmark: ~8%).
+    """
     from array import array
+
+    if target_intra_pause_sec is None:
+        target_intra_pause_sec = float(
+            AUDIO_CONFIG.get("tts_en", {}).get("intra_sentence_pause_sec", 0.50)
+        )
+    if max_intra_pause_sec is None:
+        max_intra_pause_sec = target_intra_pause_sec + 0.10
 
     if len(raw_pcm_s16le) < 4:
         return raw_pcm_s16le
@@ -487,6 +499,11 @@ def _mix_bgm_bed(
     """Mix multi-track narrative BGM cues under the voice track with steady non-pumping loudness."""
     lufs = AUDIO_CONFIG.get("master", {}).get("loudness_lufs", -16)
     tp = AUDIO_CONFIG.get("master", {}).get("true_peak_dbtp", -1.5)
+    # alimiter only sees sample peaks at 24 kHz, so inter-sample peaks overshoot the limit.
+    # Measured 2026-11-26: limit=0.891 (-1.00 dBFS) shipped TP -0.80 dBTP and broke the -1.0 dBTP
+    # the config asked for. Two fixes together: derive the limit from the spec (so config and code
+    # can never drift), and run the limiter at 192 kHz so it actually sees the inter-sample peaks.
+    limit_lin = round(10 ** ((float(tp) - 0.10) / 20.0), 3)
     duck_db = float(AUDIO_CONFIG.get("bgm", {}).get("duck_db", -16.5))
     bed_target_lufs = float(AUDIO_CONFIG.get("bgm", {}).get("bed_target_lufs", -34.5))
     use_offline = os.environ.get("VIDEO_OFFLINE_TTS", "").strip() in {"1", "true", "yes"}
@@ -569,7 +586,7 @@ def _mix_bgm_bed(
             f"[0:a]loudnorm=I={lufs}:TP={tp}:LRA=11,"
             f"aresample=24000,aformat=sample_fmts=s16:sample_rates=24000:channel_layouts=mono[voice_norm];"
             f"[voice_norm]{all_bgm}amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
-            f"alimiter=limit=0.891:level=disabled[out]"
+            f"aresample=192000,alimiter=limit={limit_lin}:level=disabled,aresample=24000[out]"
         )
         cmd = [
             "ffmpeg", "-y", "-v", "error",
@@ -595,7 +612,7 @@ def _mix_bgm_bed(
         f"aresample=24000,aformat=sample_fmts=s16:sample_rates=24000:channel_layouts=mono[voice_norm];"
         f"[1:a]aformat=sample_fmts=s16:sample_rates=24000:channel_layouts=mono,lowpass=f=400,volume={duck_db}dB[bgm];"
         f"[voice_norm][bgm]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
-        f"alimiter=limit=0.891:level=disabled[out]",
+        f"aresample=192000,alimiter=limit={limit_lin}:level=disabled,aresample=24000[out]",
         "-map", "[out]",
         "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
         str(out_wav),
@@ -614,20 +631,35 @@ def _concat_wav_segments(
     inter_shot_pause_sec: float | None = None,
     bgm_enabled: bool = True,
     rotation_seed: str = "",
+    shot_chapters: list[Any] | None = None,
 ) -> tuple[float, list[tuple[float, float]]]:
     """Concatenate per-shot WAV files into master WAV and return (total_dur, [(start, end), ...]).
 
     Each shot's window tiles the timeline contiguously (cut lands in the midpoint
     of the inter-shot pause, matching word_timing.py's pause-centered cut law).
+
+    `shot_chapters` enables a longer beat at chapter/scene transitions (reference genre
+    benchmark measures a ~0.79s max gap exactly at scene changes; within-scene breaks stay short).
     """
+    tts_cfg = AUDIO_CONFIG.get("tts_en", {})
     pause_sec = (
-        float(AUDIO_CONFIG.get("tts_en", {}).get("inter_shot_pause_sec", 0.25))
+        float(tts_cfg.get("inter_shot_pause_sec", 0.25))
         if inter_shot_pause_sec is None
         else float(inter_shot_pause_sec)
     )
+    chapter_pause_sec = max(pause_sec, float(tts_cfg.get("inter_chapter_pause_sec", 0.80)))
     rate = 24000
-    pause_frames = int(round(rate * pause_sec))
-    half_pause_sec = pause_sec / 2.0
+
+    n = len(shot_wavs)
+    # pauses[i] = silence inserted between shot i and shot i+1
+    pauses: list[float] = []
+    for i in range(max(0, n - 1)):
+        is_chapter_cut = (
+            shot_chapters is not None
+            and i + 1 < len(shot_chapters)
+            and shot_chapters[i + 1] != shot_chapters[i]
+        )
+        pauses.append(chapter_pause_sec if is_chapter_cut else pause_sec)
 
     pcm_chunks: list[bytes] = []
     raw_durations: list[float] = []
@@ -641,8 +673,8 @@ def _concat_wav_segments(
             dur = (len(frames) // 2) / float(f_rate)
             raw_durations.append(dur)
             pcm_chunks.append(frames)
-        if idx < len(shot_wavs) - 1 and pause_frames > 0:
-            pcm_chunks.append(b"\x00\x00" * pause_frames)
+        if idx < n - 1 and pauses[idx] > 0:
+            pcm_chunks.append(b"\x00\x00" * int(round(rate * pauses[idx])))
 
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     voice_clean_wav = out_wav.parent / "voice_clean.wav"
@@ -666,19 +698,18 @@ def _concat_wav_segments(
 
     total_dur = probe_media_duration(out_wav)
 
-    # Compute exact pause-centered contiguous windows tiling [0.0, total_dur] without cumulative rounding drift
+    # Compute exact pause-centered contiguous windows tiling [0.0, total_dur] without cumulative rounding drift.
+    # Window i spans from the midpoint of the previous pause to the midpoint of the next one,
+    # so a shot's window always contains its own speech plus half of each adjacent break.
     windows: list[tuple[float, float]] = []
-    exact_cursor = 0.0
-    n = len(raw_durations)
+    audio_cursor = 0.0
     for i, dur in enumerate(raw_durations):
-        start = 0.0 if i == 0 else windows[-1][1]
-        if i == n - 1:
-            end = round(total_dur, 3)
-        else:
-            add_pause = half_pause_sec + (half_pause_sec if i > 0 else 0.0)
-            exact_cursor += dur + add_pause
-            end = round(min(total_dur, exact_cursor), 3)
-        windows.append((start, end))
+        lead = pauses[i - 1] / 2.0 if i > 0 else 0.0
+        tail = pauses[i] / 2.0 if i < n - 1 else 0.0
+        start = max(0.0, audio_cursor - lead)
+        end = round(total_dur, 3) if i == n - 1 else round(min(total_dur, audio_cursor + dur + tail), 3)
+        windows.append((round(start, 3), end))
+        audio_cursor += dur + (pauses[i] if i < n - 1 else 0.0)
 
     try:
         clean_shots_meta = [
@@ -742,6 +773,61 @@ def write_subtitles_en(shots: list[dict[str, Any]], srt_path: Path, ass_path: Pa
     ass_path.write_text("\n".join(ass_lines) + "\n", encoding="utf-8")
 
 
+_SENT_SPLIT = re.compile(r"(?<=[.!?])\s+")
+
+
+def _tts_phrase_merge(text: str, target_words: int, strip_commas: bool = False) -> str:
+    """Glue short sentences into ~target_words phrases with commas, for TTS only.
+
+    2026-11-26: the v6 script averages 6.2 words per sentence, which forced 486 pauses
+    into 13:33 of audio (reference clip: 83 pauses in 9:33). Punctuation is the only
+    pacing lever edge-tts exposes, so consecutive sentences are joined with commas
+    before synthesis. Displayed narration and subtitles keep the original text.
+    """
+    if target_words <= 0:
+        return text
+    sents = [x.strip() for x in _SENT_SPLIT.split(text.strip()) if x.strip()]
+    if len(sents) < 2:
+        return text
+    out = [sents[0]]
+    for nxt in sents[1:]:
+        prev = out[-1]
+        can_join = (
+            prev.endswith(".")
+            and not prev.endswith("..")
+            and ":" not in prev[-40:]
+            and len(prev.split()) + len(nxt.split()) <= target_words
+        )
+        if can_join:
+            out[-1] = prev[:-1].rstrip() + ", " + _lower_start(nxt)
+        else:
+            out.append(nxt)
+    merged = " ".join(out)
+    # edge-tts pauses ~0.4 s at commas and at periods alike, so a comma costs the same
+    # breath as a full stop. Measured on 8 beats: dropping commas takes 53 -> 47 pauses,
+    # 17.5 -> 13.3 s of silence, and articulation 182 -> 177 WPM (reference: 176).
+    if strip_commas:
+        merged = merged.replace(", ", " ")
+    return merged
+
+
+_ACRONYM = re.compile(r"^[A-Z]{2,}")
+
+
+def _lower_start(sentence: str) -> str:
+    """Lowercase the first letter after a join, so edge-tts reads a phrase, not two sentences.
+
+    Acronyms stay uppercase (NASA -> "nasa" would be read as a word, not four letters).
+    Proper nouns are safe to lowercase: capitalisation does not change pronunciation.
+    """
+    if not sentence:
+        return sentence
+    head = sentence.split()[0]
+    if _ACRONYM.match(head):
+        return sentence
+    return sentence[0].lower() + sentence[1:]
+
+
 def synthesize_en_todo_package(
     shots: list[dict[str, Any]],
     out_dir: Path,
@@ -762,6 +848,8 @@ def synthesize_en_todo_package(
     )
     rate = tts_cfg.get("rate", "+8%")
     inter_pause = float(tts_cfg.get("inter_shot_pause_sec", 0.25))
+    merge_words = int(tts_cfg.get("phrase_merge_words", 0) or 0)
+    strip_commas = bool(tts_cfg.get("strip_commas", False))
 
     shot_wavs: list[Path] = [Path() for _ in shots]
     try:
@@ -773,7 +861,10 @@ def synthesize_en_todo_package(
             wpath = tmp_dir / f"shot_{idx:04d}.wav"
             voice_role = str(s.get("voice") or "narrator").strip().lower()
             use_voice = dialog_voice if voice_role == "character_2" else chosen_voice
-            _synthesize_shot_wav(str(s["narration"]), wpath, voice=use_voice, rate=rate)
+            _synthesize_shot_wav(
+                _tts_phrase_merge(str(s["narration"]), merge_words, strip_commas),
+                wpath, voice=use_voice, rate=rate,
+            )
             return pos, wpath
 
         max_workers = 1 if os.environ.get("VIDEO_OFFLINE_TTS", "").strip() in {"1", "true", "yes"} else 5
@@ -794,13 +885,17 @@ def synthesize_en_todo_package(
                 voice_role = str(s.get("voice") or "narrator").strip().lower()
                 use_voice = dialog_voice if voice_role == "character_2" else chosen_voice
                 logger.info("edge-tts rescue pass for shot %s", s.get("index"))
-                _synthesize_shot_wav(str(s["narration"]), wpath, voice=use_voice, rate=rate)
+                _synthesize_shot_wav(
+                    _tts_phrase_merge(str(s["narration"]), merge_words, strip_commas),
+                    wpath, voice=use_voice, rate=rate,
+                )
                 marker.unlink(missing_ok=True)
 
         audio_path = out_dir / "audio_en.wav"
         total_dur, windows = _concat_wav_segments(
             shot_wavs, audio_path, inter_shot_pause_sec=inter_pause, bgm_enabled=bgm_enabled,
             rotation_seed=str(out_dir.name),
+            shot_chapters=[s.get("chapter") for s in shots],
         )
 
         timed_shots: list[dict[str, Any]] = []
