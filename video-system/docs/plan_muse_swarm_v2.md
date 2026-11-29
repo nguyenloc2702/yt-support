@@ -226,6 +226,30 @@ Migration: thêm cột `NULL`-able + backfill `script_status='approved'` cho job
 
 **Kết luận trả lời câu "sợ server sập hả":** request của 100 muse **không** làm sập (20 req/s đọc, < 1 write/s, DB chịu 1461 write/s). Thứ làm sập là **đĩa**: còn 6.6 GB, trong khi **một** job 385 shot đã chiếm ~10 GB object. Nói cách khác: thêm một job nữa là đầy đĩa, chưa cần tới 100 muse.
 
+### Google Drive — đo thật (2026-11-29 11:05)
+
+| Thứ | Số đo | Dùng được cho |
+|---|---|---|
+| Remote | `gdrive:video_system_assets` (rclone, OAuth còn sống) | — |
+| Dung lượng | **5 TiB, đã dùng 6.6 GiB** | archive dài hạn |
+| Upload VPS → Drive | **3.5 MB/s** (~12.6 GB/giờ) | **archive được** |
+| Download Drive → VPS | **0.36 MB/s** | **restore rất chậm** — 10 GB mất ~7,7 giờ |
+
+⇒ **Chỉ dùng GDrive làm kho lạnh một chiều.** Không đặt clip "nóng" lên đó, không tính chuyện ráp lại video cũ từ Drive (sẽ chờ cả buổi). Ráp lại thì phải giữ clip local hoặc chấp nhận tải đêm.
+
+### Chỗ đang phình thật (đo trên prod)
+
+| Nhóm | Dung lượng | Xử lý được |
+|---|---|---|
+| 28 short `ready` — `article_images/` (ảnh bài báo cào về để viết prompt) | **611 MB** | xoá sau khi render xong — **vô dụng sau đó** |
+| 13 thư mục short mồ côi (không còn row trong DB) | **105 MB** | xoá thẳng |
+| 9 item long-form (`itm_*`) | ~1.2 GB | giữ clip của job đang chạy, xoá `videos/` của job đã export |
+| `exports/` các short | 520 MB | giữ 1 MP4/short, xoá bản cũ |
+
+**Đường đi đúng:** `article_images` + clip thô **archive lên Drive rồi xoá local** (không xoá trần), giữ lại `final.mp4` + `audio` + `script` để còn đăng lại/sửa sub.
+
+**Lỗi đang có:** 13 item báo `gdrive_status='synced'` nhưng `purged_bytes` tổng = **0** — tức là sync xong **không xoá gì**. Thêm 2 item `auth_expired`, 5 `error`. Cơ chế có nhưng chưa chạy đúng, phải sửa trước khi tin vào nó.
+
 Trước khi mời muse thứ 20, phải làm 3 việc:
 1. **Chính sách lưu trữ**: clip `superseded`/bị reject quá 7 ngày → xoá file, giữ `sha256` + metadata.
 2. **Đẩy `data/objects` sang GDrive** (đã có `storage_gdrive.py`) hoặc gắn volume mới — **bắt buộc** nếu chạy 100 muse thật.
