@@ -174,3 +174,25 @@ def test_duplicate_name_is_409(client, admin):
     r = _create(client, admin, name)
     assert r.status_code == 409, r.text
     assert r.json()["code"] == "name_taken"
+
+
+def test_token_works_after_static_api_keys_removed(client, admin, monkeypatch):
+    """Bỏ VIDEO_API_KEYS là mục tiêu thật của pha 0 — nhưng token phải còn dùng được.
+
+    Regression: nhánh `Authorization: Bearer <token>` từng nằm trong `if keys:`,
+    nên khi không còn key tĩnh thì muse đăng nhập OK mà gọi API nào cũng 401
+    "API keys unconfigured". Test này khoá lại: không key tĩnh ⇒ token vẫn vào.
+    """
+    from backend.app.main import auth
+
+    _, code = _make_muse(client, admin)
+    token = _login(client, code).json()["token"]
+
+    monkeypatch.delenv("VIDEO_API_KEYS", raising=False)
+    monkeypatch.setattr(auth, "keys", {}, raising=False)
+
+    ok = client.get("/api/v1/todos", headers={"Authorization": f"Bearer {token}"})
+    assert ok.status_code == 200, ok.text
+
+    bad = client.get("/api/v1/todos", headers={"Authorization": "Bearer khong-phai-token"})
+    assert bad.status_code == 401, bad.text

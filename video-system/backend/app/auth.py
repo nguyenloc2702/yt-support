@@ -97,21 +97,27 @@ class Auth:
         if session:
             return session
         keys = self.keys or api_keys()
-        if keys:
-            header = request.headers.get("Authorization", "")
-            if not header.startswith("Bearer "):
-                raise HTTPException(401, "missing bearer key")
-            key = header[len("Bearer "):].strip()
-            scope = keys.get(key)
+        header = request.headers.get("Authorization", "")
+        # Bearer phải xử lý ĐỘC LẬP với việc có key tĩnh hay không. Trước đây
+        # nhánh này nằm trong `if keys:` nên khi bỏ VIDEO_API_KEYS (chuyển hẳn
+        # sang mã 6 số) thì token hợp lệ cũng bị chặn — muse đăng nhập được mà
+        # gọi API nào cũng 401 "API keys unconfigured".
+        if header.startswith("Bearer "):
+            raw = header[len("Bearer "):].strip()
+            scope = keys.get(raw)
             if scope is not None:
-                name = key.rsplit(":", 1)[0] if ":" in key else key
-                return (name or "agent"), scope
-            as_token = webauth.verify_token(key)
+                name = raw.rsplit(":", 1)[0] if ":" in raw else raw
+                return (name or "agent", scope)
+            as_token = webauth.verify_token(raw)
             if as_token:
                 return as_token
             raise HTTPException(401, "unknown key")
         if not webauth.is_direct_loopback(request):
-            raise HTTPException(401, "API keys unconfigured; remote access denied")
+            raise HTTPException(
+                401,
+                "Chưa đăng nhập — dùng PIN owner hoặc mã muse để lấy token"
+                if not keys else "missing bearer key",
+            )
         return "loopback", "admin"
 
     def scope_for(self, request: Request) -> str:
