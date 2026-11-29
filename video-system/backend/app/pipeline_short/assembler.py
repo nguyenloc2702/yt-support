@@ -16,7 +16,7 @@ import subprocess
 import zlib
 from pathlib import Path
 
-from ..config import RENDER_SPEC_SHORT, data_dir
+from ..config import RENDER_SPEC_SHORT, SHORT_CONFIG, data_dir
 
 logger = logging.getLogger("video_system.pipeline_short.assembler")
 
@@ -89,33 +89,93 @@ def _pick_bgm_track(bgm_dir: Path, seed: str, mood: str = "ominous") -> Path | N
 
 
 def _mix_bgm_bed(voice_wav: Path, out_wav: Path, duration: float, seed: str,
-                 mood: str = "ominous", whoosh_times: list[float] | None = None) -> bool:
-    """Trộn BGM theo mood + Impact/Whoosh SFX dưới giọng đọc. Trả False nếu thiếu BGM."""
+                 mood: str = "ominous", whoosh_times: list[float] | None = None,
+                 shot_durations: list[float] | None = None) -> bool:
+    """Trộn BGM theo QUY ƯỚC hệ thống + Impact/Whoosh SFX dưới giọng đọc.
+
+    Quy ước (docs/audio_reference_profile.md §"Bộ nhạc nền"):
+      - cue theo beat role (hook/setup/rising/crisis/breakthrough/payoff),
+      - track chọn trong pool `BEAT_ROLE_MOODS[role]` bằng crc32(seed|beat_role_k),
+      - gain = clamp(bed_target_lufs - track_lufs, -30, -6) từ LOUDNESS.json,
+        KHÔNG dùng volume phẳng: track -12 LUFS và track -25 LUFS phải ra cùng mức.
+    `mood` giữ lại cho tương thích chữ ký cũ; pool đi theo beat role.
+    """
     here = Path(__file__).resolve()
     bgm_dir = next(
         (p / "assets" / "music" / "bgm" for p in (here.parents[3], here.parents[4])
          if (p / "assets" / "music" / "bgm").exists()),
         here.parents[3] / "assets" / "music" / "bgm",
     )
-    track = _pick_bgm_track(bgm_dir, seed, mood=mood)
-    if not track:
-        shutil.copy2(voice_wav, out_wav)
-        return False
-    duck_db = -20.0
+    from ..pipeline_en import audio_generator_en as _en
+
+    cues = _en._build_narrative_bgm_cues(duration, shot_durations)
+    loudness = _en._load_bgm_loudness(bgm_dir)
+    db_tracks = _en._load_active_db_bgm_tracks(bgm_dir)
+    for t in db_tracks:
+        if t.get("lufs") is not None and t["filename"] not in loudness:
+            loudness[t["filename"]] = {"lufs": float(t["lufs"])}
+
+    bed_target = float(SHORT_CONFIG.get("bgm", {}).get("bed_target_lufs", -38.0))
+    duck_db = float(SHORT_CONFIG.get("bgm", {}).get("duck_db", -20.0))
+    master_lufs = float(SHORT_CONFIG.get("master", {}).get("loudness_lufs", -16))
+    tp = float(SHORT_CONFIG.get("master", {}).get("true_peak_dbtp", -1.5))
+    limit_lin = round(10 ** ((tp - 0.10) / 20.0), 3)
+
     from . import overlay_renderer
     tmp_sfx = out_wav.parent / "_sfx"
     tmp_sfx.mkdir(parents=True, exist_ok=True)
     impact_wav, whoosh_wav = overlay_renderer.synth_sfx_pair(tmp_sfx)
 
-    inputs = ["-i", str(voice_wav), "-stream_loop", "-1", "-i", str(track), "-i", str(impact_wav)]
+    inputs = ["-i", str(voice_wav)]
     fc = [
-        "[0:a]aresample=48000,volume=1.0[v]",
-        f"[1:a]aresample=48000,volume={duck_db}dB,afade=t=in:st=0:d=0.4,"
-        f"afade=t=out:st={max(0.1, duration - 0.6):.2f}:d=0.6[bgm]",
-        "[2:a]aresample=48000,volume=-11dB[imp]",
+        # Normalize voice TRƯỚC khi mix bed để loudnorm không bơm nhạc trong khoảng lặng.
+        f"[0:a]aresample=48000,loudnorm=I={master_lufs}:TP={tp}:LRA=11[v]",
     ]
-    mix_labels = ["[v]", "[bgm]", "[imp]"]
-    idx = 3
+    mix_labels = ["[v]"]
+    idx = 1
+    n_cues = len(cues)
+    crossfade_half = 0.85
+    valid = 0
+    for k, (role, start_s, end_s) in enumerate(cues):
+        eff_start = max(0.0, round(start_s - (crossfade_half if k > 0 else 0.0), 3))
+        eff_end = min(duration, round(end_s + (crossfade_half if k < n_cues - 1 else 0.0), 3))
+        cue_dur = round(eff_end - eff_start, 3)
+        if cue_dur <= 0.5:
+            continue
+        pool = _en._select_bgm_pool_for_role(role, bgm_dir, db_tracks=db_tracks)
+        if not pool:
+            continue
+        pick = pool[zlib.crc32(f"{seed}|beat_{role}_{k}".encode("utf-8")) % len(pool)]
+        lufs = (loudness.get(pick.name) or {}).get("lufs")
+        gain_db = (max(-30.0, min(-6.0, round(bed_target - float(lufs), 1)))
+                   if lufs is not None else duck_db)
+        fade_in_d = min(1.7, max(0.5, round(cue_dur * 0.12, 2))) if k > 0 else 0.6
+        fade_out_d = min(1.7, max(0.5, round(cue_dur * 0.12, 2)))
+        fade_out_st = max(0.0, round(cue_dur - fade_out_d, 3))
+        delay_ms = max(0, int(round(eff_start * 1000)))
+        inputs += ["-stream_loop", "-1", "-i", str(pick)]
+        fc.append(
+            f"[{idx}:a]aresample=48000,"
+            "silenceremove=start_periods=1:start_threshold=-55dB:"
+            "stop_periods=-1:stop_duration=0.35:stop_threshold=-55dB,"
+            f"volume={gain_db}dB,"
+            f"afade=t=in:st=0:d={fade_in_d}:curve=qsin,"
+            f"afade=t=out:st={fade_out_st}:d={fade_out_d}:curve=qsin,"
+            f"atrim=0:{cue_dur},adelay={delay_ms}|{delay_ms}[bgm{valid}]"
+        )
+        mix_labels.append(f"[bgm{valid}]")
+        idx += 1
+        valid += 1
+
+    if not valid:
+        shutil.rmtree(tmp_sfx, ignore_errors=True)
+        shutil.copy2(voice_wav, out_wav)
+        return False
+
+    inputs += ["-i", str(impact_wav)]
+    fc.append(f"[{idx}:a]aresample=48000,volume=-11dB[imp]")
+    mix_labels.append("[imp]")
+    idx += 1
     for wt in (whoosh_times or [])[:3]:
         if 0.4 < wt < duration - 0.4:
             ms = int(round(wt * 1000))
@@ -123,9 +183,11 @@ def _mix_bgm_bed(voice_wav: Path, out_wav: Path, duration: float, seed: str,
             fc.append(f"[{idx}:a]aresample=48000,adelay={ms}|{ms},volume=-13dB[w{idx}]")
             mix_labels.append(f"[w{idx}]")
             idx += 1
+
     fc.append(
         f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:"
-        "dropout_transition=2:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[aout]"
+        f"dropout_transition=0:normalize=0,aresample=192000,"
+        f"alimiter=limit={limit_lin}:level=disabled,aresample=48000[aout]"
     )
     cmd = ["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", ";".join(fc),
            "-map", "[aout]", "-ar", "48000", "-ac", "2", "-t", f"{duration:.3f}", str(out_wav)]

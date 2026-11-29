@@ -68,8 +68,13 @@ master:
   loudness_lufs: -16
   true_peak_dbtp: -1.5
 bgm:
-  duck_db: -20.0
-  bed_target_lufs: -38.0
+  duck_db: -20.0            # chỉ là fallback khi track chưa có LUFS trong LOUDNESS.json
+  # 2026-11-29: owner nghe bản bed -38 ("nhạc chìm 22 dB") và báo không nghe thấy gì,
+  # rồi chọn mức to hơn bản -31 một chút → -26 (cách giọng ~12 dB sau clamp, master -16).
+  # Đo thật: bed-only -30,2 LUFS ở target -28 chỉ hơn bản -31 đúng 1 dB, không đủ rõ;
+  # -26 cho bước tăng ~3 dB, vẫn nhường giọng.
+  # Gain thật vẫn tính theo từng track: bed_target - track_lufs, KHÔNG phải volume phẳng.
+  bed_target_lufs: -26.0
   bgm_dir: "assets/music/bgm"   # tương đối repo root; thiếu → bỏ BGM (honest)
 limits:
   max_source_chars: 14000
