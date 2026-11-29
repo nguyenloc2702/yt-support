@@ -73,7 +73,9 @@
 
 Đây là thay đổi lớn so với kế hoạch đầu: 100 muse là **100 phiên web**, không phải 100 script gọi API.
 
-**Đăng nhập:** mỗi muse vào `https://vidfac.gacdero.vn`, nhập **mã 6 số riêng** → cookie session mang `identity=<tên muse>`. Không dùng chung PIN của owner (PIN = admin, muse chỉ `ingest`).
+**Đăng nhập:** mỗi muse vào `https://vidfac.gacdero.vn`, chuyển tab **"Mã agent"**, nhập **mã 6 số riêng** → cookie session mang `identity=<tên muse>`, scope `ingest`. Không dùng chung PIN của owner (PIN = `admin`).
+
+**Đã có sẵn, không phải làm:** màn đăng nhập đã có 2 tab owner/agent (`frontend/js/core.js:345`), endpoint `POST /auth/login` nhận `{code}` và set cookie (`main.py:196`). Nghĩa là muse đăng nhập web được **ngay hôm nay** — chỉ còn thiếu màn hình làm việc và bảng mã trong DB.
 
 **Ba màn hình, đúng ba trạng thái việc:**
 
