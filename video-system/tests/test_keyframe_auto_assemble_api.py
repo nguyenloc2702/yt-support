@@ -136,3 +136,16 @@ def test_keyframe_page_is_served(client):
     r = client.get("/keyframe")
     assert r.status_code == 200
     assert "keyframe.js" in r.text
+
+
+def test_keyframes_pending_total_is_global_not_page_size(client, admin, ingest,
+                                                        job_with_keyframe):
+    """`total` = tổng đang chờ toàn hệ, `shown` = số dòng trả về.
+
+    Regression: bản đầu trả `len(shots)` nên trang chỉ hiện được 60 trong khi
+    hàng đợi thật là hàng nghìn ảnh.
+    """
+    body = client.get("/api/v1/keyframes/pending?limit=1", headers=admin).json()
+    assert body["shown"] <= 1
+    assert body["total"] >= 1
+    assert body["total"] >= body["shown"]

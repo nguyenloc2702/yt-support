@@ -1754,6 +1754,14 @@ def get_keyframes_pending(request: Request = None, limit: int = 60):
         "WHERE s.status != 'superseded' AND s.keyframe_status = 'pending_review' "
         "ORDER BY i.updated_at ASC, s.index_num ASC LIMIT ?", (limit,),
     )
+    # `total` phải là TỔNG đang chờ trên toàn hệ, không phải số dòng trả về.
+    # Bản đầu trả len(out) nên trang chỉ hiện "60" trong khi thực tế 4788 ảnh
+    # đang xếp hàng — owner không thấy được khối lượng thật.
+    total_row = store.query_one(
+        "SELECT COUNT(*) AS n FROM shots WHERE status != 'superseded' "
+        "AND keyframe_status = 'pending_review'")
+    total = int(total_row["n"]) if total_row else 0
+
     out = []
     for r in rows:
         img = store.query_one(
@@ -1779,7 +1787,7 @@ def get_keyframes_pending(request: Request = None, limit: int = 60):
             "keyframe_url": (f"/api/v1/todos/{r['item_id']}/images/{img['seq_num']}/file"
                              f"?kind={img['kind']}" if img else None),
         })
-    return {"total": len(out), "shots": out}
+    return {"total": total, "shown": len(out), "shots": out}
 
 
 @app.get("/api/v1/todos/{item_id}/shots/{shot_index}/keyframe")
