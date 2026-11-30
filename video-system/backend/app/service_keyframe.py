@@ -17,6 +17,8 @@ Phieu nam o bang rieng `keyframe_reviews`, khoa theo `keyframe_round` +
 """
 from __future__ import annotations
 
+import os
+
 from typing import Any
 
 from . import new_id
@@ -25,7 +27,10 @@ from .store import Store, now
 KEYFRAME_CODES = frozenset(
     {"WRONG_SUBJECT", "STYLE", "TEXT_LEAK", "HAND", "COMPOSITION"}
 )
-APPROVALS_NEEDED = 2
+# Số phiếu approve để chốt ảnh. Owner chốt 1 (2026-11-30): ảnh rẻ, sai thì vẽ
+# lại nhanh; bắt 2 phiếu cho 4788 ảnh là 9576 lượt duyệt, không ai làm nổi.
+# Vẫn để env để nâng lại nếu thấy lọt ảnh xấu.
+DEFAULT_APPROVALS_NEEDED = 1
 MIN_REASON = 40
 MIN_SUGGESTION = 40
 
@@ -55,6 +60,21 @@ class KeyframeGateError(Exception):
         self.status_code = status_code
         self.message = message
         self.code = code
+
+
+def approvals_needed() -> int:
+    """Số phiếu cần để chốt ảnh. Env `KEYFRAME_APPROVALS_NEEDED`, kẹp 1..3.
+
+    Kẹp vì 0 phiếu = mọi ảnh tự duyệt (cổng vô nghĩa), và >3 thì không ai chờ.
+    """
+    raw = os.environ.get("KEYFRAME_APPROVALS_NEEDED")
+    if raw is None:
+        return DEFAULT_APPROVALS_NEEDED
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return DEFAULT_APPROVALS_NEEDED
+    return min(3, max(1, value))
 
 
 def effective_status(shot: dict) -> str:
@@ -308,7 +328,7 @@ def submit_review(
                 "new image is required before review resumes.",
                 "keyframe_rejected",
             )
-        if status == "approved" or approvals >= APPROVALS_NEEDED:
+        if status == "approved" or approvals >= approvals_needed():
             raise KeyframeGateError(
                 409,
                 f"Keyframe gate is already closed for shot {shot_index} "
@@ -347,7 +367,7 @@ def submit_review(
                 ),
             )
             approvals += 1
-            status = "approved" if approvals >= APPROVALS_NEEDED else "pending_review"
+            status = "approved" if approvals >= approvals_needed() else "pending_review"
             conn.execute(
                 "UPDATE shots SET keyframe_status=?, updated_at=? WHERE id=?",
                 (status, t, shot["id"]),
@@ -409,6 +429,6 @@ def summary(store: Store, item_id: str, shot_index: int) -> dict:
         "keyframe_round": version,
         "approvals": approvals,
         "rejects": int(shot.get("keyframe_reject_count") or 0),
-        "gate_closed": status == "approved" or approvals >= APPROVALS_NEEDED,
+        "gate_closed": status == "approved" or approvals >= approvals_needed(),
         "reviews": [_review_brief(r) for r in rows],
     }

@@ -185,7 +185,7 @@ def _start_news_scheduler() -> None:
 # Ngoại lệ prefix: /b/{slug} + /bio/{handle} (trang công khai cho bio TikTok/IG),
 # /api/v1/instagram/media/ (signed URL để IG pull video), callback OAuth IG.
 _WEB_OPEN_PATHS = {"/", "/todos", "/shorts", "/youtube", "/publish", "/chat",
-                   "/library", "/muse", "/script", "/favicon.ico", "/api/v1/health",
+                   "/library", "/muse", "/script", "/keyframe", "/favicon.ico", "/api/v1/health",
                    "/api/v1/auth/login", "/api/v1/auth/session", "/api/v1/auth/logout",
                    "/api/v1/youtube/auth/callback",
                    "/api/v1/instagram/auth/callback"}
@@ -460,6 +460,12 @@ def _page(fname: str):
         FRONTEND_DIR / fname,
         headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
     )
+
+
+@app.api_route("/keyframe", methods=["GET", "HEAD"])
+def keyframe_page():
+    """Duyệt ảnh keyframe trước khi cho muse gen clip."""
+    return _page("keyframe.html")
 
 
 @app.api_route("/script", methods=["GET", "HEAD"])
@@ -1729,6 +1735,51 @@ async def post_muse_heartbeat(request: Request):
     # Heartbeat KHÔNG bị rate-limit chặn (chặn = mất tín hiệu sống), chỉ đếm.
     _rate_record(caller, "heartbeat")
     return {"ok": True, **result}
+
+
+@app.get("/api/v1/keyframes/pending")
+def get_keyframes_pending(request: Request = None, limit: int = 60):
+    """Ảnh đang chờ duyệt — nguồn cho trang /keyframe.
+
+    Chỉ `pending_review`: ảnh `rejected` không phải việc duyệt mà là việc vẽ
+    lại (dispatch trả `needs_keyframe`).
+    """
+    auth.require(request, "manager")
+    limit = max(1, min(int(limit), 200))
+    rows = store.query(
+        "SELECT s.item_id, i.title AS item_title, s.index_num, s.narration, "
+        "s.visual_prompt, s.keyframe_status, COALESCE(s.keyframe_round,1) AS kf_round, "
+        "COALESCE(s.keyframe_reject_count,0) AS reject_count "
+        "FROM shots s JOIN items i ON i.id = s.item_id "
+        "WHERE s.status != 'superseded' AND s.keyframe_status = 'pending_review' "
+        "ORDER BY i.updated_at ASC, s.index_num ASC LIMIT ?", (limit,),
+    )
+    out = []
+    for r in rows:
+        img = store.query_one(
+            "SELECT seq_num, kind FROM todo_images WHERE item_id=? AND kind='keyframe' "
+            "AND (shot_index=? OR covered_shot_indexes LIKE ?) "
+            "ORDER BY seq_num DESC LIMIT 1",
+            (r["item_id"], r["index_num"], f"%{r['index_num']}%"),
+        )
+        approvals = store.query_one(
+            "SELECT COUNT(DISTINCT reviewer) AS n FROM keyframe_reviews "
+            "WHERE item_id=? AND shot_index=? AND keyframe_round=? AND verdict='approve' "
+            "AND stale=0", (r["item_id"], r["index_num"], r["kf_round"]))
+        out.append({
+            "item_id": r["item_id"],
+            "item_title": r["item_title"],
+            "index": r["index_num"],
+            "narration": r["narration"],
+            "visual_prompt": r["visual_prompt"],
+            "keyframe_status": r["keyframe_status"],
+            "keyframe_round": r["kf_round"],
+            "approvals": int(approvals["n"]) if approvals else 0,
+            "reject_count": r["reject_count"],
+            "keyframe_url": (f"/api/v1/todos/{r['item_id']}/images/{img['seq_num']}/file"
+                             f"?kind={img['kind']}" if img else None),
+        })
+    return {"total": len(out), "shots": out}
 
 
 @app.get("/api/v1/todos/{item_id}/shots/{shot_index}/keyframe")

@@ -448,19 +448,27 @@ def test_recovery_handled_when_telegram_not_configured(muse_store):
 # R8. Hệ quả restart đã document: dedupe nằm trong bộ nhớ nên restart làm mất
 # trí nhớ ⇒ một đợt đã báo hồi phục CÓ THỂ bị báo lại đúng một lần, miễn là
 # muse vẫn sống và chưa có đợt im lặng mới. Đây là hành vi cố ý, không phải bug.
-def test_recovery_memory_is_lost_on_restart(muse_store):
+def test_recovery_survives_restart(muse_store):
+    """Restart KHÔNG được gửi lại tin "đã sống lại".
+
+    Bản đầu dedupe bằng set trong RAM nên restart làm mất trí nhớ và gửi lại
+    đúng một lần. Từ 2026-11-30 mốc nằm ở cột `muse_alerts.recovered_at`, nên
+    test này khoá lại: sau restart, lượt quét thấy 0 đợt mới.
+    """
     store = muse_store
     sent: list[str] = []
     first = _alert_then_recover(store, sent)
     assert len(first["recovered"]) == 1
     assert len(sent) == 2
 
-    # Mô phỏng process restart: bộ nhớ dedupe rỗng.
-    _reset_recovery_memory()
+    _reset_recovery_memory()  # no-op, giữ cho test cũ khỏi vỡ tên
 
     after = scan_and_alert(store, send=sent.append, threshold_sec=600,
                            now_ts=BASE_TS + 20)
 
-    assert len(after["recovered"]) == 1
-    assert after["sent"] is True
-    assert len(sent) == 3
+    assert after["recovered"] == []
+    assert after["sent"] is False
+    assert len(sent) == 2, "restart không được sinh thêm tin"
+
+    row = store.query_one("SELECT recovered_at FROM muse_alerts")
+    assert row["recovered_at"] is not None

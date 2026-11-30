@@ -33,19 +33,18 @@ def test_keyframe_upload_opens_review_round(client, ingest, job_with_keyframe):
     assert s["approvals"] == 0
 
 
-def test_keyframe_needs_two_approves(client, ingest, job_with_keyframe):
+def test_keyframe_single_approve_closes_gate(client, ingest, job_with_keyframe):
+    """Mặc định 1 phiếu: duyệt xong là ảnh chốt, muse được phép gen."""
     url = f"/api/v1/todos/{job_with_keyframe}/shots/1/keyframe-reviews"
-    assert client.post(url, headers=ingest,
-                       json={"verdict": "approve"}).status_code == 200
-    s = client.get(f"/api/v1/todos/{job_with_keyframe}/shots/1/keyframe",
-                   headers=ingest).json()
-    assert s["keyframe_status"] == "pending_review"
-    assert s["approvals"] == 1
-
-    r = client.post(url, headers={"Authorization": "Bearer test-reviewer"},
-                    json={"verdict": "approve"})
+    r = client.post(url, headers=ingest, json={"verdict": "approve"})
     assert r.status_code == 200, r.text
     assert r.json()["shot"]["keyframe_status"] == "approved"
+    assert r.json()["gate_closed"] is True
+
+    s = client.get(f"/api/v1/todos/{job_with_keyframe}/shots/1/keyframe",
+                   headers=ingest).json()
+    assert s["keyframe_status"] == "approved"
+    assert s["approvals"] == 1
 
 
 def test_keyframe_reject_requires_reason(client, ingest, job_with_keyframe):
@@ -110,3 +109,30 @@ def test_script_pending_is_claimed(client, admin, ingest, make_item_fn,
     second = client.get(f"/api/v1/todos/{item_id}/shots/next",
                         headers={"Authorization": "Bearer test-reviewer"}).json()
     assert second["reason"] != "script_pending" or second["shot"] is None
+
+
+def test_keyframes_pending_lists_uploaded_image(client, admin, ingest,
+                                                job_with_keyframe):
+    body = client.get("/api/v1/keyframes/pending", headers=admin).json()
+    row = next(s for s in body["shots"] if s["item_id"] == job_with_keyframe)
+    assert row["keyframe_status"] == "pending_review"
+    assert row["approvals"] == 0
+    assert row["keyframe_url"], "phải có URL ảnh để trang duyệt hiển thị"
+
+
+def test_keyframes_pending_drops_after_approve(client, admin, ingest,
+                                               job_with_keyframe):
+    client.post(f"/api/v1/todos/{job_with_keyframe}/shots/1/keyframe-reviews",
+                headers=ingest, json={"verdict": "approve"})
+    body = client.get("/api/v1/keyframes/pending", headers=admin).json()
+    assert all(s["item_id"] != job_with_keyframe for s in body["shots"])
+
+
+def test_keyframes_pending_requires_manager(client, ingest):
+    assert client.get("/api/v1/keyframes/pending", headers=ingest).status_code == 403
+
+
+def test_keyframe_page_is_served(client):
+    r = client.get("/keyframe")
+    assert r.status_code == 200
+    assert "keyframe.js" in r.text

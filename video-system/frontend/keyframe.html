@@ -1,0 +1,654 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Duyệt Ảnh Keyframe — Cổng Chặn Trước Khi Gen Video</title>
+<link rel="stylesheet" href="/static/css/theme.css?v=b1"/>
+<style>
+  /* keyframe.html — chỉ CSS riêng của trang này; theme.css do agent khác quản lý */
+  .kf-stats {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+    max-width: 560px;
+  }
+  .kf-stats .stat-card.is-shown { border-left-color: var(--accent); }
+
+  .kf-field {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .kf-field-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--fg-muted);
+    white-space: nowrap;
+  }
+  .kf-field select { max-width: 300px; }
+
+  .kf-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 11px;
+    border: 1px solid var(--border);
+    border-radius: var(--r);
+    background: var(--surface-muted);
+    font-size: 12px;
+    color: var(--fg-muted);
+    cursor: pointer;
+    user-select: none;
+    transition: border-color var(--ease), color var(--ease), background var(--ease);
+  }
+  .kf-toggle:hover { border-color: var(--border-strong); color: var(--fg); }
+  .kf-toggle.is-on {
+    border-color: rgba(45, 212, 191, 0.45);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .kf-updated {
+    font-size: 12px;
+    color: var(--fg-muted);
+    white-space: nowrap;
+  }
+  .kf-updated.is-error { color: var(--held); }
+  .kf-updated.is-paused { color: var(--run); }
+
+  /* Dải lỗi toàn trang: KHÔNG được nhầm với "không có gì để duyệt" */
+  .kf-error {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 11px 14px;
+    margin-bottom: 14px;
+    border: 1px solid rgba(239, 68, 68, 0.45);
+    border-radius: var(--r-lg);
+    background: var(--held-soft);
+  }
+  .kf-error.hidden { display: none; }
+  .kf-error-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--held);
+    margin-bottom: 3px;
+  }
+  .kf-error-detail {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--fg);
+    overflow-wrap: anywhere;
+  }
+  .kf-error-hint {
+    font-size: 12px;
+    color: var(--fg-muted);
+    margin-top: 5px;
+  }
+  .kf-error-actions { flex-shrink: 0; }
+
+  /* ---------- Lưới ảnh: ảnh là nhân vật chính ---------- */
+  .kf-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    gap: 14px;
+    align-items: start;
+  }
+
+  .kf-card {
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    transition: opacity 0.35s ease, transform 0.35s ease, border-color var(--ease), box-shadow var(--ease);
+  }
+  .kf-card:hover {
+    border-color: var(--border-strong);
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35);
+  }
+  .kf-card.is-approved {
+    border-color: rgba(34, 197, 94, 0.55);
+    box-shadow: inset 0 0 0 1px rgba(34, 197, 94, 0.3);
+  }
+  .kf-card.is-rejected { border-color: rgba(239, 68, 68, 0.5); }
+  .kf-card.is-gone { opacity: 0; transform: scale(0.96); }
+
+  .kf-stage-wrap {
+    position: relative;
+    aspect-ratio: 16 / 9;
+    background: var(--stage);
+  }
+
+  .kf-stage {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: var(--stage);
+    cursor: zoom-in;
+    overflow: hidden;
+  }
+  .kf-card .kf-stage:hover:not(:disabled) {
+    background: var(--stage);
+    border: 0;
+    filter: brightness(1.06);
+  }
+  .kf-card .kf-stage:active:not(:disabled) { transform: none; }
+  .kf-stage:disabled { cursor: default; opacity: 1; }
+
+  .kf-stage img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+    background: var(--stage);
+  }
+
+  /* Ảnh thiếu / hỏng: khung sọc, không bao giờ là <img> gãy */
+  .kf-missing {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 12px;
+    text-align: center;
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--empty-a),
+      var(--empty-a) 8px,
+      var(--empty-b) 8px,
+      var(--empty-b) 16px
+    );
+    color: var(--fg-muted);
+    font-size: 11.5px;
+    line-height: 1.4;
+  }
+  .kf-missing-badge {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--held);
+    background: var(--held-soft);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    padding: 3px 9px;
+    border-radius: 999px;
+  }
+
+  .kf-badges {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 6px;
+    pointer-events: none;
+  }
+  .kf-badges .pill {
+    background: rgba(11, 18, 32, 0.86);
+    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(4px);
+    border-color: rgba(255, 255, 255, 0.14);
+    color: var(--fg);
+  }
+  .kf-badges .pill.is-wait { color: var(--run); border-color: rgba(245, 158, 11, 0.45); }
+  .kf-badges .pill.is-ok { color: var(--ok); border-color: rgba(34, 197, 94, 0.45); }
+  .kf-badges .pill.is-bad { color: var(--held); border-color: rgba(239, 68, 68, 0.45); }
+
+  .kf-body {
+    padding: 10px 12px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    flex: 1;
+  }
+
+  .kf-row {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
+  .kf-index {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--accent);
+    white-space: nowrap;
+  }
+  .kf-job {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--fg);
+    line-height: 1.35;
+    min-width: 0;
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+
+  .kf-narr {
+    font-size: 13px;
+    color: var(--fg);
+    line-height: 1.45;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+
+  .kf-prompt-btn {
+    align-self: flex-start;
+    padding: 2px 0;
+    background: transparent;
+    border: none;
+    color: var(--fg-muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .kf-prompt-btn:hover:not(:disabled) {
+    background: transparent;
+    border: none;
+    color: var(--accent);
+  }
+
+  .kf-prompt {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--fg-muted);
+    background: var(--surface-muted);
+    border: 1px solid var(--border);
+    border-radius: var(--r);
+    padding: 8px 10px;
+    max-height: 170px;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .kf-prompt.hidden { display: none; }
+
+  .kf-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: auto;
+    padding-top: 3px;
+  }
+  .kf-actions button { flex: 1; }
+
+  .kf-note {
+    font-size: 11.5px;
+    color: var(--run);
+    line-height: 1.4;
+  }
+  .kf-done {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ok);
+  }
+  .kf-done.is-bad { color: var(--held); }
+
+  /* Lỗi hiện ngay trên thẻ — không đẩy người dùng sang trang khác */
+  .kf-err {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    padding: 7px 10px;
+    border: 1px solid rgba(239, 68, 68, 0.4);
+    border-radius: var(--r);
+    background: var(--held-soft);
+    font-size: 12px;
+    color: var(--fg);
+    overflow-wrap: anywhere;
+  }
+  .kf-err.hidden { display: none; }
+  .kf-err-tag { flex-shrink: 0; font-weight: 700; color: var(--held); }
+
+  /* Form từ chối (inline trong thẻ) */
+  .kf-form {
+    padding: 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--r);
+    background: var(--surface-muted);
+    display: grid;
+    gap: 9px;
+  }
+  .kf-form-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--fg-muted);
+    margin-bottom: 4px;
+  }
+  .kf-codes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .kf-chip { position: relative; display: inline-flex; }
+  .kf-chip input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .kf-chip span {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--fg-muted);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background var(--ease), border-color var(--ease), color var(--ease);
+  }
+  .kf-chip span:hover { border-color: var(--border-strong); color: var(--fg); }
+  .kf-chip input:checked + span {
+    background: var(--held-soft);
+    border-color: rgba(239, 68, 68, 0.55);
+    color: var(--held);
+  }
+  .kf-chip input:focus-visible + span {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .kf-textarea {
+    width: 100%;
+    min-height: 64px;
+    resize: vertical;
+    line-height: 1.45;
+  }
+  .kf-count {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--fg-muted);
+    text-align: right;
+  }
+  .kf-count.is-ok { color: var(--ok); }
+
+  .kf-form-foot {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .kf-form-hint {
+    margin-right: auto;
+    font-size: 11px;
+    color: var(--fg-muted);
+    line-height: 1.35;
+  }
+
+  /* Trạng thái rỗng: "không có gì để làm" phải KHÁC "tải lỗi" */
+  .kf-empty {
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    background: var(--surface);
+    padding: 34px 18px;
+    text-align: center;
+    box-shadow: var(--shadow);
+  }
+  .kf-empty.is-ok { border-color: rgba(34, 197, 94, 0.35); }
+  .kf-empty-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .kf-empty.is-ok .kf-empty-title { color: var(--ok); }
+  .kf-empty-sub {
+    margin-top: 6px;
+    font-size: 12.5px;
+    color: var(--fg-muted);
+    line-height: 1.5;
+  }
+
+  /* ---------- Lightbox toàn màn hình ---------- */
+  .kf-lb {
+    position: fixed;
+    inset: 0;
+    z-index: 9500;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px 14px;
+    background: rgba(3, 7, 15, 0.95);
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
+  }
+  .kf-lb.hidden { display: none; }
+  .kf-lb-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .kf-lb-meta {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--fg-muted);
+  }
+  .kf-lb-meta b { color: var(--fg); }
+  .kf-lb-top-actions { display: flex; align-items: center; gap: 8px; }
+  .kf-lb-stage {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .kf-lb-stage img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    border-radius: 8px;
+    box-shadow: var(--shadow-lg);
+  }
+  .kf-lb-nav {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 44px;
+    height: 68px;
+    font-size: 20px;
+    background: rgba(11, 18, 32, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: var(--fg);
+    border-radius: var(--r);
+  }
+  .kf-lb-nav.prev { left: 0; }
+  .kf-lb-nav.next { right: 0; }
+  .kf-lb-nav:hover:not(:disabled) {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-ink);
+  }
+  .kf-lb-cap {
+    font-size: 12.5px;
+    color: var(--fg-muted);
+    line-height: 1.45;
+    max-height: 3.2em;
+    overflow: auto;
+    overflow-wrap: anywhere;
+  }
+  .kf-lb-cap b { color: var(--fg); }
+  .kf-lb-broken {
+    font-size: 13px;
+    color: var(--held);
+  }
+  body.kf-lb-open { overflow: hidden; }
+
+  @media (max-width: 900px) {
+    .kf-stats { max-width: none; }
+    .kf-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 640px) {
+    .kf-grid { grid-template-columns: 1fr; }
+    .kf-stats { grid-template-columns: 1fr 1fr; gap: 8px; }
+    .kf-field { width: 100%; }
+    .kf-field select { max-width: none; width: 100%; }
+    .kf-lb-nav { width: 38px; height: 56px; }
+  }
+</style>
+</head>
+<body>
+<div id="authOverlay" class="auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+  <form class="auth-card" onsubmit="submitPin(event)" autocomplete="off">
+    <div class="lock-badge" style="color:var(--fg)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true" style="filter:none"><rect x="5" y="10" width="14" height="10" rx="2" stroke="currentColor" stroke-width="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3" stroke="currentColor" stroke-width="2"/></svg></div>
+    <h2 id="authTitle" style="margin:0 0 4px;font-size:16px;font-weight:600">Xác Thực Truy Cập Hệ Thống</h2>
+    <p id="authSubtitle" style="margin:0;font-size:12px;color:var(--fg-muted)">Nhập mã PIN 6 chữ số để mở bảng duyệt ảnh keyframe</p>
+    <div class="seg-tabs auth-mode-tabs" id="authModeTabs" role="group" aria-label="Kiểu đăng nhập">
+      <button type="button" class="seg-tab active" id="authModeOwner" onclick="setAuthMode('owner')">Owner (PIN)</button>
+      <button type="button" class="seg-tab" id="authModeAgent" onclick="setAuthMode('agent')">Agent (mã 6 số)</button>
+    </div>
+    <div class="pin-boxes" id="pinBoxes">
+      <input type="password" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Chữ số 1" id="pin0"/>
+      <input type="password" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Chữ số 2" id="pin1"/>
+      <input type="password" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Chữ số 3" id="pin2"/>
+      <input type="password" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Chữ số 4" id="pin3"/>
+      <input type="password" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Chữ số 5" id="pin4"/>
+      <input type="password" inputmode="numeric" maxlength="1" pattern="[0-9]*" aria-label="Chữ số 6" id="pin5"/>
+    </div>
+    <div class="auth-err" id="authErr"></div>
+    <button type="submit" id="authBtn" class="btn-primary" style="width:100%;padding:10px">Mở Khóa</button>
+  </form>
+</div>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <div class="brand-mark">VS</div>
+      <div>
+        <h1 class="brand-title">
+          Duyệt Ảnh Keyframe
+          <span class="pill pill-accent">Trước khi gen video</span>
+        </h1>
+        <p class="brand-sub">Mỗi ảnh phải được duyệt trước khi agent được phép tiêu tiền animate nó thành video</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <div class="top-nav-group" role="group" aria-label="Chuyển giữa các trang">
+        <a class="top-nav-btn" href="/todos#/todos" data-nav="todos">Điều phối Shot</a>
+        <a class="top-nav-btn" href="/keyframe" data-nav="keyframe">Duyệt Ảnh</a>
+        <a class="top-nav-btn" href="/script" data-nav="script">Duyệt Script</a>
+        <a class="top-nav-btn" href="/shorts#/shorts" data-nav="shorts">Short Studio</a>
+        <a class="top-nav-btn" href="/youtube#/youtube" data-nav="youtube">YouTube</a>
+        <a class="top-nav-btn" href="/publish#/publish" data-nav="publish">Publish</a>
+        <a class="top-nav-btn" href="/library" data-nav="library">Thư viện</a>
+        <a class="top-nav-btn" href="/chat#/chat" data-nav="chat">Agent Chat</a>
+        <a class="top-nav-btn" href="/muse" data-nav="muse">Muse</a>
+      </div>
+      <span class="rb-identity hidden" id="identityChip" title="Danh tính phiên đăng nhập"></span>
+      <button type="button" id="logoutBtn" onclick="logout()" style="display:none">Khóa phiên</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div id="kfErrorStrip" class="kf-error hidden" role="alert" aria-live="assertive">
+    <div>
+      <div class="kf-error-title">Không tải được danh sách ảnh chờ duyệt</div>
+      <div class="kf-error-detail" id="kfErrorDetail"></div>
+      <div class="kf-error-hint">Lưới bên dưới có thể là dữ liệu cũ — không đồng nghĩa với “không có gì để duyệt”.</div>
+    </div>
+    <div class="kf-error-actions">
+      <button type="button" class="btn-sm" id="kfRetryBtn">Thử lại</button>
+    </div>
+  </div>
+
+  <section class="kf-stats" aria-label="Số liệu tổng hợp">
+    <div class="stat-card" id="kfCardTotal">
+      <div class="stat-label">Chờ duyệt</div>
+      <div class="stat-value" id="kfTotal">—</div>
+      <div class="stat-sub" id="kfTotalSub">Ảnh đang mở cổng keyframe</div>
+    </div>
+    <div class="stat-card is-shown" id="kfCardShown">
+      <div class="stat-label">Đang hiện</div>
+      <div class="stat-value" id="kfShown">—</div>
+      <div class="stat-sub">Thẻ ảnh trong lưới</div>
+    </div>
+  </section>
+
+  <section class="toolbar">
+    <div class="toolbar-group">
+      <label class="kf-field" for="kfJobFilter">
+        <span class="kf-field-label">Job</span>
+        <select id="kfJobFilter" aria-label="Lọc theo job">
+          <option value="">Tất cả job</option>
+        </select>
+      </label>
+      <label class="kf-toggle" for="kfUnseen" id="kfUnseenWrap">
+        <input type="checkbox" id="kfUnseen"/>
+        <span>Chỉ ảnh chưa ai xem</span>
+      </label>
+    </div>
+    <div class="toolbar-group">
+      <span class="kf-updated" id="kfUpdatedAt">Chưa tải dữ liệu</span>
+      <button type="button" class="btn-primary" id="kfRefreshBtn">Làm mới ngay</button>
+    </div>
+  </section>
+
+  <div id="kfGrid" class="kf-grid" aria-live="polite">
+    <div class="kf-empty"><div class="kf-empty-title">Đang tải danh sách ảnh chờ duyệt…</div></div>
+  </div>
+</main>
+
+<div id="kfLightbox" class="kf-lb hidden" role="dialog" aria-modal="true" aria-label="Xem ảnh keyframe lớn">
+  <div class="kf-lb-top">
+    <div class="kf-lb-meta" id="kfLbMeta"></div>
+    <div class="kf-lb-top-actions">
+      <button type="button" class="btn-sm" id="kfLbPrevTop">Ảnh trước</button>
+      <button type="button" class="btn-sm" id="kfLbNextTop">Ảnh tiếp</button>
+      <button type="button" class="btn-sm" id="kfLbClose">Đóng (Esc)</button>
+    </div>
+  </div>
+  <div class="kf-lb-stage">
+    <button type="button" class="kf-lb-nav prev" id="kfLbPrev" aria-label="Ảnh trước">‹</button>
+    <img id="kfLbImg" alt="" decoding="async"/>
+    <button type="button" class="kf-lb-nav next" id="kfLbNext" aria-label="Ảnh sau">›</button>
+  </div>
+  <div class="kf-lb-cap" id="kfLbCap"></div>
+</div>
+
+<!-- core.js có listener keydown toàn cục trỏ tới #webViewerModal; trang này không dùng
+     modal đó nên giữ một khung rỗng để listener không ném TypeError khi gõ phím. -->
+<div id="webViewerModal" class="modal-backdrop" aria-hidden="true"></div>
+
+<script src="/static/js/core.js?v=b1"></script>
+<script src="/static/js/keyframe.js?v=b1"></script>
+</body>
+</html>

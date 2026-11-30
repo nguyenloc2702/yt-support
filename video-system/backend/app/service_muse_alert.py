@@ -28,13 +28,10 @@ Báo "đã sống lại" (recovery):
   owner — dùng chung sẽ làm hỏng ngữ nghĩa ack (một row "đã ack" mà thực ra
   chỉ là "đã hồi phục"). Không thể thêm bảng. Vậy schema **không** diễn đạt
   được việc này bằng dữ liệu bền vững.
-- Cách chọn: dedupe bằng set trong bộ nhớ `_recovered_episodes`, khoá
-  `(identity, episode_started)`. Hệ quả restart: process khởi động lại thì set
-  rỗng, nên một đợt đã báo hồi phục *có thể* bị báo lại **đúng một lần** nếu
-  muse vẫn đang sống và chưa có đợt im lặng mới. Đây là cái giá đã biết và
-  chấp nhận: thừa một tin "đã sống lại" vô hại, còn thiếu thì owner lại không
-  phân biệt được "hồi phục" với "bỏ lỡ". Không có tin nhắn nào bị gửi lặp
-  trong cùng một vòng đời process.
+- Cách chọn (cập nhật 2026-11-30): dedupe bằng cột `muse_alerts.recovered_at`.
+  Bản đầu dùng set trong RAM vì tưởng schema không diễn đạt được; sau đó thêm
+  cột + migration nên trạng thái **bền qua restart**. Mỗi đợt chỉ báo hồi phục
+  một lần, kể cả khi process chết giữa chừng.
 - Chỉ đánh dấu đã hồi phục **sau khi gửi thành công**; nếu transport tắt hoặc
   gửi lỗi thì giữ nguyên để lần quét sau thử lại (không spam vì không gửi gì).
 """
@@ -62,18 +59,16 @@ MAX_MESSAGE_LINES = 10
 MUSE_PAGE_URL = "https://vidfac.gacdero.vn/muse"
 
 _SELECT_COLS = ("id, identity, episode_started, age_sec, item_id, shot_index,"
-                " created_at, acked_at")
-
-# Dedupe hồi phục trong bộ nhớ — xem docstring module để biết vì sao không
-# dùng được cột DB nào và hệ quả khi restart.
-_recovered_episodes: set[tuple[str, float]] = set()
-_recovered_lock = threading.Lock()
-
+                " created_at, acked_at, recovered_at")
 
 def _reset_recovery_memory() -> None:
-    """Xoá trí nhớ dedupe. Dùng cho test và để mô phỏng restart."""
-    with _recovered_lock:
-        _recovered_episodes.clear()
+    """Giữ tên hàm cho test cũ.
+
+    Trạng thái hồi phục giờ nằm ở cột `muse_alerts.recovered_at`, nên không còn
+    gì trong RAM để xoá — "restart" không làm mất trí nhớ nữa. Hàm này trở
+    thành no-op và test restart được viết lại để chứng minh điều đó.
+    """
+    return None
 
 
 class MuseAlertError(Exception):
@@ -209,6 +204,7 @@ def _alert_row(row: dict) -> dict:
         "created_at": row["created_at"],
         "acked_at": row["acked_at"],
         "is_acked": row["acked_at"] is not None,
+        "recovered_at": row["recovered_at"],
     }
 
 
@@ -235,20 +231,26 @@ def _detect_recoveries(store, muses: list[dict]) -> list[dict]:
         row = latest.get(muse["name"])
         if row is None or row["episode_started"] >= last_seen:
             continue
-        key = (row["identity"], row["episode_started"])
-        with _recovered_lock:
-            if key in _recovered_episodes:
-                continue
+        if row["recovered_at"] is not None:
+            continue  # đợt này đã báo hồi phục rồi — bền qua restart
         item = _alert_row(row)
         item["recovered_at"] = last_seen
         recovered.append(item)
     return recovered
 
 
-def _mark_recovered(recovered: list[dict]) -> None:
-    with _recovered_lock:
-        for item in recovered:
-            _recovered_episodes.add((item["identity"], item["episode_started"]))
+def _mark_recovered(store, recovered: list[dict]) -> None:
+    """Ghi mốc vào DB. `AND recovered_at IS NULL` để hai lượt quét chồng nhau
+    không cùng đánh dấu (và không cùng gửi)."""
+    if not recovered:
+        return
+    ts = now()
+    for item in recovered:
+        store.execute(
+            "UPDATE muse_alerts SET recovered_at=? "
+            "WHERE identity=? AND episode_started=? AND recovered_at IS NULL",
+            (ts, item["identity"], item["episode_started"]),
+        )
 
 
 def scan_and_alert(store, *, send: Callable[[str], None] | None = None,
@@ -350,7 +352,7 @@ def scan_and_alert(store, *, send: Callable[[str], None] | None = None,
             sent_any = True
             # Chỉ chốt sau khi gửi được: gửi lỗi/tắt transport thì lần sau thử
             # lại, tránh mất tin "đã sống lại".
-            _mark_recovered(recovered)
+            _mark_recovered(store, recovered)
         except Exception:  # noqa: BLE001
             log.exception("gửi hồi phục muse thất bại (%d đợt)",
                           len(recovered))

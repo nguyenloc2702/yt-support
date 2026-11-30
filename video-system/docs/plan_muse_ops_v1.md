@@ -106,3 +106,21 @@ Hạn mức mặc định (env ghi đè được):
 
 1. **`script_pending` và `missing_info` không giữ chỗ.** `next_shot` trả shot ở hai bucket này mà không có lease, nên hai muse gọi cùng lúc có thể nhận cùng một shot duyệt script. Chỉ hoạt động đúng khi cổng script TẮT (hiện tại: cả 78 job đều tắt). Muốn bật cổng cho job thật thì phải làm trước: thêm cột claim riêng cho duyệt script, hoặc dùng chung `review_claimed_by` với điều kiện bỏ ràng buộc `video_hash IS NOT NULL`.
 2. **Trạng thái hồi phục không bền qua restart.** Dedupe "đã báo sống lại" nằm trong RAM (`_recovered_episodes`), vì bảng `muse_alerts` không có cột `recovered_at` và agent bị giới hạn file. Hệ quả: restart đúng lúc một muse vừa hồi phục → có thể gửi lại 1 tin. Muốn bền: thêm cột `recovered_at` + migration.
+
+---
+
+## Vòng 4 (2026-11-30 15:20) — đóng hai nợ
+
+1. **Keyframe còn 1 phiếu duyệt** (owner chốt). Lý do: 4788 ảnh × 2 phiếu = 9576 lượt
+   duyệt, không ai làm nổi; ảnh rẻ, sai thì vẽ lại. Vẫn đổi được bằng env
+   `KEYFRAME_APPROVALS_NEEDED` (kẹp 1..3) nếu thấy lọt ảnh xấu.
+2. **Trạng thái "đã báo sống lại" đã bền.** Thêm cột `muse_alerts.recovered_at`
+   + migration, bỏ set trong RAM. Restart không còn gửi lặp.
+
+Thêm trang `/keyframe` (duyệt ảnh: grid ảnh lớn, lightbox, reject có mã lỗi).
+
+### Nợ còn lại
+
+- `missing_info` trả shot mà không giữ chỗ — **đúng thiết kế** (đó là thông báo cho
+  owner, không phải việc để làm), không cần sửa.
+- Chưa có rate limit riêng cho hành động `keyframe` (dùng chung `upload`/`review`).

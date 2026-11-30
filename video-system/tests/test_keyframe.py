@@ -68,6 +68,16 @@ def _upload(store, item_id: str, h: str = HASH_1) -> dict:
     return gate.mark_uploaded(store, item_id, IDX, h)
 
 
+@pytest.fixture()
+def two_votes(monkeypatch):
+    """Chạy nhánh 2 phiếu (env override) cho các test kiểm luật đa phiếu.
+
+    Mặc định prod là 1 phiếu; các test dưới đây kiểm luật "cần 2 người khác
+    nhau" vẫn phải đúng khi owner nâng lại bằng env.
+    """
+    monkeypatch.setenv("KEYFRAME_APPROVALS_NEEDED", "2")
+
+
 def _approve(store, item_id: str, who: str) -> dict:
     return gate.submit_review(store, item_id, IDX, who, {"verdict": "approve"})
 
@@ -135,22 +145,17 @@ def test_upload_requires_a_hash(store_fixture):
 # 3 — two distinct approves close the gate ----------------------------------
 
 
-def test_one_approve_pending_two_approve_closed(store_fixture):
+def test_single_approve_closes_gate_by_default(store_fixture):
+    """Mặc định 1 phiếu (owner chốt 2026-11-30): ảnh rẻ, sai thì vẽ lại."""
     item_id, shot_id = _seed(store_fixture)
     _upload(store_fixture, item_id)
 
     first = _approve(store_fixture, item_id, "muse-a")
     assert first["shot"]["approvals"] == 1
-    assert first["shot"]["keyframe_status"] == "pending_review"
-    assert first["gate_closed"] is False
+    assert first["shot"]["keyframe_status"] == "approved"
+    assert first["gate_closed"] is True
     assert first["review"]["keyframe_hash"] == HASH_1
     assert first["review"]["defect_code"] is None
-
-    second = _approve(store_fixture, item_id, "muse-b")
-    assert second["shot"]["approvals"] == 2
-    assert second["shot"]["keyframe_status"] == "approved"
-    assert second["shot"]["keyframe_round"] == 1
-    assert second["gate_closed"] is True
 
     shot = _shot_row(store_fixture, shot_id)
     assert gate.effective_status(shot) == "approved"
@@ -158,16 +163,30 @@ def test_one_approve_pending_two_approve_closed(store_fixture):
 
     summary = gate.summary(store_fixture, item_id, IDX)
     assert summary["keyframe_status"] == "approved"
-    assert summary["approvals"] == 2
+    assert summary["approvals"] == 1
     assert summary["rejects"] == 0
     assert summary["gate_closed"] is True
-    assert [r["verdict"] for r in summary["reviews"]] == ["approve", "approve"]
+    assert [r["verdict"] for r in summary["reviews"]] == ["approve"]
 
 
 # 4 — one vote per reviewer per round --------------------------------------
 
 
-def test_same_reviewer_twice_is_already_reviewed(store_fixture):
+def test_two_votes_mode_needs_both(store_fixture, two_votes):
+    """Env=2 thì một phiếu chưa đủ — nhánh này còn nguyên, chỉ đổi mặc định."""
+    item_id, _ = _seed(store_fixture)
+    _upload(store_fixture, item_id)
+
+    first = _approve(store_fixture, item_id, "muse-a")
+    assert first["shot"]["keyframe_status"] == "pending_review"
+    assert first["gate_closed"] is False
+
+    second = _approve(store_fixture, item_id, "muse-b")
+    assert second["shot"]["keyframe_status"] == "approved"
+    assert second["gate_closed"] is True
+
+
+def test_same_reviewer_twice_is_already_reviewed(store_fixture, two_votes):
     item_id, _ = _seed(store_fixture)
     _upload(store_fixture, item_id)
     _approve(store_fixture, item_id, "muse-a")
@@ -180,7 +199,7 @@ def test_same_reviewer_twice_is_already_reviewed(store_fixture):
     assert _review_count(store_fixture, item_id) == 1
 
 
-def test_same_reviewer_cannot_double_approve_into_a_pass(store_fixture):
+def test_same_reviewer_cannot_double_approve_into_a_pass(store_fixture, two_votes):
     item_id, shot_id = _seed(store_fixture)
     _upload(store_fixture, item_id)
     _approve(store_fixture, item_id, "muse-a")
@@ -195,17 +214,17 @@ def test_same_reviewer_cannot_double_approve_into_a_pass(store_fixture):
 
 
 def test_approve_after_closed_is_gate_closed(store_fixture):
+    """Mặc định 1 phiếu ⇒ phiếu thứ hai đã là sau-khi-chốt."""
     item_id, _ = _seed(store_fixture)
     _upload(store_fixture, item_id)
     _approve(store_fixture, item_id, "muse-a")
-    _approve(store_fixture, item_id, "muse-b")
 
     with pytest.raises(gate.KeyframeGateError) as err:
-        _approve(store_fixture, item_id, "muse-c")
+        _approve(store_fixture, item_id, "muse-b")
 
     assert err.value.status_code == 409
     assert err.value.code == "gate_closed"
-    assert _review_count(store_fixture, item_id) == 2
+    assert _review_count(store_fixture, item_id) == 1
 
 
 # 6 — mandatory reject detail, no partial write -----------------------------
@@ -287,7 +306,7 @@ def test_lowercase_code_is_normalized(store_fixture):
 # 8 — a valid reject kills the round ---------------------------------------
 
 
-def test_valid_reject_stales_approvals_and_bumps_round(store_fixture):
+def test_valid_reject_stales_approvals_and_bumps_round(store_fixture, two_votes):
     item_id, shot_id = _seed(store_fixture)
     _upload(store_fixture, item_id)
     _approve(store_fixture, item_id, "muse-a")
@@ -347,17 +366,17 @@ def test_review_after_reject_needs_a_new_image(store_fixture):
 
 
 def test_reject_after_closed_is_gate_closed(store_fixture):
+    """1 phiếu đã chốt ⇒ reject đến sau bị chặn, không kéo ảnh về rejected."""
     item_id, shot_id = _seed(store_fixture)
     _upload(store_fixture, item_id)
     _approve(store_fixture, item_id, "muse-a")
-    _approve(store_fixture, item_id, "muse-b")
 
     with pytest.raises(gate.KeyframeGateError) as err:
-        gate.submit_review(store_fixture, item_id, IDX, "muse-c", _reject_body())
+        gate.submit_review(store_fixture, item_id, IDX, "muse-b", _reject_body())
 
     assert err.value.status_code == 409
     assert err.value.code == "gate_closed"
-    assert _review_count(store_fixture, item_id) == 2
+    assert _review_count(store_fixture, item_id) == 1
 
     shot = _shot_row(store_fixture, shot_id)
     assert shot["keyframe_status"] == "approved"
@@ -395,7 +414,7 @@ def test_null_uploader_allows_anyone(store_fixture):
 # 11 — a new image after a reject opens round 2 with a clean slate ----------
 
 
-def test_new_upload_after_reject_starts_round_two(store_fixture):
+def test_new_upload_after_reject_starts_round_two(store_fixture, two_votes):
     item_id, shot_id = _seed(store_fixture)
     _upload(store_fixture, item_id)
     _approve(store_fixture, item_id, "muse-a")

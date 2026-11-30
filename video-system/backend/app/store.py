@@ -726,7 +726,10 @@ CREATE TABLE IF NOT EXISTS muse_alerts (
   item_id TEXT,
   shot_index INTEGER,
   created_at REAL NOT NULL,
-  acked_at REAL
+  acked_at REAL,
+  -- Moc da bao "song lai" cho dot im lang nay. Truoc day trang thai nay nam
+  -- trong RAM nen restart co the gui lai 1 tin; luu vao DB thi khong.
+  recovered_at REAL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_muse_alerts_episode
   ON muse_alerts(identity, episode_started);
@@ -849,6 +852,10 @@ _IDEMPOTENCY_MIGRATION_COLS = [
 ]
 
 # Muse proposals (đã deploy trước khi có brief_id) — ALTER bổ sung khi thiếu.
+_MUSE_ALERTS_MIGRATION_COLS = [
+    ("recovered_at", "REAL"),  # mốc đã báo "sống lại" — trước đây nằm trong RAM
+]
+
 _MUSE_PROPOSALS_MIGRATION_COLS = [
     ("brief_id", "TEXT"),  # link sang job_briefs khi script-writer convert (Q6)
     ("claimed_by", "TEXT"),  # B1: soft-claim lease khi dispatch review
@@ -915,6 +922,12 @@ class SQLiteStore(Store):
         for col, col_def in _IDEMPOTENCY_MIGRATION_COLS:
             if existing_idem_cols and col not in existing_idem_cols:
                 conn.execute(f"ALTER TABLE idempotency ADD COLUMN {col} {col_def}")
+        existing_alert_cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(muse_alerts)").fetchall()
+        }
+        for col, col_def in _MUSE_ALERTS_MIGRATION_COLS:
+            if existing_alert_cols and col not in existing_alert_cols:
+                conn.execute(f"ALTER TABLE muse_alerts ADD COLUMN {col} {col_def}")
         existing_prop_cols = {
             r[1] for r in conn.execute("PRAGMA table_info(muse_proposals)").fetchall()
         }
