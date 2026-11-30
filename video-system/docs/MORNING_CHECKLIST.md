@@ -99,9 +99,15 @@ curl -X POST -H "Authorization: Bearer <token>" https://vidfac.gacdero.vn/api/v1
 | `/cast` | job nào đã chốt dàn, nhân vật nào đủ ảnh |
 | `/keyframe` | ảnh đang chờ duyệt, tổng toàn hệ |
 
-## Giới hạn hiện tại — biết trước để không bất ngờ
+## Đã đóng (2026-12-01 01:45)
 
-1. **Chưa có cảnh báo khi ảnh nhân vật bị trả** — muse phải tự hỏi lại.
-2. **Keyframe chưa ràng buộc hash nhân vật** — server kiểm *có khai báo* và *nhân vật đã duyệt*, nhưng chưa kiểm *hash có khớp bản đang hiệu lực*. Đổi ảnh nhân vật sau khi đã có keyframe thì keyframe cũ **không** tự mất hiệu lực.
-3. **Ảnh thật thu theo nhóm 5 shot** — nếu thấy ảnh không khớp, đó là việc của khâu reference, không phải của muse.
-4. **Chưa có nút xoá job** trên giao diện — job tạo sai phải xoá bằng API.
+- Keyframe **bị vô hiệu tự động** khi ảnh nhân vật đổi: server gắn hash nhân vật vào keyframe lúc upload, dispatch so lại, lệch thì trả về hàng chờ vẽ.
+- Ảnh tham chiếu giả (`system_concept_card`) đã xoá khỏi dữ liệu: 118 dòng, backup ở `data/retired_fake_refs_*.json`. Còn 1007 ảnh thật.
+- Trang `/cast` đã kiểm bằng Chromium thật: danh sách job, thẻ nhân vật, trạng thái 0/2–1/2–2/2, banner chặn keyframe, `<script>` trong tên render thành chữ.
+
+## Giới hạn còn lại — biết trước để không bất ngờ
+
+1. **Không có tin nhắn riêng khi ảnh nhân vật bị trả** — trạng thái hiện trên `/cast`, và muse tự nhận lại việc `needs_character_sheet`. Không có thông báo đẩy.
+2. **Ảnh thật thu theo nhóm 5 shot** — nếu thấy ảnh không khớp, đó là việc của khâu reference, không phải của muse.
+3. **Chưa có nút xoá job** trên giao diện — job tạo sai phải xoá bằng API.
+4. **Keyframe phải khai báo `character_ids` bằng tay** — không có gì nhắc muse nếu nó quên; server trả 422 nhưng muse phải đọc lỗi.
