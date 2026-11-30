@@ -376,3 +376,19 @@ def knowledge():
     from backend.app.main import knowledge as service
     return service
 
+
+
+@pytest.fixture()
+def approve_keyframes():
+    """Đánh dấu keyframe của mọi shot trong job là đã duyệt.
+
+    Cổng keyframe (2026-11-30) chặn `empty_ready` cho tới khi ảnh được duyệt.
+    Các test cũ chỉ quan tâm tới dispatch/chấm/ráp — chúng cần một job "ảnh đã
+    xong" để đi tiếp, chứ không muốn dựng cả vòng duyệt ảnh trong mỗi test.
+    """
+    def _approve(item_id: str) -> None:
+        from backend.app.main import store as _store
+        _store.execute(
+            "UPDATE shots SET keyframe_status='approved' WHERE item_id=? "
+            "AND status != 'superseded'", (item_id,))
+    return _approve

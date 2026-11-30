@@ -61,8 +61,10 @@ def _next(client, admin, item_id: str) -> dict:
 # --------------------------------------------------------------------------
 # 1 — gate tắt: hành vi cũ y nguyên (regression guard)
 # --------------------------------------------------------------------------
-def test_gate_off_script_null_still_empty_ready(client, admin, store_fixture, make_job):
+def test_gate_off_script_null_still_empty_ready(client, admin, store_fixture,
+                                                make_job, approve_keyframes):
     item = make_job(count=2)
+    approve_keyframes(item)  # cổng keyframe: ảnh phải duyệt trước khi gen
     # mặc định script_gate_enabled=0, script_status=NULL
     body = _next(client, admin, item)
     assert body["reason"] == "empty_ready"
@@ -91,8 +93,10 @@ def test_gate_on_script_null_is_script_pending(client, admin, store_fixture, mak
 # --------------------------------------------------------------------------
 # 3 — gate bật, script approved ⇒ empty_ready
 # --------------------------------------------------------------------------
-def test_gate_on_script_approved_is_empty_ready(client, admin, store_fixture, make_job):
+def test_gate_on_script_approved_is_empty_ready(client, admin, store_fixture,
+                                                make_job, approve_keyframes):
     item = make_job(count=2)
+    approve_keyframes(item)
     _set_gate(store_fixture, item, True)
     _set_script_status(store_fixture, item, "approved")
 

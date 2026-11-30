@@ -730,12 +730,34 @@ CREATE TABLE IF NOT EXISTS muse_alerts (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_muse_alerts_episode
   ON muse_alerts(identity, episode_started);
+
+-- Phieu duyet KEYFRAME. Tach khoi shot_reviews (phieu video) vi khoa la
+-- keyframe_hash chu khong phai video_hash, va vong duyet doc lap.
+CREATE TABLE IF NOT EXISTS keyframe_reviews (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL,
+  shot_index INTEGER NOT NULL,
+  keyframe_round INTEGER NOT NULL,
+  keyframe_hash TEXT NOT NULL,
+  reviewer TEXT NOT NULL,
+  verdict TEXT NOT NULL,          -- approve | reject
+  defect_code TEXT,
+  reason TEXT,
+  stale INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_keyframe_reviews_shot
+  ON keyframe_reviews(item_id, shot_index, keyframe_round);
 """
 
 _ITEM_MIGRATION_COLS = [
     # Phase 1: bat cong duyet script THEO TUNG JOB. Mac dinh 0 ⇒ job dang chay
     # khong bi chan, va bat dan cho job moi.
     ("script_gate_enabled", "INTEGER DEFAULT 0"),
+    # Hen gio tu rap: scheduler dat moc khi job lan dau "san sang rap"; rap khi
+    # now >= moc nay. NULL = khong cho rap (dang thieu dieu kien).
+    ("auto_assemble_after", "REAL"),
+    ("auto_assemble_state", "TEXT"),
     ("source_url", "TEXT"),
     ("bgm_enabled", "INTEGER DEFAULT 1"),
     ("subtitles_burned", "INTEGER DEFAULT 0"),
@@ -781,9 +803,19 @@ _SHOT_MIGRATION_COLS = [
     ("script_review_round", "INTEGER DEFAULT 1"),
     ("script_author", "TEXT"),
     ("script_claim_lease_until", "REAL"),
+    # Giu cho viec DUYET SCRIPT (nhu claim cua gen/cham). Thieu cot nay thi 2
+    # muse goi cung luc nhan trung 1 shot de duyet (no ky thuat da ghi trong
+    # plan_muse_ops_v1.md muc "No ky thuat").
+    ("script_claimed_by", "TEXT"),
     ("script_reject_count", "INTEGER DEFAULT 0"),
     # Uu tien dispatch (0 = binh thuong, cang lon cang lam truoc).
     ("priority", "INTEGER DEFAULT 0"),
+    # Cong duyet KEYFRAME (anh). NULL = chua ve ⇒ la viec "needs_keyframe".
+    ("keyframe_status", "TEXT"),
+    ("keyframe_round", "INTEGER DEFAULT 1"),
+    ("keyframe_reject_count", "INTEGER DEFAULT 0"),
+    ("keyframe_claimed_by", "TEXT"),
+    ("keyframe_claim_lease_until", "REAL"),
     # B1: soft-claim lease cho đường review (tách khỏi claimed_by = claim gen
     # shot đỏ — hai ngữ nghĩa khác nhau, không dùng chung cột).
     ("review_claimed_by", "TEXT"),

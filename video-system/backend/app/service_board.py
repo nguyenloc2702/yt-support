@@ -7,6 +7,7 @@ from typing import Any
 
 from . import new_id, now, service_flags
 from .service_items import ItemService
+from . import service_script_claim as script_claim
 from .store import Store
 
 # Bảng trừ điểm §4.2 — nguồn chân lý duy nhất trên server (C-1).
@@ -35,6 +36,18 @@ def review_claim_lease_sec() -> float:
         return float(os.environ.get("VIDEO_REVIEW_CLAIM_LEASE_SEC") or 900)
     except (TypeError, ValueError):
         return 900.0
+
+
+def keyframe_claim_lease_sec() -> float:
+    """Thời hạn giữ chỗ khi giao việc vẽ / duyệt keyframe.
+
+    Vẽ ảnh lâu hơn chấm clip (model ảnh chậm, có thể phải vẽ lại), nên mặc định
+    rộng hơn: 30 phút. Hết lease tự trả lại hàng chờ.
+    """
+    try:
+        return float(os.environ.get("VIDEO_KEYFRAME_CLAIM_LEASE_SEC") or 1800)
+    except (TypeError, ValueError):
+        return 1800.0
 
 
 def gen_claim_lease_sec() -> float:
@@ -477,8 +490,10 @@ class BoardService:
         buckets: dict[str, list[dict]] = {
             "red_regen": [],
             "script_pending": [],
-            "empty_ready": [],
             "waiting_review": [],
+            "keyframe_review": [],
+            "needs_keyframe": [],
+            "empty_ready": [],
             "missing_info": [],
         }
         for s in shots:
@@ -500,7 +515,16 @@ class BoardService:
                 elif not ready:
                     buckets["script_pending"].append(s)
                 else:
-                    buckets["empty_ready"].append(s)
+                    # Cổng KEYFRAME: ảnh phải được vẽ VÀ duyệt xong mới được gen
+                    # clip. Trước đây server không kiểm, nên muse có thể gen
+                    # thẳng từ prompt — tiền gen tiêu trước khi ai nhìn ảnh.
+                    kf = self._keyframe_status(s)
+                    if kf == "approved":
+                        buckets["empty_ready"].append(s)
+                    elif kf == "pending_review":
+                        buckets["keyframe_review"].append(s)
+                    else:  # missing | rejected ⇒ phải vẽ (lại)
+                        buckets["needs_keyframe"].append(s)
 
         buckets["waiting_review"] = self._review_bucket(
             caller, shots, self._group_active_reviews(item_id)
@@ -521,18 +545,26 @@ class BoardService:
             "red_regen",
             "script_pending",
             "waiting_review",
+            "keyframe_review",
+            "needs_keyframe",
             "empty_ready",
             "missing_info",
         ):
             if not buckets[reason]:
                 continue
-            if reason in {"red_regen", "empty_ready", "waiting_review"}:
+            if reason in {"red_regen", "empty_ready", "waiting_review",
+                          "keyframe_review", "needs_keyframe", "script_pending"}:
                 shot = None
                 lease = None
                 for cand in buckets[reason]:
-                    lease = (self._try_review_claim(cand, caller)
-                             if reason == "waiting_review"
-                             else self._try_gen_claim(cand, caller))
+                    if reason == "waiting_review":
+                        lease = self._try_review_claim(cand, caller)
+                    elif reason == "script_pending":
+                        lease = script_claim.try_claim(self.store, cand, caller)
+                    elif reason in {"keyframe_review", "needs_keyframe"}:
+                        lease = self._try_keyframe_claim(cand, caller)
+                    else:
+                        lease = self._try_gen_claim(cand, caller)
                     if lease is not None:
                         shot = cand
                         break
@@ -544,9 +576,12 @@ class BoardService:
                     "shot": self._format_shot(shot, caller=caller, privileged=privileged),
                     "reason": reason,
                     "claim_lease_until": lease,
-                    "claim_lease_sec": (review_claim_lease_sec()
-                                        if reason == "waiting_review"
-                                        else gen_claim_lease_sec()),
+                    "claim_lease_sec": (
+                        script_claim.script_lease_sec() if reason == "script_pending"
+                        else review_claim_lease_sec() if reason == "waiting_review"
+                        else keyframe_claim_lease_sec()
+                        if reason in {"keyframe_review", "needs_keyframe"}
+                        else gen_claim_lease_sec()),
                 }
             return {
                 "shot": self._format_shot(
@@ -647,6 +682,29 @@ class BoardService:
         except (TypeError, ValueError):
             lease = 0.0
         return holder if lease > now() else None
+
+    @staticmethod
+    def _keyframe_status(shot: dict) -> str:
+        """'missing' | 'pending_review' | 'approved' | 'rejected'."""
+        status = (shot.get("keyframe_status") or "").strip()
+        if status in {"pending_review", "approved", "rejected"}:
+            return status
+        # Có ảnh nhưng chưa có trạng thái (dữ liệu cũ) ⇒ coi như đã duyệt để
+        # 21 job đang chạy không bị chặn giữa đường bởi cổng mới.
+        return "approved" if shot.get("keyframe_asset_id") else "missing"
+
+    def _try_keyframe_claim(self, shot: dict, caller: str) -> float | None:
+        """CAS giữ chỗ việc VẼ / DUYỆT keyframe."""
+        t = now()
+        lease = t + keyframe_claim_lease_sec()
+        claimed = self.store.cas_update(
+            "UPDATE shots SET keyframe_claimed_by=?, keyframe_claim_lease_until=? "
+            "WHERE id=? AND status != 'superseded' "
+            "AND (keyframe_claim_lease_until IS NULL OR keyframe_claim_lease_until < ? "
+            "OR keyframe_claimed_by = ?)",
+            (caller, lease, shot["id"], t, caller),
+        )
+        return lease if claimed else None
 
     def _try_review_claim(self, shot: dict, caller: str) -> float | None:
         """CAS giữ chỗ việc CHẤM. Trả lease mới, hoặc None nếu người khác vừa thắng.

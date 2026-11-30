@@ -1117,7 +1117,10 @@ class TodoService:
         thumbs = [i for i in images if i.get("kind") == "thumbnail"]
         has_thumbnail = len(thumbs) > 0
         thumbnail_url = thumbs[-1]["file_url"] if thumbs else None
-        hook_hint = (shots_formatted[0]["narration"] if shots_formatted else "")[:140]
+        # `or ""` là bắt buộc: shot có narration NULL (import thiếu, dữ liệu cũ)
+        # làm `None[:140]` ném TypeError và cả danh sách job trả 500 cho MỌI
+        # người, không riêng job đó.
+        hook_hint = ((shots_formatted[0]["narration"] or "") if shots_formatted else "")[:140]
         thumbnail_prompt_hint = (
             f"16:9 YouTube Thumbnail (1280x720): high-contrast focal visual for '{item.get('title', '')}', "
             f"hook concept: '{hook_hint}', bold minimal 2-3 word text overlay, Crayon Capital editorial contrast."
@@ -1390,8 +1393,14 @@ class TodoService:
                 )
             if kind == "keyframe" and target_shots:
                 for s_idx in target_shots:
+                    # Upload ảnh MỞ một vòng duyệt mới: ảnh phải qua 2 phiếu
+                    # approve thì muse mới được phép gen clip từ nó. Không đặt
+                    # trạng thái ở đây thì cổng keyframe không bao giờ đóng.
                     conn.execute(
-                        "UPDATE shots SET keyframe_asset_id=?, keyframe_hash=?, updated_at=? "
+                        "UPDATE shots SET keyframe_asset_id=?, keyframe_hash=?, "
+                        "keyframe_status='pending_review', "
+                        "keyframe_claimed_by=NULL, keyframe_claim_lease_until=NULL, "
+                        "updated_at=? "
                         "WHERE item_id=? AND index_num=? AND status != 'superseded'",
                         (ast_id, img_sha, t, item_id, int(s_idx)),
                     )

@@ -12,12 +12,16 @@ import pytest
 
 
 @pytest.fixture()
-def board_job(client, ingest, admin, make_item_fn, import_payload_factory, wav_file):
+def board_job(client, ingest, admin, make_item_fn, import_payload_factory,
+              wav_file, approve_keyframes):
     item_id = make_item_fn("priority-dispatch")
     payload = import_payload_factory(count=4, duration=32.0, seg=8.0)
     payload["audio"]["file_path"] = str(wav_file(32.0))
     r = client.post(f"/api/v1/items/{item_id}/shots/import", headers=ingest, json=payload)
     assert r.status_code == 201, r.text
+    # Cổng keyframe chặn empty_ready tới khi ảnh được duyệt; test này chỉ quan
+    # tâm thứ tự ưu tiên nên cho ảnh "đã duyệt" sẵn.
+    approve_keyframes(item_id)
     return item_id
 
 

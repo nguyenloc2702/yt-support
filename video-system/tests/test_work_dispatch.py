@@ -77,8 +77,9 @@ def frozen(store_fixture):
 # --------------------------------------------------------------------------
 # 1 — one job with empty shots: returns work, claimed, item_id set
 # --------------------------------------------------------------------------
-def test_single_empty_job_returns_shot(make_job, store_fixture):
+def test_single_empty_job_returns_shot(make_job, store_fixture, approve_keyframes):
     job = make_job(count=2, title="solo", updated_at=0.0)
+    approve_keyframes(job)
 
     out = next_work(store_fixture, board, CALLER)
 
@@ -92,9 +93,12 @@ def test_single_empty_job_returns_shot(make_job, store_fixture):
 # --------------------------------------------------------------------------
 # 2 — no claim leak: exactly one claim, losing job's shots stay free
 # --------------------------------------------------------------------------
-def test_successful_call_claims_exactly_one_shot(make_job, store_fixture):
+def test_successful_call_claims_exactly_one_shot(make_job, store_fixture,
+                                                approve_keyframes):
     older = make_job(count=2, title="leak-older", updated_at=100.0)
     newer = make_job(count=2, title="leak-newer", updated_at=200.0)
+    approve_keyframes(older)
+    approve_keyframes(newer)
 
     before = _claimed_count(store_fixture)
     out = next_work(store_fixture, board, CALLER, item_ids=[older, newer])

@@ -70,13 +70,15 @@ def test_script_page_is_served(client):
 
 
 def test_work_next_returns_job_id(client, ingest, make_item_fn,
-                                  import_payload_factory, wav_file):
+                                  import_payload_factory, wav_file,
+                                  approve_keyframes):
     """Job KHÔNG bật cổng: shot là empty_ready nên được giữ chỗ như bình thường."""
     item_id = make_item_fn("work-next")
     payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
     payload["audio"]["file_path"] = str(wav_file(8.0))
     assert client.post(f"/api/v1/items/{item_id}/shots/import",
                        headers=ingest, json=payload).status_code == 201
+    approve_keyframes(item_id)
 
     r = client.get("/api/v1/work/next", headers=ingest)
     assert r.status_code == 200, r.text
@@ -87,7 +89,10 @@ def test_work_next_returns_job_id(client, ingest, make_item_fn,
     # thì KHÔNG — hai bucket đó trả shot mà không có lease (nợ kỹ thuật đã ghi
     # trong plan: cần cột claim riêng cho duyệt script). Test ghi lại đúng
     # ranh giới đó thay vì giả vờ nó không tồn tại.
-    if body["reason"] in {"empty_ready", "red_regen", "waiting_review"}:
+    # Mọi loại việc THẬT (gen, chấm, duyệt ảnh, duyệt script) đều phải giữ chỗ.
+    # Chỉ `missing_info` là thông báo cho owner, không phải việc — không lease.
+    if body["reason"] in {"empty_ready", "red_regen", "waiting_review",
+                          "keyframe_review", "needs_keyframe", "script_pending"}:
         assert body["claim_lease_until"], f"{body['reason']} phải có lease"
     else:
         assert body["claim_lease_until"] is None

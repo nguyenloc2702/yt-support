@@ -29,6 +29,8 @@ from . import service_muse_identity
 from .service_muse_identity import MuseIdentityError
 from . import service_muse_presence as presence
 from . import service_muse_alert as muse_alert
+from . import service_auto_assemble as auto_assemble
+from . import service_keyframe as keyframe_gate
 from . import service_work_dispatch as work_dispatch
 from . import service_rate_limit as ratelimit
 from .service_rate_limit import RateLimitError
@@ -174,6 +176,8 @@ def _start_news_scheduler() -> None:
     start_watchdog_scheduler(store)
     # Cảnh báo muse treo: quét mỗi 5 phút, gửi Telegram 1 lần/đợt im lặng.
     muse_alert.start_alert_scheduler(store)
+    # Tự ráp: job sẵn sàng → hẹn 15 phút → ráp, không cần owner bấm.
+    auto_assemble.start_auto_assemble_scheduler(store, assembler, board)
 
 # -- Web PIN gate (chặn mọi request không có session/bearer hợp lệ) -----------
 # Mở: health, 3 endpoint auth/*, OPTIONS (preflight), "/favicon.ico", và "/" (shell HTML chứa
@@ -1725,6 +1729,52 @@ async def post_muse_heartbeat(request: Request):
     # Heartbeat KHÔNG bị rate-limit chặn (chặn = mất tín hiệu sống), chỉ đếm.
     _rate_record(caller, "heartbeat")
     return {"ok": True, **result}
+
+
+@app.get("/api/v1/todos/{item_id}/shots/{shot_index}/keyframe")
+def get_shot_keyframe(item_id: str, shot_index: int, request: Request = None):
+    """Trạng thái duyệt keyframe của 1 shot + phiếu hiện hành."""
+    auth.require(request, "read")
+    try:
+        return keyframe_gate.summary(store, item_id, shot_index)
+    except keyframe_gate.KeyframeGateError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.post("/api/v1/todos/{item_id}/shots/{shot_index}/keyframe-reviews")
+async def post_keyframe_review(item_id: str, shot_index: int, request: Request):
+    """Nộp phiếu duyệt keyframe: 2 approve khác người là chốt, 1 reject huỷ vòng."""
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        raise ApiError(422, "Invalid JSON payload", "validation_error")
+    if not isinstance(payload, dict):
+        raise ApiError(422, "Review body must be a JSON object", "validation_error")
+    _rate_guard(caller, "review")
+    try:
+        return await run_in_threadpool(
+            keyframe_gate.submit_review, store, item_id, shot_index, caller, payload)
+    except keyframe_gate.KeyframeGateError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.post("/api/v1/system/auto-assemble/scan")
+async def post_auto_assemble_scan(request: Request):
+    """Chạy 1 lượt quét tự ráp (nút thủ công + kiểm thử). `dry_run` để xem trước."""
+    auth.require(request, "manager")
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    return await run_in_threadpool(
+        auto_assemble.scan, store, assembler, board,
+        dry_run=bool(payload.get("dry_run")),
+        delay_sec=(int(payload["delay_sec"]) if payload.get("delay_sec") is not None else None),
+    )
 
 
 @app.get("/api/v1/script/pending")
