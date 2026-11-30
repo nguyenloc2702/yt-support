@@ -98,3 +98,101 @@ def test_shot_declaring_character_waits_for_sheet(client, admin, ingest, job,
 
     body = client.get(f"/api/v1/todos/{job}/shots/next", headers=admin).json()
     assert body["reason"] == "needs_character_sheet", body
+
+
+def test_keyframe_must_declare_characters(client, admin, ingest, job, tmp_path,
+                                          store_fixture):
+    """Shot có nhân vật ⇒ keyframe không khai báo thì bị chặn."""
+    import json as _json
+    from PIL import Image
+
+    store_fixture.execute("UPDATE shots SET character_ids=? WHERE item_id=?",
+                          (_json.dumps(["A"]), job))
+    img = tmp_path / "kf.png"
+    Image.new("RGB", (1280, 720), (20, 30, 40)).save(img)
+    with open(img, "rb") as fh:
+        r = client.post(f"/api/v1/todos/{job}/images", headers=ingest,
+                        files={"file": ("kf.png", fh, "image/png")},
+                        data={"kind": "keyframe", "shot_index": "1"})
+    assert r.status_code == 422
+    assert r.json()["code"] == "character_declaration_mismatch"
+
+
+def test_keyframe_blocked_when_character_not_approved(client, admin, ingest, job,
+                                                      tmp_path, store_fixture):
+    import json as _json
+    from PIL import Image
+
+    store_fixture.execute("UPDATE shots SET character_ids=? WHERE item_id=?",
+                          (_json.dumps(["A"]), job))
+    img = tmp_path / "kf2.png"
+    Image.new("RGB", (1280, 720), (20, 30, 40)).save(img)
+    with open(img, "rb") as fh:
+        r = client.post(f"/api/v1/todos/{job}/images", headers=ingest,
+                        files={"file": ("kf2.png", fh, "image/png")},
+                        data={"kind": "keyframe", "shot_index": "1",
+                              "character_ids": '["A"]'})
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "character_not_approved"
+
+
+def test_keyframe_without_characters_is_unaffected(client, admin, ingest, job,
+                                                   tmp_path):
+    from PIL import Image
+
+    img = tmp_path / "kf3.png"
+    Image.new("RGB", (1280, 720), (20, 30, 40)).save(img)
+    with open(img, "rb") as fh:
+        r = client.post(f"/api/v1/todos/{job}/images", headers=ingest,
+                        files={"file": ("kf3.png", fh, "image/png")},
+                        data={"kind": "keyframe", "shot_index": "1"})
+    assert r.status_code == 201, r.text
+
+
+def test_keyframe_must_declare_characters(client, admin, ingest, job, tmp_path,
+                                          store_fixture):
+    """Shot có nhân vật ⇒ keyframe không khai báo thì bị chặn."""
+    import json as _json
+    from PIL import Image
+
+    store_fixture.execute("UPDATE shots SET character_ids=? WHERE item_id=?",
+                          (_json.dumps(["A"]), job))
+    img = tmp_path / "kf.png"
+    Image.new("RGB", (1280, 720), (20, 30, 40)).save(img)
+    with open(img, "rb") as fh:
+        r = client.post(f"/api/v1/todos/{job}/images", headers=ingest,
+                        files={"file": ("kf.png", fh, "image/png")},
+                        data={"kind": "keyframe", "shot_index": "1"})
+    assert r.status_code == 422
+    assert r.json()["code"] == "character_declaration_mismatch"
+
+
+def test_keyframe_blocked_when_character_not_approved(client, admin, ingest, job,
+                                                      tmp_path, store_fixture):
+    import json as _json
+    from PIL import Image
+
+    store_fixture.execute("UPDATE shots SET character_ids=? WHERE item_id=?",
+                          (_json.dumps(["A"]), job))
+    img = tmp_path / "kf2.png"
+    Image.new("RGB", (1280, 720), (20, 30, 40)).save(img)
+    with open(img, "rb") as fh:
+        r = client.post(f"/api/v1/todos/{job}/images", headers=ingest,
+                        files={"file": ("kf2.png", fh, "image/png")},
+                        data={"kind": "keyframe", "shot_index": "1",
+                              "character_ids": '["A"]'})
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "character_not_approved"
+
+
+def test_keyframe_without_characters_is_unaffected(client, admin, ingest, job,
+                                                   tmp_path):
+    from PIL import Image
+
+    img = tmp_path / "kf3.png"
+    Image.new("RGB", (1280, 720), (20, 30, 40)).save(img)
+    with open(img, "rb") as fh:
+        r = client.post(f"/api/v1/todos/{job}/images", headers=ingest,
+                        files={"file": ("kf3.png", fh, "image/png")},
+                        data={"kind": "keyframe", "shot_index": "1"})
+    assert r.status_code == 201, r.text

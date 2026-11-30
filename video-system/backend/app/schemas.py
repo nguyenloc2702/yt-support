@@ -126,6 +126,10 @@ class TodoImageSubmitJson(BaseModel):
         default=None,
         description="Shot indexes covered by this keyframe or reference image",
     )
+    character_ids: list[str] | None = Field(
+        default=None,
+        description="Nhân vật có trong ảnh — bắt buộc khớp dàn nếu shot khai báo nhân vật",
+    )
     note: str | None = Field(default=None, max_length=500)
 
 

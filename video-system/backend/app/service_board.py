@@ -535,6 +535,7 @@ class BoardService:
                     # vật đã duyệt thì keyframe vẽ ra sẽ là một khuôn mặt khác.
                     char_state = self._character_state(
                         s, item_id, approved=cast_status, locked=cast_locked)
+
                     if char_state == "needs_sheet":
                         buckets["needs_character_sheet"].append(s)
                         continue
@@ -574,10 +575,14 @@ class BoardService:
             "red_regen",
             "script_pending",
             "waiting_review",
-            "keyframe_review",
-            "needs_keyframe",
+            # Nhân vật đứng TRƯỚC keyframe: ảnh nhân vật là điều kiện của
+            # keyframe. Để keyframe trước thì job nào còn shot không có nhân
+            # vật sẽ luôn phát việc keyframe, và việc vẽ nhân vật không bao
+            # giờ tới lượt — cổng nhân vật chết đói.
             "character_review",
             "needs_character_sheet",
+            "keyframe_review",
+            "needs_keyframe",
             "empty_ready",
             "missing_info",
         ):

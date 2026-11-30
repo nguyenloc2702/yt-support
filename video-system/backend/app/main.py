@@ -186,7 +186,8 @@ def _start_news_scheduler() -> None:
 # Ngoại lệ prefix: /b/{slug} + /bio/{handle} (trang công khai cho bio TikTok/IG),
 # /api/v1/instagram/media/ (signed URL để IG pull video), callback OAuth IG.
 _WEB_OPEN_PATHS = {"/", "/todos", "/shorts", "/youtube", "/publish", "/chat",
-                   "/library", "/muse", "/script", "/keyframe", "/favicon.ico", "/api/v1/health",
+                   "/library", "/muse", "/script", "/keyframe", "/cast", "/favicon.ico",
+                   "/api/v1/health",
                    "/api/v1/auth/login", "/api/v1/auth/session", "/api/v1/auth/logout",
                    "/api/v1/youtube/auth/callback",
                    "/api/v1/instagram/auth/callback"}
@@ -461,6 +462,12 @@ def _page(fname: str):
         FRONTEND_DIR / fname,
         headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
     )
+
+
+@app.api_route("/cast", methods=["GET", "HEAD"])
+def cast_page():
+    """Chốt dàn nhân vật + duyệt ảnh nhân vật."""
+    return _page("cast.html")
 
 
 @app.api_route("/keyframe", methods=["GET", "HEAD"])
@@ -989,6 +996,53 @@ def collect_todo_references(
         raise HTTPException(422, f"failed to collect script references: {e}")
 
 
+def _check_keyframe_characters(item_id: str, shot_index: int | None,
+                               declared: list[str] | None) -> None:
+    """Keyframe phải khai báo ĐÚNG dàn nhân vật mà shot yêu cầu.
+
+    Thiếu khai báo thì không kiểm được gì, và cơ chế chống trôi thành tự
+    nguyện. Khai thiếu/thừa cũng chặn: shot có 2 nhân vật mà ảnh chỉ vẽ 1 thì
+    ảnh đó sai ngay từ đầu.
+    """
+    import json as _json
+
+    if shot_index is None:
+        return
+    shot = store.query_one(
+        "SELECT character_ids FROM shots WHERE item_id=? AND index_num=? "
+        "AND status != 'superseded'", (item_id, int(shot_index)))
+    if shot is None:
+        return
+    raw = shot["character_ids"]
+    try:
+        required = _json.loads(raw) if raw else []
+    except Exception:
+        required = []
+    if not required:
+        return  # shot không có nhân vật: không ràng buộc
+
+    got = list(declared or [])
+    missing = [c for c in required if c not in got]
+    extra = [c for c in got if c not in required]
+    if missing or extra:
+        raise ApiError(
+            422,
+            f"Khai báo nhân vật không khớp shot: thiếu {missing or 'không'}, "
+            f"thừa {extra or 'không'}. Shot cần {required}.",
+            "character_declaration_mismatch",
+        )
+
+    approved = cast_svc.approved_sheets(store, item_id)
+    not_ready = [c for c in required if c not in approved]
+    if not_ready:
+        raise ApiError(
+            409,
+            f"Nhân vật chưa có ảnh được duyệt: {not_ready}. "
+            "Vẽ và duyệt ảnh nhân vật trước.",
+            "character_not_approved",
+        )
+
+
 @app.post("/api/v1/todos/{item_id}/images")
 @app.post("/api/v1/todos/{item_id}/keyframes")
 async def submit_todo_image(item_id: str, request: Request):
@@ -1025,6 +1079,17 @@ async def submit_todo_image(item_id: str, request: Request):
             shot_index = int(shot_raw) if shot_raw not in (None, "") else None
             name = str(form.get("name") or "") or None
             prompt_used = str(form.get("prompt_used") or "") or None
+            char_raw = form.get("character_ids")
+            declared_chars: list[str] | None = None
+            if char_raw not in (None, ""):
+                import json as _json
+                try:
+                    parsed = _json.loads(str(char_raw))
+                    declared_chars = [str(c) for c in parsed] if isinstance(parsed, list) else None
+                except Exception:
+                    declared_chars = [c.strip() for c in str(char_raw).split(",") if c.strip()]
+            if kind == "keyframe":
+                _check_keyframe_characters(item_id, shot_index, declared_chars)
             cov_raw = form.get("covered_shot_indexes")
             covered: list[int] | None = None
             if cov_raw:
@@ -1051,6 +1116,8 @@ async def submit_todo_image(item_id: str, request: Request):
         else:
             payload = await request.json()
             body = TodoImageSubmitJson(**payload)
+            if body.kind == "keyframe":
+                _check_keyframe_characters(item_id, body.shot_index, body.character_ids)
             res = await run_in_threadpool(
                 todos.submit_image,
                 item_id,
@@ -1739,6 +1806,36 @@ async def post_muse_heartbeat(request: Request):
     # Heartbeat KHÔNG bị rate-limit chặn (chặn = mất tín hiệu sống), chỉ đếm.
     _rate_record(caller, "heartbeat")
     return {"ok": True, **result}
+
+
+@app.get("/api/v1/cast/overview")
+def get_cast_overview(request: Request = None, limit: int = 50):
+    """Mọi job đang mở + trạng thái dàn nhân vật — nguồn cho trang /cast."""
+    auth.require(request, "manager")
+    limit = max(1, min(int(limit), 200))
+    rows = store.query(
+        "SELECT id, title, status FROM items "
+        "WHERE status IN ('todo','awaiting_review','generating','ready') "
+        "ORDER BY updated_at ASC LIMIT ?", (limit,))
+    out = []
+    for r in rows:
+        try:
+            sm = cast_svc.summary(store, r["id"])
+        except Exception:  # noqa: BLE001 — một job hỏng không làm sập danh sách
+            sm = {"locked": False, "characters": [], "all_approved": False}
+        declared = store.query_one(
+            "SELECT COUNT(*) AS n FROM shots WHERE item_id=? AND status != 'superseded' "
+            "AND character_ids IS NOT NULL AND character_ids NOT IN ('', '[]')",
+            (r["id"],))
+        out.append({
+            "item_id": r["id"],
+            "title": r["title"],
+            "locked": bool(sm.get("locked")),
+            "all_approved": bool(sm.get("all_approved")),
+            "characters": sm.get("characters") or [],
+            "shots_with_characters": int(declared["n"]) if declared else 0,
+        })
+    return {"total": len(out), "items": out}
 
 
 @app.get("/api/v1/todos/{item_id}/cast")

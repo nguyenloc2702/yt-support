@@ -114,6 +114,9 @@ class TodoService:
                         "on_screen_type": s.get("on_screen_type"),
                         "beat_type": str(s.get("beat_type") or "").strip().lower() or None,
                         "voice": str(s.get("voice") or "").strip().lower() or None,
+                        # Chuyển tiếp danh sách nhân vật của shot. Không có dòng
+                        # này thì cổng nhân vật không bao giờ có dữ liệu để chạy.
+                        "character_ids": list(s.get("character_ids") or []),
                     })
                 if not raw_shots:
                     raise ValueError("No valid English narration found in shots")
@@ -298,13 +301,14 @@ class TodoService:
                     "INSERT INTO shots (id,item_id,script_version,index_num,shot_type,"
                     "narration,audio_start_sec,audio_end_sec,visual_prompt,"
                     "on_screen_text,on_screen_type,beat_type,voice,generator,"
-                    "status,created_at,updated_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "character_ids,status,created_at,updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         new_id("shot"), item_id, 1, s["index"], s["shot_type"],
                         s["narration"], s["audio_start_sec"], s["audio_end_sec"],
                         s["visual_prompt"], s.get("on_screen_text"), s.get("on_screen_type"),
                         s.get("beat_type"), s.get("voice"), s.get("generator"),
+                        json.dumps(s.get("character_ids") or []),
                         domain.ShotStatus.PENDING.value, t, t,
                     ),
                 )
@@ -317,6 +321,19 @@ class TodoService:
                     audio_ast_id, script_ast_id, srt_ast_id, ass_ast_id,
                     t, item_id,
                 ),
+            )
+
+        # `synthesize_en_todo_package` dựng lại dict shot nên làm rơi
+        # `character_ids`. Ghi đè từ input gốc theo index — không có bước này
+        # thì cổng nhân vật không bao giờ có dữ liệu để chạy.
+        for _i, _src in enumerate(raw_shots or [], start=1):
+            _chars = _src.get("character_ids") or []
+            if not _chars:
+                continue
+            self.store.execute(
+                "UPDATE shots SET character_ids=? "
+                "WHERE item_id=? AND index_num=? AND status != 'superseded'",
+                (json.dumps(list(_chars)), item_id, int(_src.get("index") or _i)),
             )
 
         self.items.transition(
@@ -474,6 +491,9 @@ class TodoService:
                     "audio_start_sec": start_s,
                     "audio_end_sec": end_s,
                     "duration_sec": round(max(0.05, end_s - start_s), 3),
+                    # Giữ danh sách nhân vật qua bước tính thời lượng — nếu
+                    # rơi ở đây thì shot nào cũng thành "không có nhân vật".
+                    "character_ids": list(s.get("character_ids") or []),
                 })
 
             if voice_clean_path.exists():
@@ -574,14 +594,19 @@ class TodoService:
                      audio_dur, voice, audio_sha, t),
                 )
                 for s in timed_shots:
+                    # `character_ids` phải được lưu ngay từ lúc tạo job: cổng
+                    # nhân vật chỉ áp cho shot có khai báo, nên nếu import bỏ
+                    # trường này thì không job nào dùng được cổng.
                     conn.execute(
                         "INSERT INTO shots (id,item_id,script_version,index_num,shot_type,"
                         "narration,audio_start_sec,audio_end_sec,visual_prompt,"
-                        "on_screen_text,on_screen_type,status,created_at,updated_at) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "on_screen_text,on_screen_type,character_ids,status,"
+                        "created_at,updated_at) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (new_id("shot"), item_id, 1, s["index"], s["shot_type"],
                          s["narration"], s["audio_start_sec"], s["audio_end_sec"],
                          s["visual_prompt"], s.get("on_screen_text"), s.get("on_screen_type"),
+                         json.dumps(s.get("character_ids") or []),
                          domain.ShotStatus.PENDING.value, t, t),
                     )
                 conn.execute(
