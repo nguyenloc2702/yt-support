@@ -511,6 +511,13 @@ class BoardService:
                     cast_status[c["name"]] = c.get("sheet_status") or "draft"
             except Exception:  # noqa: BLE001 — cổng nhân vật không được làm sập dispatch
                 cast_status = {}
+        cast_hashes: dict[str, str] = {}
+        if cast_locked:
+            try:
+                for _name, _row in cast.approved_sheets(self.store, item_id).items():
+                    cast_hashes[_name] = _row.get("hash") or ""
+            except Exception:  # noqa: BLE001
+                cast_hashes = {}
 
         for s in shots:
             bs = self._board_status(s)
@@ -545,7 +552,7 @@ class BoardService:
                     # Cổng KEYFRAME: ảnh phải được vẽ VÀ duyệt xong mới được gen
                     # clip. Trước đây server không kiểm, nên muse có thể gen
                     # thẳng từ prompt — tiền gen tiêu trước khi ai nhìn ảnh.
-                    kf = self._keyframe_status(s)
+                    kf = self._keyframe_status(s, cast_hashes)
                     if kf == "approved":
                         buckets["empty_ready"].append(s)
                     elif kf == "pending_review":
@@ -755,9 +762,27 @@ class BoardService:
         return "ok"
 
     @staticmethod
-    def _keyframe_status(shot: dict) -> str:
-        """'missing' | 'pending_review' | 'approved' | 'rejected'."""
+    def _keyframe_status(shot: dict, approved_hashes: dict | None = None) -> str:
+        """'missing' | 'pending_review' | 'approved' | 'rejected'.
+
+        Keyframe đã duyệt vẫn có thể coi là "missing" nếu ảnh nhân vật đã đổi
+        sau khi keyframe đó được vẽ: ảnh cũ không còn khớp nhân vật hiện hành,
+        nên phải vẽ lại. Không kiểm bước này thì đổi ảnh nhân vật xong vẫn có
+        keyframe cũ lọt vào gen.
+        """
+        import json as _json
         status = (shot.get("keyframe_status") or "").strip()
+        if status == "approved" and approved_hashes:
+            stored_raw = shot.get("keyframe_character_hashes")
+            if stored_raw:
+                try:
+                    stored = _json.loads(stored_raw) if isinstance(stored_raw, str) else dict(stored_raw)
+                except Exception:
+                    stored = {}
+                for name, old_hash in (stored or {}).items():
+                    current = approved_hashes.get(name)
+                    if current and old_hash and current != old_hash:
+                        return "missing"  # nhân vật đã đổi ⇒ ảnh này vô hiệu
         if status in {"pending_review", "approved", "rejected"}:
             return status
         # Có ảnh nhưng chưa có trạng thái (dữ liệu cũ) ⇒ coi như đã duyệt để

@@ -99,3 +99,65 @@ def test_full_gate_chain(client, admin, ingest, tmp_path, store_fixture):
     body = client.get(f"/api/v1/todos/{item}/shots/next", headers=admin).json()
     assert body["reason"] == "empty_ready", body
     assert body["claim_lease_until"]
+
+
+def test_keyframe_invalidated_when_character_sheet_changes(client, admin, ingest,
+                                                           tmp_path, store_fixture):
+    """Đổi ảnh nhân vật ⇒ keyframe cũ tự mất hiệu lực, phải vẽ lại.
+
+    Đây là mắt xích cuối của cơ chế chống trôi: nếu không có nó, duyệt lại ảnh
+    nhân vật xong thì keyframe cũ (vẽ từ ảnh cũ) vẫn được đem đi gen.
+    """
+    import json as _json
+
+    r = client.post("/api/v1/todos/from-script", headers=ingest, json={
+        "title": "Đổi nhân vật",
+        "shots": [{"index": 1, "narration": "The engineer waits.",
+                   "shot_type": "scene", "character_ids": ["A"]}],
+        "bgm_enabled": False, "collect_references": False})
+    item = r.json()["item_id"]
+
+    client.put(f"/api/v1/todos/{item}/cast", headers=admin, json={
+        "characters": [{"name": "A", "role": "main", "brief": "tóc bạc"}]})
+    client.post(f"/api/v1/todos/{item}/cast/lock", headers=admin)
+
+    # ảnh nhân vật v1 + 2 duyệt
+    sheet = _png(tmp_path / "a1.png", size=(768, 1024), color=(10, 10, 10))
+    with open(sheet, "rb") as fh:
+        client.post(f"/api/v1/todos/{item}/characters/A/sheet", headers=ingest,
+                    files={"file": ("a1.png", fh, "image/png")})
+    for hdr in (REVIEWER, ADMIN_REVIEWER):
+        client.post(f"/api/v1/todos/{item}/characters/A/reviews", headers=hdr,
+                    json={"verdict": "approve"})
+
+    # keyframe + duyệt
+    kf = _png(tmp_path / "kf.png")
+    with open(kf, "rb") as fh:
+        assert client.post(f"/api/v1/todos/{item}/images", headers=ingest,
+                           files={"file": ("kf.png", fh, "image/png")},
+                           data={"kind": "keyframe", "shot_index": "1",
+                                 "character_ids": '["A"]'}).status_code == 201
+    client.post(f"/api/v1/todos/{item}/shots/1/keyframe-reviews",
+                headers=REVIEWER, json={"verdict": "approve"})
+
+    body = client.get(f"/api/v1/todos/{item}/shots/next", headers=admin).json()
+    assert body["reason"] == "empty_ready", body
+
+    # hash đã được server gắn vào keyframe
+    shot = store_fixture.query_one(
+        "SELECT keyframe_character_hashes FROM shots WHERE item_id=?", (item,))
+    assert shot["keyframe_character_hashes"], "server phải tự gắn hash nhân vật"
+
+    # ảnh nhân vật v2 (khác nội dung ⇒ khác hash) + 2 duyệt
+    sheet2 = _png(tmp_path / "a2.png", size=(768, 1024), color=(200, 10, 10))
+    with open(sheet2, "rb") as fh:
+        client.post(f"/api/v1/todos/{item}/characters/A/sheet", headers=ingest,
+                    files={"file": ("a2.png", fh, "image/png")})
+    for hdr in (REVIEWER, ADMIN_REVIEWER):
+        client.post(f"/api/v1/todos/{item}/characters/A/reviews", headers=hdr,
+                    json={"verdict": "approve"})
+
+    # keyframe cũ phải hết hiệu lực ⇒ quay lại vẽ keyframe
+    body = client.get(f"/api/v1/todos/{item}/shots/next", headers=admin).json()
+    assert body["reason"] == "needs_keyframe", body
+    assert _json.loads(shot["keyframe_character_hashes"])

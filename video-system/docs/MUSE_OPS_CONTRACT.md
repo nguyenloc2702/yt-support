@@ -242,6 +242,32 @@ curl -s -H "$H" "https://vidfac.gacdero.vn/api/v1/work/next"
 | `system_frozen` | owner đang đóng băng | nghỉ 5 phút, đừng retry liên tục |
 | `no_work` | hết việc | nghỉ rồi hỏi lại |
 
+## 5c. Cổng NHÂN VẬT — ảnh thật, không bịa (2026-12-01)
+
+Job có nhân vật thì **không được vẽ keyframe trước khi ảnh nhân vật được duyệt**. Nếu không, mỗi shot sẽ ra một khuôn mặt khác nhau.
+
+```
+script → owner CHỐT DÀN (không bỏ phiếu)
+       → muse TÌM ẢNH THẬT → muse PHÁC HỌA → 2 muse duyệt
+       → keyframe (khai báo character_ids) → clip
+```
+
+**Nhân vật phải bắt nguồn từ ảnh thật.** Người thật → ảnh thật của chính người đó. Nhân vật hư cấu → ảnh thật của người cùng giới/tuổi/trang phục/thời kỳ. Không được tưởng tượng ra mặt rồi vẽ.
+
+| Endpoint | Vai | Việc |
+|---|---|---|
+| `PUT /todos/{item}/cast` | manager | khai dàn (chỉ trước khi khoá) |
+| `POST /todos/{item}/cast/lock` | manager | **owner khoá** — không bỏ phiếu |
+| `POST /todos/{item}/characters/{name}/sheet` | ingest | nộp ảnh nhân vật (multipart `file`) |
+| `POST /todos/{item}/characters/{name}/reviews` | ingest | duyệt, **2 phiếu** khác người |
+| `GET /todos/{item}/cast` | read | trạng thái dàn |
+
+Luật: chỉ **một** nhân vật `main` mỗi job · người vẽ không được duyệt ảnh mình vẽ · reject cần mã lỗi + lý do ≥40 ký tự · 1 reject huỷ vòng, phải vẽ lại.
+
+Mã lỗi ảnh nhân vật: `IDENTITY_DRIFT` · `MISSING_SIGNATURE` · `COSTUME_WRONG` · `STYLE_DRIFT` · `EXTRA_SUBJECT` · `TEXT_LEAK` · `CROP_WRONG`
+
+**Keyframe phải khai báo nhân vật:** `character_ids=["tên"]` khi upload. Server kiểm khớp dàn và nhân vật đã duyệt, rồi **tự gắn hash** phiên bản nhân vật vào keyframe. Đổi ảnh nhân vật ⇒ keyframe cũ **tự mất hiệu lực** và quay lại hàng chờ vẽ.
+
 ## 5b. Cổng KEYFRAME — vẽ ảnh trước, gen clip sau (2026-11-30)
 
 **Không được gen clip khi ảnh chưa duyệt.** Thứ tự bắt buộc:

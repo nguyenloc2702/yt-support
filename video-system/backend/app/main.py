@@ -997,7 +997,7 @@ def collect_todo_references(
 
 
 def _check_keyframe_characters(item_id: str, shot_index: int | None,
-                               declared: list[str] | None) -> None:
+                               declared: list[str] | None) -> dict[str, str]:
     """Keyframe phải khai báo ĐÚNG dàn nhân vật mà shot yêu cầu.
 
     Thiếu khai báo thì không kiểm được gì, và cơ chế chống trôi thành tự
@@ -1007,19 +1007,19 @@ def _check_keyframe_characters(item_id: str, shot_index: int | None,
     import json as _json
 
     if shot_index is None:
-        return
+        return {}
     shot = store.query_one(
         "SELECT character_ids FROM shots WHERE item_id=? AND index_num=? "
         "AND status != 'superseded'", (item_id, int(shot_index)))
     if shot is None:
-        return
+        return {}
     raw = shot["character_ids"]
     try:
         required = _json.loads(raw) if raw else []
     except Exception:
         required = []
     if not required:
-        return  # shot không có nhân vật: không ràng buộc
+        return {}  # shot không có nhân vật: không ràng buộc
 
     got = list(declared or [])
     missing = [c for c in required if c not in got]
@@ -1041,6 +1041,9 @@ def _check_keyframe_characters(item_id: str, shot_index: int | None,
             "Vẽ và duyệt ảnh nhân vật trước.",
             "character_not_approved",
         )
+    # Trả hash của các sheet ĐANG hiệu lực để gắn vào keyframe. Client không
+    # gửi hash — server tự ghi, nên không thể khai man.
+    return {c: (approved[c].get("hash") or "") for c in required}
 
 
 @app.post("/api/v1/todos/{item_id}/images")
@@ -1088,8 +1091,10 @@ async def submit_todo_image(item_id: str, request: Request):
                     declared_chars = [str(c) for c in parsed] if isinstance(parsed, list) else None
                 except Exception:
                     declared_chars = [c.strip() for c in str(char_raw).split(",") if c.strip()]
+            char_hashes: dict[str, str] = {}
             if kind == "keyframe":
-                _check_keyframe_characters(item_id, shot_index, declared_chars)
+                char_hashes = _check_keyframe_characters(
+                    item_id, shot_index, declared_chars)
             cov_raw = form.get("covered_shot_indexes")
             covered: list[int] | None = None
             if cov_raw:
@@ -1116,8 +1121,10 @@ async def submit_todo_image(item_id: str, request: Request):
         else:
             payload = await request.json()
             body = TodoImageSubmitJson(**payload)
+            char_hashes = {}
             if body.kind == "keyframe":
-                _check_keyframe_characters(item_id, body.shot_index, body.character_ids)
+                char_hashes = _check_keyframe_characters(
+                    item_id, body.shot_index, body.character_ids)
             res = await run_in_threadpool(
                 todos.submit_image,
                 item_id,
@@ -1139,6 +1146,14 @@ async def submit_todo_image(item_id: str, request: Request):
         return JSONResponse(e.report, status_code=e.status_code)
     except ValueError as e:
         raise HTTPException(422, str(e))
+    # Gắn hash ảnh nhân vật ĐANG hiệu lực vào keyframe. Đây là mốc để sau này
+    # biết keyframe này vẽ từ phiên bản nhân vật nào; đổi ảnh nhân vật thì
+    # keyframe cũ tự mất hiệu lực ở bước dispatch.
+    if char_hashes and shot_index is not None:
+        store.execute(
+            "UPDATE shots SET keyframe_character_hashes=? WHERE item_id=? "
+            "AND index_num=? AND status != 'superseded'",
+            (json.dumps(char_hashes), item_id, int(shot_index)))
     return await run_in_threadpool(_idempotent, request, res, 201)
 
 
