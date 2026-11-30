@@ -1,225 +1,289 @@
-"""Tests for Reference Image Harvesting & TODO Integration (10-20 reference images throughout script)."""
+"""Tests for the real-photo reference collector.
+
+No network access: ``search_source`` and ``_fetch_bytes`` are monkeypatched with
+in-memory fixtures.  There is deliberately no synthetic fallback to test.
+"""
 from __future__ import annotations
 
-import os
+import io
+import random
 from pathlib import Path
 
 import pytest
+from PIL import Image
+
+import backend.app.pipeline_en.reference_image_collector as ref_mod
 from backend.app.pipeline_en.reference_image_collector import (
-    download_or_generate_reference,
-    extract_reference_anchors,
+    REFS_PER_GROUP,
+    SHOTS_PER_GROUP,
+    build_groups,
+    collect_references_for_shots,
 )
 
 
-@pytest.fixture()
-def fast_offline_tts(monkeypatch):
-    monkeypatch.setenv("VIDEO_OFFLINE_TTS", "1")
-    monkeypatch.setenv("VIDEO_OFFLINE_SEARCH", "1")
+# --------------------------------------------------------------------------- #
+# Fixtures / helpers
+# --------------------------------------------------------------------------- #
+def _image_bytes(width: int, height: int, seed: int = 0) -> bytes:
+    """Deterministic pseudo-random PNG bytes (unique per seed)."""
+    rng = random.Random(seed)
+    raw = rng.randbytes(width * height * 3)
+    img = Image.frombytes("RGB", (width, height), raw)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
 
 
-def test_extract_reference_anchors_distribution():
-    """Verify reference anchors are distributed evenly across beginning, middle, and end."""
+def _candidate(url: str, *, license: str | None = "CC0", author: str = "Test Author",
+               license_url: str = "https://creativecommons.org/publicdomain/zero/1.0/",
+               engine: str = "nasa", title: str = "Test Photo") -> dict:
+    return {
+        "source_url": url,
+        "thumb_url": url,
+        "license": license,
+        "license_url": license_url,
+        "author": author,
+        "source_engine": engine,
+        "title": title,
+    }
+
+
+def _shots(count: int, shot_type: str = "scene", narration: str = "BYD battery factory") -> list[dict]:
+    return [
+        {"index": i + 1, "shot_type": shot_type, "narration": f"{narration} {i + 1}", "visual_prompt": "photo"}
+        for i in range(count)
+    ]
+
+
+def _patch_sources(monkeypatch, candidates_by_query, *, bytes_by_url=None):
+    """Patch search_source + _fetch_bytes.
+
+    ``candidates_by_query`` maps query -> list of candidates.  ``bytes_by_url``
+    maps url -> raw image bytes.
+    """
+    bytes_by_url = bytes_by_url or {}
+    calls: list[tuple[str, str]] = []
+
+    def fake_search(engine, query, *, limit=6, timeout=12.0):
+        calls.append((engine, query))
+        return list(candidates_by_query.get(query, []))
+
+    def fake_fetch(url, timeout=12.0):
+        return bytes_by_url[url]
+
+    monkeypatch.setattr(ref_mod, "search_source", fake_search)
+    monkeypatch.setattr(ref_mod, "_fetch_bytes", fake_fetch)
+    return calls
+
+
+# --------------------------------------------------------------------------- #
+# 1. Grouping
+# --------------------------------------------------------------------------- #
+def test_build_groups_batches_twelve_shots_into_three():
+    groups = build_groups(_shots(12))
+    assert len(groups) == 3
+    assert [len(g["shot_indexes"]) for g in groups] == [5, 5, 2]
+    assert all(len(g["shot_indexes"]) <= SHOTS_PER_GROUP for g in groups)
+    assert [idx for g in groups for idx in g["shot_indexes"]] == list(range(1, 13))
+
+
+def test_build_groups_never_crosses_shot_type_change():
     shots = [
-        {"index": i, "narration": f"Shot {i}: Wang Chuanfu expanded BYD battery production in Shenzhen.", "visual_prompt": "Clean vector"}
-        for i in range(1, 101)
+        {"index": 1, "shot_type": "scene", "narration": "factory"},
+        {"index": 2, "shot_type": "scene", "narration": "factory"},
+        {"index": 3, "shot_type": "diagram", "narration": "battery cell"},
+        {"index": 4, "shot_type": "diagram", "narration": "battery cell"},
+        {"index": 5, "shot_type": "scene", "narration": "factory"},
     ]
-    anchors = extract_reference_anchors(shots, target_count=15, item_title="BYD — Global EV Expansion")
-    assert len(anchors) == 15
-    # Check that beginning, middle, and end are covered
-    indexes = [a["shot_index"] for a in anchors]
-    assert indexes[0] == 1
-    assert indexes[-1] == 100
-    assert any(45 <= idx <= 55 for idx in indexes)  # Middle is represented
-    for a in anchors:
-        assert a["query"]
-        assert "BYD" in a["query"] or "Wang" in a["query"] or "Battery" in a["query"]
+    groups = build_groups(shots)
+    by_index = {s["index"]: s["shot_type"] for s in shots}
+    for group in groups:
+        types = {by_index[i] for i in group["shot_indexes"]}
+        assert len(types) == 1, group
+    assert [g["shot_indexes"] for g in groups] == [[1, 2], [3, 4], [5]]
 
 
-def test_offline_synthetic_reference_generation(tmp_path: Path, monkeypatch):
-    """When offline, generates a valid 1280x720 reference concept PNG card without failing."""
-    monkeypatch.setenv("VIDEO_OFFLINE_SEARCH", "1")
-    anchor = {
-        "seq_num": 1,
-        "shot_index": 5,
-        "query": "BYD Blade Battery Cell",
-        "narration_snippet": "The Blade Battery passed the rigorous nail penetration test.",
-        "shot_type": "diagram",
-    }
-    dest = tmp_path / "ref_test.png"
-    res = download_or_generate_reference(anchor, dest)
-    assert res["is_synthetic"] is True
-    assert res["width"] == 1280
-    assert res["height"] == 720
-    assert dest.exists()
-    assert dest.stat().st_size > 1000
+# --------------------------------------------------------------------------- #
+# 2. Coverage
+# --------------------------------------------------------------------------- #
+def test_group_refs_are_attached_to_every_shot_index(tmp_path: Path, monkeypatch):
+    shots = _shots(12)
+    blobs: dict[str, bytes] = {}
+    counter = {"n": 0}
+
+    def fake_search(engine, query, *, limit=6, timeout=12.0):
+        n = counter["n"]
+        counter["n"] += 1
+        url = f"mem://g{n}.png"
+        blobs[url] = _image_bytes(1280, 720, seed=n + 1)
+        return [_candidate(url)]
+
+    monkeypatch.setattr(ref_mod, "search_source", fake_search)
+    monkeypatch.setattr(ref_mod, "_fetch_bytes", lambda url, timeout=12.0: blobs[url])
+    result = collect_references_for_shots(shots, tmp_path / "refs", engines=["nasa"])
+
+    assert len(result["refs"]) == 3
+    covered = [idx for ref in result["refs"] for idx in ref["covered_shot_indexes"]]
+    assert sorted(covered) == list(range(1, 13))
+    for ref in result["refs"]:
+        assert ref["shot_index"] in ref["covered_shot_indexes"]
+        assert len(ref["covered_shot_indexes"]) <= SHOTS_PER_GROUP
 
 
-def test_todo_collect_references_flow(client, ingest, read_key, monkeypatch, fast_offline_tts):
-    """Verify harvesting 10-20 reference images and retrieving them through the TODO API."""
-    monkeypatch.setenv("VIDEO_OFFLINE_SEARCH", "1")
-
-    script_lines = [
-        f"Shot {i}: Exploring Wall Street investment strategies and Aladdin risk algorithms at BlackRock."
-        for i in range(1, 21)
-    ]
-    r_create = client.post(
-        "/api/v1/todos/from-script",
-        headers=ingest,
-        json={
-            "title": "BlackRock Aladdin Documentary",
-            "script_text": "\n".join(script_lines),
-            "bgm_enabled": False,
-            "collect_references": False,
-        },
+# --------------------------------------------------------------------------- #
+# 3. Missing licence
+# --------------------------------------------------------------------------- #
+def test_image_without_license_is_rejected(tmp_path: Path, monkeypatch):
+    shots = _shots(3)
+    query = build_groups(shots)[0]["query"]
+    url = "mem://nolicense.png"
+    _patch_sources(
+        monkeypatch,
+        {query: [_candidate(url, license=None)]},
+        bytes_by_url={url: _image_bytes(1280, 720, seed=3)},
     )
-    assert r_create.status_code == 201, r_create.text
-    item_id = r_create.json()["item_id"]
+    out_dir = tmp_path / "refs"
+    result = collect_references_for_shots(shots, out_dir, engines=["nasa"])
 
-    # 1. Harvest reference images via POST /api/v1/todos/{item_id}/collect-references
-    r_coll = client.post(
-        f"/api/v1/todos/{item_id}/collect-references",
-        headers=ingest,
-        json={"count": 12, "force": True},
+    assert result["refs"] == []
+    assert result["stats"]["rejected_license"] == 1
+    assert result["stats"]["found"] == 0
+    assert not out_dir.exists()
+
+
+# --------------------------------------------------------------------------- #
+# 4. Too small
+# --------------------------------------------------------------------------- #
+def test_image_narrower_than_minimum_is_rejected(tmp_path: Path, monkeypatch):
+    shots = _shots(3)
+    query = build_groups(shots)[0]["query"]
+    url = "mem://small.png"
+    _patch_sources(
+        monkeypatch,
+        {query: [_candidate(url)]},
+        bytes_by_url={url: _image_bytes(800, 600, seed=4)},
     )
-    assert r_coll.status_code == 200, r_coll.text
-    todo_pkg = r_coll.json()
-    assert len(todo_pkg["reference_images"]) == 12
-    assert todo_pkg["image_progress"]["references_count"] == 12
+    out_dir = tmp_path / "refs"
+    result = collect_references_for_shots(shots, out_dir, engines=["nasa"])
 
-    # Verify that shots have reference_image_url populated
-    shots_with_refs = [s for s in todo_pkg["shots"] if s.get("reference_image_url")]
-    assert len(shots_with_refs) == 12
+    assert result["refs"] == []
+    assert result["stats"]["rejected_size"] == 1
+    assert not out_dir.exists()
 
-    # 2. List references via GET /api/v1/todos/{item_id}/references
-    r_refs = client.get(f"/api/v1/todos/{item_id}/references", headers=read_key)
-    assert r_refs.status_code == 200
-    refs_data = r_refs.json()
-    assert refs_data["count"] == 12
-    assert len(refs_data["reference_images"]) == 12
 
-    # 3. Download the first reference image file
-    first_seq = refs_data["reference_images"][0]["seq_num"]
-    r_file = client.get(
-        f"/api/v1/todos/{item_id}/images/{first_seq}/file?kind=reference",
-        headers=read_key,
+# --------------------------------------------------------------------------- #
+# 5. Duplicate by phash
+# --------------------------------------------------------------------------- #
+def test_near_identical_image_is_rejected_as_duplicate(tmp_path: Path, monkeypatch):
+    shots = _shots(3)
+    query = build_groups(shots)[0]["query"]
+    same = _image_bytes(1280, 720, seed=42)
+    _patch_sources(
+        monkeypatch,
+        {query: [_candidate("mem://a.png"), _candidate("mem://b.png")]},
+        bytes_by_url={"mem://a.png": same, "mem://b.png": same},
     )
-    assert r_file.status_code == 200
-    assert r_file.headers.get("content-type") in {"image/png", "image/jpeg"}
-    assert len(r_file.content) > 500
+    out_dir = tmp_path / "refs"
+    result = collect_references_for_shots(shots, out_dir, engines=["nasa"])
+
+    assert len(result["refs"]) == 1
+    assert result["stats"]["rejected_dup"] == 1
+    assert len(list(out_dir.iterdir())) == 1
 
 
-def test_auto_collect_references_on_from_script(client, ingest, read_key, monkeypatch, fast_offline_tts):
-    """When collect_references=True in from-script, TODO item immediately contains reference images."""
-    monkeypatch.setenv("VIDEO_OFFLINE_SEARCH", "1")
+# --------------------------------------------------------------------------- #
+# 6. No synthetic fallback
+# --------------------------------------------------------------------------- #
+def test_no_synthetic_fallback_when_every_source_is_empty(tmp_path: Path, monkeypatch):
+    shots = _shots(4)
+    _patch_sources(monkeypatch, {}, bytes_by_url={})
+    out_dir = tmp_path / "refs"
+    result = collect_references_for_shots(shots, out_dir, engines=["nasa"])
 
-    r = client.post(
-        "/api/v1/todos/from-script",
-        headers=ingest,
-        json={
-            "title": "Automated Reference Collection Test",
-            "shots": [
-                {"index": 1, "narration": "Wang Chuanfu founded BYD.", "shot_type": "scene"},
-                {"index": 2, "narration": "Blade Battery set a new standard.", "shot_type": "diagram"},
-                {"index": 3, "narration": "Yangwang U9 demonstrated dancing suspension.", "shot_type": "scene"},
-            ],
-            "bgm_enabled": False,
-            "collect_references": True,
-        },
+    assert result["refs"] == []
+    assert len(result["misses"]) == 1
+    assert result["misses"][0]["shot_indexes"] == [1, 2, 3, 4]
+    assert not out_dir.exists() or not any(out_dir.iterdir())
+
+
+# --------------------------------------------------------------------------- #
+# 7. Smithsonian skipped without key
+# --------------------------------------------------------------------------- #
+def test_smithsonian_skipped_without_api_key(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("SMITHSONIAN_API_KEY", raising=False)
+    shots = _shots(3)
+    calls = _patch_sources(monkeypatch, {}, bytes_by_url={})
+
+    collect_references_for_shots(shots, tmp_path / "refs")  # engines=None -> defaults
+
+    called_engines = {engine for engine, _ in calls}
+    assert "smithsonian" not in called_engines
+    assert called_engines == {"nasa", "wikimedia_commons", "openverse"}
+
+
+# --------------------------------------------------------------------------- #
+# 8. Circuit breaker
+# --------------------------------------------------------------------------- #
+def test_circuit_breaker_trips_after_five_failures(tmp_path: Path, monkeypatch):
+    shots = _shots(30)  # 6 groups of 5
+    assert len(build_groups(shots)) == 6
+    calls = {"count": 0}
+
+    def always_raises(engine, query, *, limit=6, timeout=12.0):
+        calls["count"] += 1
+        raise RuntimeError("source down")
+
+    monkeypatch.setattr(ref_mod, "search_source", always_raises)
+    monkeypatch.setattr(ref_mod, "_fetch_bytes", lambda url, timeout=12.0: b"")
+
+    result = collect_references_for_shots(shots, tmp_path / "refs", engines=["nasa"])
+
+    assert calls["count"] == 5
+    assert result["refs"] == []
+
+
+# --------------------------------------------------------------------------- #
+# 9. Deadline
+# --------------------------------------------------------------------------- #
+def test_deadline_returns_partial_instead_of_raising(tmp_path: Path, monkeypatch):
+    shots = _shots(12)
+    _patch_sources(monkeypatch, {}, bytes_by_url={})
+    result = collect_references_for_shots(
+        shots, tmp_path / "refs", deadline_sec=0, engines=["nasa"]
     )
-    assert r.status_code == 201, r.text
-    pkg = r.json()
-    assert "reference_images" in pkg
-    assert len(pkg["reference_images"]) == 3
-    assert pkg["image_progress"]["references_count"] == 3
-    assert pkg["shots"][0]["reference_image_url"] is not None
+    assert isinstance(result, dict)
+    assert result["refs"] == []
+    assert result["stats"]["groups"] == 3
 
 
-def test_default_auto_collect_references_without_flag(client, ingest, read_key):
-    """When collect_references is omitted, it defaults to True and populates reference_images."""
-    r = client.post(
-        "/api/v1/todos/from-script",
-        headers=ingest,
-        json={
-            "title": "Default Reference Test",
-            "shots": [
-                {"index": 1, "narration": "Jensen Huang introduced the Nvidia Blackwell architecture.", "shot_type": "scene"},
-                {"index": 2, "narration": "Liquid cooling was essential for the GPU cluster.", "shot_type": "scene"},
-            ],
-            "bgm_enabled": False,
-        },
+# --------------------------------------------------------------------------- #
+# 10. Provenance
+# --------------------------------------------------------------------------- #
+def test_every_ref_has_complete_provenance(tmp_path: Path, monkeypatch):
+    shots = _shots(3)
+    query = build_groups(shots)[0]["query"]
+    url = "mem://prov.png"
+    _patch_sources(
+        monkeypatch,
+        {query: [_candidate(url, license="CC BY-SA 4.0")]},
+        bytes_by_url={url: _image_bytes(1280, 720, seed=10)},
     )
-    assert r.status_code == 201, r.text
-    pkg = r.json()
-    assert "reference_images" in pkg
-    assert len(pkg["reference_images"]) == 2
-    assert pkg["image_progress"]["references_count"] == 2
-    # uploaded_images should ONLY contain keyframes/characters uploaded by external agents
-    assert len(pkg["uploaded_images"]) == 0
-    assert pkg["image_progress"]["uploaded_images_count"] == 0
+    result = collect_references_for_shots(shots, tmp_path / "refs", engines=["nasa"])
 
-
-def test_script_hash_integrity_after_reference_sync(client, ingest):
-    """Verify script hash in database matches script_en.json on disk after references are synced."""
-    from backend.app.config import data_dir
-    from backend.app.main import store
-    from backend.app.service_todos import sha256_file
-
-    r = client.post(
-        "/api/v1/todos/from-script",
-        headers=ingest,
-        json={
-            "title": "Script Hash Integrity Test",
-            "shots": [
-                {"index": 1, "narration": "First shot of hash test.", "shot_type": "scene"},
-                {"index": 2, "narration": "Second shot of hash test.", "shot_type": "scene"},
-            ],
-            "bgm_enabled": False,
-        },
-    )
-    assert r.status_code == 201
-    item_id = r.json()["item_id"]
-
-    script_path = data_dir() / "objects" / item_id / "todo" / "script_en.json"
-    assert script_path.exists()
-    disk_sha = sha256_file(script_path)
-
-    asset_row = store.query_one(
-        "SELECT sha256, size FROM assets WHERE item_id=? AND kind='script'",
-        (item_id,),
-    )
-    assert asset_row is not None
-    assert asset_row["sha256"] == disk_sha
-    assert asset_row["size"] == script_path.stat().st_size
-
-    script_row = store.query_one(
-        "SELECT hash FROM scripts WHERE item_id=? AND status='active'",
-        (item_id,),
-    )
-    assert script_row is not None
-    assert script_row["hash"] == disk_sha
-
-
-def test_pure_python_png_fallback_when_pil_missing(tmp_path: Path, monkeypatch):
-    """Verify fallback to pure-Python PNG synthesis when PIL is not available."""
-    import backend.app.pipeline_en.reference_image_collector as ref_mod
-
-    monkeypatch.setattr(ref_mod, "HAS_PIL", False)
-    anchor = {
-        "seq_num": 1,
-        "shot_index": 1,
-        "query": "Falcon Heavy Rocket",
-        "narration_snippet": "Side boosters landed simultaneously.",
-        "shot_type": "scene",
-    }
-    dest = tmp_path / "fallback_card.png"
-    w, h = ref_mod._synthesize_reference_card(dest, 1, anchor["query"], anchor["narration_snippet"])
-    assert w == 1280
-    assert h == 720
-    assert dest.exists()
-    # Check PNG magic bytes
-    data = dest.read_bytes()
-    assert data.startswith(b"\x89PNG\r\n\x1a\n")
-    assert b"IHDR" in data
-    assert b"IDAT" in data
-    assert b"IEND" in data
-
+    assert len(result["refs"]) == 1
+    ref = result["refs"][0]
+    for field in (
+        "source_url",
+        "source_engine",
+        "source_title",
+        "license",
+        "license_url",
+        "author",
+        "phash",
+        "query",
+        "file_path",
+    ):
+        assert ref[field], f"missing {field}"
+    assert ref["retrieved_at"] > 0
+    assert len(ref["phash"]) == 16
+    assert Path(ref["file_path"]).exists()

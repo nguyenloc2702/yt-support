@@ -1,0 +1,101 @@
+{
+  "base": "http://127.0.0.1:8011",
+  "pages": {
+    "/todos": {
+      "console": [],
+      "pageerrors": [],
+      "failed": [],
+      "http4xx5xx": [],
+      "audit": {
+        "title": "Điều Phối & Kiểm Duyệt Shot Video EN",
+        "bodyBg": "rgb(11, 18, 32)",
+        "bodyColor": "rgb(230, 237, 246)",
+        "scrollH": 900,
+        "lightSurfaces": [],
+        "lowContrast": [],
+        "contrastChecked": 67
+      },
+      "screenshot": "out\\ui_smoke_wave1\\todos.png"
+    },
+    "/shorts": {
+      "console": [],
+      "pageerrors": [],
+      "failed": [],
+      "http4xx5xx": [],
+      "audit": {
+        "title": "Short Studio — Tin Nóng & Giải Mã 9:16",
+        "bodyBg": "rgb(11, 18, 32)",
+        "bodyColor": "rgb(230, 237, 246)",
+        "scrollH": 1594,
+        "lightSurfaces": [],
+        "lowContrast": [],
+        "contrastChecked": 77
+      },
+      "screenshot": "out\\ui_smoke_wave1\\shorts.png"
+    },
+    "/youtube": {
+      "console": [],
+      "pageerrors": [],
+      "failed": [],
+      "http4xx5xx": [],
+      "audit": {
+        "title": "YouTube Channel — Đăng & Theo Dõi",
+        "bodyBg": "rgb(11, 18, 32)",
+        "bodyColor": "rgb(230, 237, 246)",
+        "scrollH": 900,
+        "lightSurfaces": [],
+        "lowContrast": [],
+        "contrastChecked": 24
+      },
+      "screenshot": "out\\ui_smoke_wave1\\youtube.png"
+    },
+    "/publish": {
+      "console": [],
+      "pageerrors": [],
+      "failed": [],
+      "http4xx5xx": [],
+      "audit": {
+        "title": "Publish Đa Nền Tảng — Instagram + Affiliate",
+        "bodyBg": "rgb(11, 18, 32)",
+        "bodyColor": "rgb(230, 237, 246)",
+        "scrollH": 900,
+        "lightSurfaces": [],
+        "lowContrast": [],
+        "contrastChecked": 33
+      },
+      "screenshot": "out\\ui_smoke_wave1\\publish.png"
+    },
+    "/chat": {
+      "console": [],
+      "pageerrors": [],
+      "failed": [],
+      "http4xx5xx": [],
+      "audit": {
+        "title": "Agent Chat — Bảng Trao Đổi Chung",
+        "bodyBg": "rgb(11, 18, 32)",
+        "bodyColor": "rgb(230, 237, 246)",
+        "scrollH": 900,
+        "lightSurfaces": [],
+        "lowContrast": [],
+        "contrastChecked": 22
+      },
+      "screenshot": "out\\ui_smoke_wave1\\chat.png"
+    },
+    "/library": {
+      "console": [],
+      "pageerrors": [],
+      "failed": [],
+      "http4xx5xx": [],
+      "audit": {
+        "title": "Knowledge Library — Video System",
+        "bodyBg": "rgb(11, 18, 32)",
+        "bodyColor": "rgb(230, 237, 246)",
+        "scrollH": 14881,
+        "lightSurfaces": [],
+        "lowContrast": [],
+        "contrastChecked": 1125
+      },
+      "screenshot": "out\\ui_smoke_wave1\\library.png"
+    }
+  }
+}

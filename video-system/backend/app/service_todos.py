@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import shutil
 import struct
 import subprocess
@@ -1264,6 +1265,13 @@ class TodoService:
         prompt_used: str | None = None,
         covered_shot_indexes: list[int] | None = None,
         note: str | None = None,
+        license: str | None = None,
+        license_url: str | None = None,
+        author: str | None = None,
+        source_url: str | None = None,
+        source_engine: str | None = None,
+        phash: str | None = None,
+        retrieved_at: float | None = None,
         actor: str = "external_image_agent",
     ) -> dict[str, Any]:
         """Upload/register a generated keyframe or character image back onto the TODO item."""
@@ -1372,11 +1380,15 @@ class TodoService:
                 conn.execute(
                     "UPDATE todo_images SET shot_index=?, name=?, image_asset_id=?, filename=?, "
                     "sha256=?, width=?, height=?, prompt_used=?, covered_shot_indexes=?, "
-                    "note=?, updated_at=? WHERE item_id=? AND kind=? AND seq_num=?",
+                    "note=?, license=?, license_url=?, author=?, source_url=?, "
+                    "source_engine=?, phash=?, retrieved_at=?, updated_at=? "
+                    "WHERE item_id=? AND kind=? AND seq_num=?",
                     (
                         shot_index, name, ast_id, filename or dest_path.name,
                         img_sha, width, height, prompt_used,
-                        json.dumps(target_shots), note, t,
+                        json.dumps(target_shots), note,
+                        license, license_url, author, source_url,
+                        source_engine, phash, retrieved_at, t,
                         item_id, kind, seq_num,
                     ),
                 )
@@ -1384,12 +1396,15 @@ class TodoService:
                 conn.execute(
                     "INSERT INTO todo_images (id,item_id,kind,seq_num,shot_index,name,"
                     "image_asset_id,filename,sha256,width,height,prompt_used,"
-                    "covered_shot_indexes,note,created_at,updated_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "covered_shot_indexes,note,license,license_url,author,source_url,"
+                    "source_engine,phash,retrieved_at,created_at,updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         new_id("timg"), item_id, kind, seq_num, shot_index, name,
                         ast_id, filename or dest_path.name, img_sha, width, height,
-                        prompt_used, json.dumps(target_shots), note, t, t,
+                        prompt_used, json.dumps(target_shots), note,
+                        license, license_url, author, source_url,
+                        source_engine, phash, retrieved_at, t, t,
                     ),
                 )
             if kind == "keyframe" and target_shots:
@@ -1500,7 +1515,16 @@ class TodoService:
         force: bool = False,
         actor: str = "reference_collector",
     ) -> dict[str, Any]:
-        """Harvest 10-20 authentic reference photos across the entire script and attach to TODO."""
+        """Harvest authentic reference photos across the script and attach to TODO.
+
+        Gate `VIDEO_REFERENCE_COLLECT_ENABLED` (mặc định bật). Tắt được vì bộ thu
+        gọi mạng thật: chạy trong test hay trong request đồng bộ mà không tắt thì
+        một job 385 shot có thể giữ request rất lâu.
+        """
+        if (os.environ.get("VIDEO_REFERENCE_COLLECT_ENABLED", "1").strip().lower()
+                in {"0", "false", "no", "off"}):
+            return self.get_todo(item_id)
+
         item = self.items.get(item_id)
         if not item or item["status"] == "deleted":
             raise KeyError(item_id)
@@ -1534,14 +1558,28 @@ class TodoService:
         from .pipeline_en.reference_image_collector import collect_references_for_shots
 
         refs_dir = data_dir() / "objects" / item_id / "images"
+        # Collector mới trả dict {refs, misses, stats} — trước đây trả list.
+        # Giữ tương thích cả hai để không vỡ code gọi cũ.
+        # Deadline ngắn: thu ảnh là việc phụ, không được giữ request hàng chục
+        # phút. Hết giờ thì trả phần đã có, lần sau thu tiếp.
+        try:
+            deadline = float(os.environ.get("VIDEO_REFERENCE_COLLECT_DEADLINE_SEC") or 45)
+        except (TypeError, ValueError):
+            deadline = 45.0
         collected = collect_references_for_shots(
             shots=raw_shots,
             out_dir=refs_dir,
             target_count=count,
-            item_title=item.get("title", ""),
+            deadline_sec=deadline,
         )
+        if isinstance(collected, dict):
+            refs_list = collected.get("refs") or []
+            misses = collected.get("misses") or []
+            stats = collected.get("stats") or {}
+        else:
+            refs_list, misses, stats = collected, [], {}
 
-        for ref in collected:
+        for ref in refs_list:
             seq = int(ref["seq_num"])
             shot_idx = int(ref["shot_index"])
             name = str(ref.get("query") or f"Reference #{seq}")
@@ -1558,8 +1596,15 @@ class TodoService:
                 name=name,
                 file_path=f_path,
                 prompt_used=ref.get("query"),
-                covered_shot_indexes=[shot_idx],
+                covered_shot_indexes=ref.get("covered_shot_indexes") or [shot_idx],
                 note=note,
+                license=ref.get("license"),
+                license_url=ref.get("license_url"),
+                author=ref.get("author"),
+                source_url=ref.get("source_url"),
+                source_engine=ref.get("source_engine"),
+                phash=ref.get("phash"),
+                retrieved_at=ref.get("retrieved_at"),
                 actor=actor,
             )
 

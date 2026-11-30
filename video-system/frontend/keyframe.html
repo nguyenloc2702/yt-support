@@ -99,7 +99,7 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
     gap: 14px;
-    align-items: start;
+    align-items: stretch;
   }
 
   .kf-card {
@@ -122,6 +122,10 @@
   }
   .kf-card.is-rejected { border-color: rgba(239, 68, 68, 0.5); }
   .kf-card.is-gone { opacity: 0; transform: scale(0.96); }
+  /* Phiếu từ chối cần chỗ để đọc/viết: thẻ mở rộng 2 cột trên màn rộng */
+  @media (min-width: 641px) {
+    .kf-card.has-form { grid-column: span 2; }
+  }
 
   .kf-stage-wrap {
     position: relative;
@@ -413,6 +417,7 @@
   }
 
   /* Trạng thái rỗng: "không có gì để làm" phải KHÁC "tải lỗi" */
+  .kf-grid > .kf-empty { grid-column: 1 / -1; }
   .kf-empty {
     border: 1px solid var(--border);
     border-radius: var(--r-lg);
@@ -472,8 +477,8 @@
     justify-content: center;
   }
   .kf-lb-stage img {
-    max-width: 100%;
-    max-height: 100%;
+    width: 100%;
+    height: 100%;
     object-fit: contain;
     border-radius: 8px;
     box-shadow: var(--shadow-lg);

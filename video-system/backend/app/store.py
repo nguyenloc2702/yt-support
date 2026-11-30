@@ -55,6 +55,32 @@ CREATE TABLE IF NOT EXISTS character_sheets (
   hash TEXT, status TEXT DEFAULT 'draft', approved_by TEXT, approved_at REAL,
   created_at REAL
 );
+
+-- Chot dan nhan vat cua job: owner khoa mot lan, khong bo phieu.
+CREATE TABLE IF NOT EXISTS item_cast (
+  item_id TEXT PRIMARY KEY,
+  locked_at REAL,
+  locked_by TEXT,
+  note TEXT
+);
+
+-- Phieu duyet ANH nhan vat (2 phieu). Tach khoi keyframe_reviews vi doi tuong
+-- la character_sheets.hash, khong phai anh cua shot.
+CREATE TABLE IF NOT EXISTS character_reviews (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL,
+  character_name TEXT NOT NULL,
+  sheet_id TEXT NOT NULL,
+  sheet_hash TEXT NOT NULL,
+  reviewer TEXT NOT NULL,
+  verdict TEXT NOT NULL,
+  defect_code TEXT,
+  reason TEXT,
+  stale INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_character_reviews_sheet
+  ON character_reviews(item_id, character_name, sheet_id);
 CREATE TABLE IF NOT EXISTS shots (
   id TEXT PRIMARY KEY, item_id TEXT, script_version INTEGER, batch_id TEXT,
   index_num INTEGER, shot_type TEXT, narration TEXT,
@@ -83,6 +109,8 @@ CREATE TABLE IF NOT EXISTS todo_videos (
   created_at REAL, updated_at REAL,
   UNIQUE(item_id, seq_num)
 );
+-- Anh that lay tu nguon co giay phep. Cot provenance de biet dung duoc khong
+-- va truy nguon khi can: khong co license thi khong biet anh co hop le.
 CREATE TABLE IF NOT EXISTS todo_images (
   id TEXT PRIMARY KEY, item_id TEXT NOT NULL,
   kind TEXT NOT NULL DEFAULT 'keyframe',
@@ -821,6 +849,10 @@ _SHOT_MIGRATION_COLS = [
     # Ai là người VẼ ảnh. Cần riêng vì `uploaded_by` là người upload CLIP —
     # dùng nó để chặn tự-duyệt ảnh là so sai người.
     ("keyframe_uploaded_by", "TEXT"),
+    # Khai báo lúc upload keyframe: nhân vật nào (kèm hash sheet đã dùng) và
+    # ảnh thật nào. Đây là thứ biến "trông có giống không" thành phép so hash.
+    ("keyframe_character_hashes", "TEXT"),
+    ("keyframe_reference_ids", "TEXT"),
     ("keyframe_claim_lease_until", "REAL"),
     # B1: soft-claim lease cho đường review (tách khỏi claimed_by = claim gen
     # shot đỏ — hai ngữ nghĩa khác nhau, không dùng chung cột).
@@ -855,6 +887,25 @@ _IDEMPOTENCY_MIGRATION_COLS = [
 ]
 
 # Muse proposals (đã deploy trước khi có brief_id) — ALTER bổ sung khi thiếu.
+_TODO_IMAGES_MIGRATION_COLS = [
+    ("license", "TEXT"),
+    ("license_url", "TEXT"),
+    ("author", "TEXT"),
+    ("source_url", "TEXT"),
+    ("source_engine", "TEXT"),
+    ("phash", "TEXT"),
+    ("retrieved_at", "REAL"),
+]
+
+_CHARACTER_SHEETS_MIGRATION_COLS = [
+    ("brief", "TEXT"),
+    ("sheet_round", "INTEGER DEFAULT 1"),
+    ("reject_count", "INTEGER DEFAULT 0"),
+    ("claimed_by", "TEXT"),
+    ("claim_lease_until", "REAL"),
+    ("drawn_by", "TEXT"),
+]
+
 _MUSE_ALERTS_MIGRATION_COLS = [
     ("recovered_at", "REAL"),  # mốc đã báo "sống lại" — trước đây nằm trong RAM
 ]
@@ -925,6 +976,18 @@ class SQLiteStore(Store):
         for col, col_def in _IDEMPOTENCY_MIGRATION_COLS:
             if existing_idem_cols and col not in existing_idem_cols:
                 conn.execute(f"ALTER TABLE idempotency ADD COLUMN {col} {col_def}")
+        existing_timg_cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(todo_images)").fetchall()
+        }
+        for col, col_def in _TODO_IMAGES_MIGRATION_COLS:
+            if existing_timg_cols and col not in existing_timg_cols:
+                conn.execute(f"ALTER TABLE todo_images ADD COLUMN {col} {col_def}")
+        existing_char_cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(character_sheets)").fetchall()
+        }
+        for col, col_def in _CHARACTER_SHEETS_MIGRATION_COLS:
+            if existing_char_cols and col not in existing_char_cols:
+                conn.execute(f"ALTER TABLE character_sheets ADD COLUMN {col} {col_def}")
         existing_alert_cols = {
             r[1] for r in conn.execute("PRAGMA table_info(muse_alerts)").fetchall()
         }

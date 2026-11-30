@@ -1,0 +1,21 @@
+{
+  "base": "http://127.0.0.1:8011",
+  "pages": {
+    "/library": {
+      "console": [],
+      "pageerrors": [],
+      "failed": [],
+      "http4xx5xx": [],
+      "audit": {
+        "title": "Knowledge Library — Video System",
+        "bodyBg": "rgb(11, 18, 32)",
+        "bodyColor": "rgb(230, 237, 246)",
+        "scrollH": 14881,
+        "lightSurfaces": [],
+        "lowContrast": [],
+        "contrastChecked": 1125
+      },
+      "screenshot": "out\\ui_smoke_library\\library.png"
+    }
+  }
+}

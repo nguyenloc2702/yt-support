@@ -124,3 +124,31 @@ Thêm trang `/keyframe` (duyệt ảnh: grid ảnh lớn, lightbox, reject có m
 - `missing_info` trả shot mà không giữ chỗ — **đúng thiết kế** (đó là thông báo cho
   owner, không phải việc để làm), không cần sửa.
 - Chưa có rate limit riêng cho hành động `keyframe` (dùng chung `upload`/`review`).
+
+---
+
+## Vòng 6 (2026-11-30 23:59) — nhân vật + ảnh thật + dọn máy
+
+**Dọn máy**: xoá `agent-talk` + `support-image-edit` (backup 80.691.177 bytes lên
+`gdrive:backups/retired.tgz` trước khi xoá). Đĩa 6.9G → **8.5G trống**.
+8.5G còn lại là 8 image `entre-tb` đang chạy, không đụng.
+
+**Cổng nhân vật** (mới): `item_cast` (owner khoá, không bỏ phiếu) →
+`character_sheets` (2 phiếu duyệt ảnh) → keyframe. Dispatch thêm
+`needs_character_sheet` và `character_review`, đứng TRƯỚC cổng keyframe.
+Chưa khoá dàn thì bỏ qua (đó là việc của owner, không phải của muse).
+
+**Ảnh thật**: collector viết lại, 4 nguồn free (NASA · Wikimedia · Smithsonian ·
+Openverse), gom theo nhóm 5 shot, bắt buộc license + provenance, dedupe bằng
+dHash. **Xoá hoàn toàn fallback sinh thẻ giả** — 118 ảnh `system_concept_card`
+trong dữ liệu cũ là rác, không được tái sinh.
+
+### Hai lỗi tự gây ra trong vòng này (đã sửa)
+
+1. `submit_image` INSERT thêm 7 cột nhưng thiếu 1 placeholder ⇒ 500
+   `database_error` ở mọi lần upload ảnh. Sửa bằng cách sinh placeholder từ
+   danh sách cột thay vì đếm tay.
+2. Collector mới gọi mạng thật với deadline 900s, mà `from-script` mặc định
+   `collect_references=True` ⇒ **request treo tới 15 phút**, và cả suite test treo.
+   Sửa: gate `VIDEO_REFERENCE_COLLECT_ENABLED` + deadline mặc định 45s.
+   Conftest tắt collector để test không gọi mạng.

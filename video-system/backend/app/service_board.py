@@ -7,6 +7,7 @@ from typing import Any
 
 from . import new_id, now, service_flags
 from .service_items import ItemService
+from . import service_cast as cast
 from . import service_script_claim as script_claim
 from .store import Store
 
@@ -493,9 +494,15 @@ class BoardService:
             "waiting_review": [],
             "keyframe_review": [],
             "needs_keyframe": [],
+            "character_review": [],
+            "needs_character_sheet": [],
             "empty_ready": [],
             "missing_info": [],
         }
+        # Nhân vật: tính MỘT lần cho cả job, không phải mỗi shot một query.
+        cast_locked = cast.is_locked(self.store, item_id)
+        cast_approved = cast.approved_sheets(self.store, item_id) if cast_locked else {}
+
         for s in shots:
             bs = self._board_status(s)
             ready = self._script_ready(s, gate_enabled)
@@ -515,6 +522,16 @@ class BoardService:
                 elif not ready:
                     buckets["script_pending"].append(s)
                 else:
+                    # Cổng NHÂN VẬT đứng TRƯỚC cổng keyframe: không có ảnh nhân
+                    # vật đã duyệt thì keyframe vẽ ra sẽ là một khuôn mặt khác.
+                    char_state = self._character_state(
+                        s, item_id, approved=cast_approved, locked=cast_locked)
+                    if char_state == "needs_sheet":
+                        buckets["needs_character_sheet"].append(s)
+                        continue
+                    if char_state == "review":
+                        buckets["character_review"].append(s)
+                        continue
                     # Cổng KEYFRAME: ảnh phải được vẽ VÀ duyệt xong mới được gen
                     # clip. Trước đây server không kiểm, nên muse có thể gen
                     # thẳng từ prompt — tiền gen tiêu trước khi ai nhìn ảnh.
@@ -550,13 +567,16 @@ class BoardService:
             "waiting_review",
             "keyframe_review",
             "needs_keyframe",
+            "character_review",
+            "needs_character_sheet",
             "empty_ready",
             "missing_info",
         ):
             if not buckets[reason]:
                 continue
             if reason in {"red_regen", "empty_ready", "waiting_review",
-                          "keyframe_review", "needs_keyframe", "script_pending"}:
+                          "keyframe_review", "needs_keyframe", "script_pending",
+                          "character_review", "needs_character_sheet"}:
                 shot = None
                 lease = None
                 for cand in buckets[reason]:
@@ -685,6 +705,39 @@ class BoardService:
         except (TypeError, ValueError):
             lease = 0.0
         return holder if lease > now() else None
+
+    def _character_state(self, shot: dict, item_id: str,
+                         approved: dict | None = None,
+                         locked: bool | None = None) -> str:
+        """'ok' | 'needs_sheet' | 'review' cho các nhân vật shot này khai báo.
+
+        Shot không khai báo nhân vật thì bỏ qua (dữ liệu cũ, 0 shot hiện tại).
+        """
+        import json as _json
+        raw = shot.get("character_ids")
+        if not raw:
+            return "ok"
+        try:
+            names = _json.loads(raw) if isinstance(raw, str) else list(raw)
+        except Exception:
+            return "ok"
+        if not names:
+            return "ok"
+        if locked is None:
+            locked = cast.is_locked(self.store, item_id)
+        if not locked:
+            # Chưa chốt dàn thì không thể vẽ: đây là việc của owner, không phải
+            # của muse. Trả 'ok' để muse không bị chặn bởi việc không phải của nó.
+            return "ok"
+        if approved is None:
+            approved = cast.approved_sheets(self.store, item_id)
+        for name in names:
+            sheet = approved.get(name)
+            if sheet is None:
+                return "needs_sheet"
+            if (sheet.get("status") or "") == "pending_review":
+                return "review"
+        return "ok"
 
     @staticmethod
     def _keyframe_status(shot: dict) -> str:

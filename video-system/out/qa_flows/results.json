@@ -1,0 +1,1424 @@
+{
+  "base": "http://127.0.0.1:8011",
+  "elapsed_sec": 139.7,
+  "checks": [
+    {
+      "id": "A1",
+      "group": "A",
+      "name": "GET / redirect 307 -> /todos",
+      "status": "PASS",
+      "evidence": "status=307 location=/todos final_url=http://127.0.0.1:8011/todos",
+      "screenshot": "01_root_redirect.png",
+      "data": {
+        "status": 307,
+        "location": "/todos"
+      }
+    },
+    {
+      "id": "A2",
+      "group": "A",
+      "name": "Reload /chat stays on chat",
+      "status": "PASS",
+      "evidence": "before=http://127.0.0.1:8011/chat#/chat after=http://127.0.0.1:8011/chat#/chat pageChat_visible=True",
+      "screenshot": "02_chat_before_reload.png; 03_chat_after_reload.png",
+      "data": {}
+    },
+    {
+      "id": "A3",
+      "group": "A",
+      "name": "Deep link #/todos/{id} opens job detail",
+      "status": "FAIL",
+      "evidence": "URL ghi trong de bai 'item_59c20bbd72ec': detail=False hash=#/todos (bia ve danh sach) | ID that trong DB/API 'itm_59c20bbd72ec': detail=True hash=#/todos/itm_59c20bbd72ec?tab=overview title='Dario Amodei: The Careful Man Who Outgrew the Hype Machine'",
+      "screenshot": "04_deeplink_doc_id.png; 05_deeplink_real_id.png",
+      "data": {
+        "doc_id_detail": false,
+        "real_id_detail": true
+      }
+    },
+    {
+      "id": "A4",
+      "group": "A",
+      "name": "Deep link ?tab=shots opens Shot tab",
+      "status": "PASS",
+      "evidence": "active_tab=shots shots_pane_visible=True hash=#/todos/itm_59c20bbd72ec?tab=shots",
+      "screenshot": "06_deeplink_tab_shots.png",
+      "data": {
+        "active_tab": "shots"
+      }
+    },
+    {
+      "id": "A5",
+      "group": "A",
+      "name": "Bad deep link falls back to list, 0 pageerror",
+      "status": "PASS",
+      "evidence": "list=True detail=False pageerrors=0 hash=#/todos",
+      "screenshot": "07_deeplink_bad_id.png",
+      "data": {}
+    },
+    {
+      "id": "A6",
+      "group": "A",
+      "name": "Topbar nav 6 items: URL + active + content",
+      "status": "FAIL",
+      "evidence": "todos: path=True active=1 root=True; shorts: path=True active=1 root=True; youtube: path=True active=1 root=True; publish: path=True active=1 root=True; chat: path=True active=1 root=True; library: path=True active=0 root=True",
+      "screenshot": "08_nav_todos.png; 09_nav_shorts.png; 10_nav_youtube.png; 11_nav_publish.png; 12_nav_chat.png; 13_nav_library.png",
+      "data": {
+        "rows": [
+          {
+            "nav": "todos",
+            "url": "http://127.0.0.1:8011/todos#/todos",
+            "path_ok": true,
+            "active": 1,
+            "root_ok": true,
+            "body_len": 1542
+          },
+          {
+            "nav": "shorts",
+            "url": "http://127.0.0.1:8011/shorts#/shorts",
+            "path_ok": true,
+            "active": 1,
+            "root_ok": true,
+            "body_len": 2552
+          },
+          {
+            "nav": "youtube",
+            "url": "http://127.0.0.1:8011/youtube#/youtube",
+            "path_ok": true,
+            "active": 1,
+            "root_ok": true,
+            "body_len": 591
+          },
+          {
+            "nav": "publish",
+            "url": "http://127.0.0.1:8011/publish#/publish",
+            "path_ok": true,
+            "active": 1,
+            "root_ok": true,
+            "body_len": 905
+          },
+          {
+            "nav": "chat",
+            "url": "http://127.0.0.1:8011/chat#/chat",
+            "path_ok": true,
+            "active": 1,
+            "root_ok": true,
+            "body_len": 516
+          },
+          {
+            "nav": "library",
+            "url": "http://127.0.0.1:8011/library",
+            "path_ok": true,
+            "active": 0,
+            "root_ok": true,
+            "body_len": 20740
+          }
+        ]
+      }
+    },
+    {
+      "id": "B7",
+      "group": "B",
+      "name": "Todo list KPI + job card + open detail button",
+      "status": "PASS",
+      "evidence": "KPI={'total': '1', 'shots': '0 / 45', 'dur': '0.0s / 522.1s', 'remain': '+522.1s'} card_has_0/45=True cta=True",
+      "screenshot": "14_todo_list.png",
+      "data": {
+        "kpi": {
+          "total": "1",
+          "shots": "0 / 45",
+          "dur": "0.0s / 522.1s",
+          "remain": "+522.1s"
+        }
+      }
+    },
+    {
+      "id": "B8",
+      "group": "B",
+      "name": "Detail renders 7 tabs without empty/error",
+      "status": "PASS",
+      "evidence": "tabs=['overview', 'final_video', 'shots', 'checklist', 'images', 'upload_audio', 'review_board'] overview:1268ch/538ms/e0; final_video:697ch/601ms/e0; shots:3913ch/630ms/e0; checklist:3862ch/582ms/e0; images:995ch/592ms/e0; upload_audio:570ch/575ms/e0; review_board:543ch/556ms/e0",
+      "screenshot": "15_tab_1_overview.png; 16_tab_2_final_video.png; 17_tab_3_shots.png; 18_tab_4_checklist.png; 19_tab_5_images.png; 20_tab_6_upload_audio.png; 21_tab_7_review_board.png",
+      "data": {
+        "tabs": [
+          {
+            "tab": "overview",
+            "ms": 538,
+            "text_len": 1268,
+            "console": 0,
+            "pageerrors": 0,
+            "http": 0
+          },
+          {
+            "tab": "final_video",
+            "ms": 601,
+            "text_len": 697,
+            "console": 0,
+            "pageerrors": 0,
+            "http": 0
+          },
+          {
+            "tab": "shots",
+            "ms": 630,
+            "text_len": 3913,
+            "console": 0,
+            "pageerrors": 0,
+            "http": 0
+          },
+          {
+            "tab": "checklist",
+            "ms": 582,
+            "text_len": 3862,
+            "console": 0,
+            "pageerrors": 0,
+            "http": 0
+          },
+          {
+            "tab": "images",
+            "ms": 592,
+            "text_len": 995,
+            "console": 0,
+            "pageerrors": 0,
+            "http": 0
+          },
+          {
+            "tab": "upload_audio",
+            "ms": 575,
+            "text_len": 570,
+            "console": 0,
+            "pageerrors": 0,
+            "http": 0
+          },
+          {
+            "tab": "review_board",
+            "ms": 556,
+            "text_len": 543,
+            "console": 0,
+            "pageerrors": 0,
+            "http": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "B9",
+      "group": "B",
+      "name": "Review Board panel + blind-review separation",
+      "status": "FAIL",
+      "evidence": "live_panel_ok=True panel=True title='🛡 Review Board — Chấm mù 2 lượt / shot' buttons=['▶ Chấm việc tiếp theo', '📋 Việc của tôi (gen lại)'] identity='O\\nowner · admin' other_reviewers=[] comments_visible(owner)=True | BLIND LEAK: service_board.py:219-221 chi set score/defect_codes=None, van giu reviewer(L112)/verdict(L118)/note(L115); todos.js:2649-2672 render reviewer+verdict+note",
+      "screenshot": "22_review_board.png",
+      "data": {
+        "rb": {
+          "panel": true,
+          "title": "🛡 Review Board — Chấm mù 2 lượt / shot\nHết việc chấm (hoặc chưa tải inbox)",
+          "buttons": [
+            "▶ Chấm việc tiếp theo",
+            "📋 Việc của tôi (gen lại)"
+          ],
+          "identity": "O\nowner · admin",
+          "reviewer_names": [],
+          "has_blind_text": true
+        },
+        "comments_api": {
+          "comments": [],
+          "comments_visible": true,
+          "comment_count": 0,
+          "item_id": "itm_59c20bbd72ec",
+          "shot_index": 1
+        },
+        "blind_leak": true
+      }
+    },
+    {
+      "id": "B10",
+      "group": "B",
+      "name": "Comment box renders + Send button exists (not clicked)",
+      "status": "PASS",
+      "evidence": "opened=True box={'open': True, 'textarea': True, 'send_btn': True, 'text': 'Chưa có góp ý nào cho shot này.\\nGửi'}",
+      "screenshot": "23_shot_comment_box.png",
+      "data": {
+        "box": {
+          "open": true,
+          "textarea": true,
+          "send_btn": true,
+          "text": "Chưa có góp ý nào cho shot này.\nGửi"
+        }
+      }
+    },
+    {
+      "id": "B11",
+      "group": "B",
+      "name": "Shot grid 4 cols + lazy load + checklist lazy load",
+      "status": "PASS",
+      "evidence": "shots 8->16 cols=4 overflow=False videos=0 checklist_rows=12->36 sentinel=True tableOverflow=False",
+      "screenshot": "24_shot_grid.png; 25_checklist_lazy.png",
+      "data": {
+        "grid": {
+          "count": 8,
+          "cols": 4,
+          "overflow": false,
+          "videos": 0,
+          "sentinel": true,
+          "scrollW": 1328,
+          "clientW": 1328
+        },
+        "checklist": {
+          "rows": 36,
+          "total_label": "📋 4. Bảng Checklist (0/45)",
+          "sentinel": true,
+          "tableOverflow": false
+        },
+        "checklist_before": 12
+      }
+    },
+    {
+      "id": "B12",
+      "group": "B",
+      "name": "Upload/Assemble buttons exist and handlers defined (not clicked)",
+      "status": "PASS",
+      "evidence": "assemble_btns=1 disabled=[True] file_inputs=2 fns={'confirmAssemble': 'function', 'uploadVideoForm': 'function', 'uploadImageForm': 'function', 'triggerQuickSlotUpload': 'function', 'handleQuickSlotVideoSelected': 'function'} upload_handlers=['uploadVideoForm', 'uploadImageForm', 'regenerateAudio']",
+      "screenshot": "26_upload_assemble_buttons.png",
+      "data": {
+        "btns": {
+          "assemble": [
+            {
+              "text": "🎬 Ráp Thành Phẩm",
+              "disabled": true,
+              "onclick": "confirmAssemble('itm_59c20bbd72ec', false, this)"
+            }
+          ],
+          "upload_tab_btn": true
+        },
+        "upload": {
+          "file_inputs": 2,
+          "forms": 2,
+          "buttons": [
+            "Tải Video Lên",
+            "Tải Ảnh Lên",
+            "🎚 Tạo Lại Audio"
+          ]
+        },
+        "fns": {
+          "confirmAssemble": "function",
+          "uploadVideoForm": "function",
+          "uploadImageForm": "function",
+          "triggerQuickSlotUpload": "function",
+          "handleQuickSlotVideoSelected": "function"
+        }
+      }
+    },
+    {
+      "id": "C13",
+      "group": "C",
+      "name": "Shorts KPI + Inbox + Studio form + list",
+      "status": "PASS",
+      "evidence": "kpi=['0', '0', '0', '0'] inbox='⏳ Chờ bạn duyệt (≥2/3 pass ≥9.5)\\n— trống —\\n🧪 Đang chấm bởi các reviewer\\n— trống —\\n📋 Cần kịch bản — hàng chờ ưu tiên gen kịch bản\\n— trống —\\n🎬 Đang sản xuất — brief đã tạo, kịch bản đang viết\\n— trống' form=True create=True list_title='Danh sách Short (0)' empty=True shorts=0",
+      "screenshot": "27_shorts.png",
+      "data": {
+        "shorts": {
+          "kpi": [
+            "0",
+            "0",
+            "0",
+            "0"
+          ],
+          "inbox": "⏳ Chờ bạn duyệt (≥2/3 pass ≥9.5)\n— trống —\n🧪 Đang chấm bởi các reviewer\n— trống —\n📋 Cần kịch bản — hàng chờ ưu tiên gen kịch bản\n— trống —\n🎬 Đang sản xuất — brief đã tạo, kịch bản đang viết\n— trống",
+          "inbox_panel": true,
+          "form_source": true,
+          "create_btn": true,
+          "list_title": "Danh sách Short (0)",
+          "empty_list": true,
+          "shorts": 0
+        }
+      }
+    },
+    {
+      "id": "C14",
+      "group": "C",
+      "name": "Short detail page",
+      "status": "N/A",
+      "evidence": "allShorts=0 (API /api/v1/shorts tra []), khong co short nao de mo",
+      "screenshot": "",
+      "data": {
+        "shorts": 0
+      }
+    },
+    {
+      "id": "C15",
+      "group": "C",
+      "name": "Proposal review / Daily Digest / Create script buttons + handlers",
+      "status": "PASS",
+      "evidence": "buttons=['🧪 Chấm đề xuất tiếp theo', '🌍 Tạo Daily Digest EN ngay', 'Tạo kịch bản'] fns={'mpTakeReviewJob': 'function', 'runDailyDigestNow': 'function', 'createShortForm': 'function', 'submitShortUpload': 'function', 'openShortDetailPage': 'function'}",
+      "screenshot": "28_shorts_actions.png",
+      "data": {
+        "buttons": [
+          "🧪 Chấm đề xuất tiếp theo",
+          "🌍 Tạo Daily Digest EN ngay",
+          "Tạo kịch bản"
+        ],
+        "fns": {
+          "mpTakeReviewJob": "function",
+          "runDailyDigestNow": "function",
+          "createShortForm": "function",
+          "submitShortUpload": "function",
+          "openShortDetailPage": "function"
+        }
+      }
+    },
+    {
+      "id": "D16",
+      "group": "D",
+      "name": "Chat thread list + composer (no writes)",
+      "status": "PASS",
+      "evidence": "threads='Threads (0)\\nChưa có thread nào — tạo thread đầu tiên hoặc chờ agent tạo.' new_thread_input=True new_btn=True composer_before_open=False msg_panel=''",
+      "screenshot": "29_chat.png",
+      "data": {
+        "chat": {
+          "thread_panel": "Threads (0)\nChưa có thread nào — tạo thread đầu tiên hoặc chờ agent tạo.",
+          "new_title": true,
+          "new_btn": true,
+          "msg_panel": "",
+          "composer": false,
+          "threads": "|true"
+        }
+      }
+    },
+    {
+      "id": "D17",
+      "group": "D",
+      "name": "Unread badge color on dark",
+      "status": "N/A",
+      "evidence": "badge hidden=True text='0' bg=rgb(239, 68, 68) color=rgb(255, 255, 255) --held=#EF4444 (0 thread/unread; style resolves white 10px on #EF4444 ~3.76:1)",
+      "screenshot": "30_chat_unread_badge.png",
+      "data": {
+        "badge": {
+          "exists": true,
+          "hidden": true,
+          "text": "0",
+          "bg": "rgb(239, 68, 68)",
+          "color": "rgb(255, 255, 255)",
+          "held": "#EF4444",
+          "bgVar": "#0B1220"
+        }
+      }
+    },
+    {
+      "id": "E18",
+      "group": "E",
+      "name": "YouTube status/warning readable + Connect handler",
+      "status": "PASS",
+      "evidence": "warning=True text_len=259 connect_btns=[] (khong render khi chua cau hinh OAuth) fn_startYoutubeConnect=function",
+      "screenshot": "31_youtube.png",
+      "data": {
+        "yt": {
+          "has_warning": true,
+          "text": "📺 Kênh YouTube Liên Kết\n⚙️ Chưa cấu hình YouTube OAuth trên máy chủ\nVui lòng thêm YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET và YOUTUBE_TOKEN_ENCRYPTION_KEY vào .env.\nAuthorized redirect URI trên Google Cloud Console: https://vidfac.gacdero.vn/api/v1/youtube/au",
+          "connect_btn": [],
+          "ratio": 1.82
+        },
+        "fns": {
+          "startYoutubeConnect": "function"
+        }
+      }
+    },
+    {
+      "id": "E19",
+      "group": "E",
+      "name": "Publish Instagram + affiliate render + add-product form",
+      "status": "PASS",
+      "evidence": "ig=True affiliate=True add_btn=True panels=5 modal={'visible': True, 'inputs': 4, 'title': '➕ Thêm sản phẩm Affiliate\\n✖\\nTên hiển thị \\nMạng affiliate \\nClickBank (digital, ho'} closed=True",
+      "screenshot": "32_publish.png; 34_publish_modal_closed.png",
+      "data": {
+        "pub": {
+          "ig": true,
+          "affiliate": true,
+          "add_btn": true,
+          "panels": 5
+        },
+        "modal": {
+          "visible": true,
+          "inputs": 4,
+          "title": "➕ Thêm sản phẩm Affiliate\n✖\nTên hiển thị \nMạng affiliate \nClickBank (digital, ho"
+        }
+      }
+    },
+    {
+      "id": "E20",
+      "group": "E",
+      "name": "Library list + search filter + source filter",
+      "status": "PASS",
+      "evidence": "docs=136 (136 tài liệu) search='design'->29 (29 tài liệu cho “design”) clear->136 source_clicked=True after_source=10 active='Hướng dẫn & vận hành\\n10 · RW'",
+      "screenshot": "35_library.png; 36_library_search.png; 37_library_source_filter.png",
+      "data": {
+        "base": {
+          "count": 136,
+          "total_text": "136 tài liệu",
+          "sources": [
+            "Tất cả\n136",
+            "Hướng dẫn & vận hành\n10 · RW",
+            "Thư viện tổng hợp\n0 · RW",
+            "Tài liệu kỹ thuật\n33 · RO",
+            "Kỹ năng\n10 · RO",
+            "Kế hoạch\n46 · RO",
+            "Tài liệu kỹ thuật (repo)\n2 · R",
+            "Kỹ năng (repo)\n27 · RO",
+            "Tổng quan\n4 · RO",
+            "Tổng quan (repo)\n4 · RO"
+          ],
+          "has_search": true
+        },
+        "search": {
+          "count": 29,
+          "total_text": "29 tài liệu cho “design”",
+          "first": "Design system — Dark MUSE (Phase 2)"
+        },
+        "source": {
+          "count": 10,
+          "title": "Hướng dẫn & vận hành",
+          "active": "Hướng dẫn & vận hành\n10 · RW"
+        }
+      }
+    },
+    {
+      "id": "F21",
+      "group": "F",
+      "name": "390x844: no horizontal overflow / nav overlap on 6 pages",
+      "status": "FAIL",
+      "evidence": "/todos: sw=390 iw=390 ov=0 mainOverlap=False; /shorts: sw=390 iw=390 ov=0 mainOverlap=False; /youtube: sw=390 iw=390 ov=0 mainOverlap=False; /publish: sw=390 iw=390 ov=0 mainOverlap=False; /chat: sw=390 iw=390 ov=0 mainOverlap=False chat={'thread': 320, 'msg': 38}; /library: sw=1565 iw=1560 ov=5 mainOverlap=False libCols=1553px",
+      "screenshot": "38_mobile_todos.png; 39_mobile_shorts.png; 40_mobile_youtube.png; 41_mobile_publish.png; 42_mobile_chat.png; 43_mobile_library.png",
+      "data": {
+        "rows": [
+          {
+            "path": "/todos",
+            "sw": 390,
+            "iw": 390,
+            "overflow": 0,
+            "headerBottom": 198,
+            "mainTop": 198,
+            "mainOverlap": false,
+            "brand": {
+              "l": 12,
+              "r": 378,
+              "t": 10,
+              "b": 40
+            },
+            "navs": [
+              {
+                "l": 12,
+                "r": 107.578125,
+                "t": 50,
+                "b": 79.25,
+                "w": 95.578125
+              },
+              {
+                "l": 109.578125,
+                "r": 193.015625,
+                "t": 50,
+                "b": 79.25,
+                "w": 83.4375
+              },
+              {
+                "l": 195.015625,
+                "r": 276.5625,
+                "t": 50,
+                "b": 79.25,
+                "w": 81.546875
+              },
+              {
+                "l": 278.5625,
+                "r": 354.4375,
+                "t": 50,
+                "b": 79.25,
+                "w": 75.875
+              },
+              {
+                "l": 356.4375,
+                "r": 437.625,
+                "t": 50,
+                "b": 79.25,
+                "w": 81.1875
+              },
+              {
+                "l": 439.625,
+                "r": 534.25,
+                "t": 50,
+                "b": 79.25,
+                "w": 94.625
+              }
+            ],
+            "bodyText": 1454,
+            "chatSplit": null,
+            "libCols": null
+          },
+          {
+            "path": "/shorts",
+            "sw": 390,
+            "iw": 390,
+            "overflow": 0,
+            "headerBottom": 198,
+            "mainTop": 198,
+            "mainOverlap": false,
+            "brand": {
+              "l": 12,
+              "r": 378,
+              "t": 10,
+              "b": 40
+            },
+            "navs": [
+              {
+                "l": 12,
+                "r": 106.609375,
+                "t": 50,
+                "b": 79.25,
+                "w": 94.609375
+              },
+              {
+                "l": 108.609375,
+                "r": 193.046875,
+                "t": 50,
+                "b": 79.25,
+                "w": 84.4375
+              },
+              {
+                "l": 195.046875,
+                "r": 276.59375,
+                "t": 50,
+                "b": 79.25,
+                "w": 81.546875
+              },
+              {
+                "l": 278.59375,
+                "r": 354.46875,
+                "t": 50,
+                "b": 79.25,
+                "w": 75.875
+              },
+              {
+                "l": 356.46875,
+                "r": 437.65625,
+                "t": 50,
+                "b": 79.25,
+                "w": 81.1875
+              },
+              {
+                "l": 439.65625,
+                "r": 534.28125,
+                "t": 50,
+                "b": 79.25,
+                "w": 94.625
+              }
+            ],
+            "bodyText": 2461,
+            "chatSplit": null,
+            "libCols": null
+          },
+          {
+            "path": "/youtube",
+            "sw": 390,
+            "iw": 390,
+            "overflow": 0,
+            "headerBottom": 198,
+            "mainTop": 198,
+            "mainOverlap": false,
+            "brand": {
+              "l": 12,
+              "r": 378,
+              "t": 10,
+              "b": 40
+            },
+            "navs": [
+              {
+                "l": 12,
+                "r": 106.609375,
+                "t": 50,
+                "b": 79.25,
+                "w": 94.609375
+              },
+              {
+                "l": 108.609375,
+                "r": 192.046875,
+                "t": 50,
+                "b": 79.25,
+                "w": 83.4375
+              },
+              {
+                "l": 194.046875,
+                "r": 276.109375,
+                "t": 50,
+                "b": 79.25,
+                "w": 82.0625
+              },
+              {
+                "l": 278.109375,
+                "r": 353.984375,
+                "t": 50,
+                "b": 79.25,
+                "w": 75.875
+              },
+              {
+                "l": 355.984375,
+                "r": 437.171875,
+                "t": 50,
+                "b": 79.25,
+                "w": 81.1875
+              },
+              {
+                "l": 439.171875,
+                "r": 533.796875,
+                "t": 50,
+                "b": 79.25,
+                "w": 94.625
+              }
+            ],
+            "bodyText": 491,
+            "chatSplit": null,
+            "libCols": null
+          },
+          {
+            "path": "/publish",
+            "sw": 390,
+            "iw": 390,
+            "overflow": 0,
+            "headerBottom": 198,
+            "mainTop": 198,
+            "mainOverlap": false,
+            "brand": {
+              "l": 12,
+              "r": 378,
+              "t": 10,
+              "b": 40
+            },
+            "navs": [
+              {
+                "l": 12,
+                "r": 106.609375,
+                "t": 50,
+                "b": 79.25,
+                "w": 94.609375
+              },
+              {
+                "l": 108.609375,
+                "r": 192.046875,
+                "t": 50,
+                "b": 79.25,
+                "w": 83.4375
+              },
+              {
+                "l": 194.046875,
+                "r": 275.59375,
+                "t": 50,
+                "b": 79.25,
+                "w": 81.546875
+              },
+              {
+                "l": 277.59375,
+                "r": 354.1875,
+                "t": 50,
+                "b": 79.25,
+                "w": 76.59375
+              },
+              {
+                "l": 356.1875,
+                "r": 437.375,
+                "t": 50,
+                "b": 79.25,
+                "w": 81.1875
+              },
+              {
+                "l": 439.375,
+                "r": 534,
+                "t": 50,
+                "b": 79.25,
+                "w": 94.625
+              }
+            ],
+            "bodyText": 811,
+            "chatSplit": null,
+            "libCols": null
+          },
+          {
+            "path": "/chat",
+            "sw": 390,
+            "iw": 390,
+            "overflow": 0,
+            "headerBottom": 198,
+            "mainTop": 198,
+            "mainOverlap": false,
+            "brand": {
+              "l": 12,
+              "r": 378,
+              "t": 10,
+              "b": 40
+            },
+            "navs": [
+              {
+                "l": 12,
+                "r": 106.609375,
+                "t": 50,
+                "b": 79.25,
+                "w": 94.609375
+              },
+              {
+                "l": 108.609375,
+                "r": 192.046875,
+                "t": 50,
+                "b": 79.25,
+                "w": 83.4375
+              },
+              {
+                "l": 194.046875,
+                "r": 275.59375,
+                "t": 50,
+                "b": 79.25,
+                "w": 81.546875
+              },
+              {
+                "l": 277.59375,
+                "r": 353.46875,
+                "t": 50,
+                "b": 79.25,
+                "w": 75.875
+              },
+              {
+                "l": 355.46875,
+                "r": 436.65625,
+                "t": 50,
+                "b": 79.25,
+                "w": 81.1875
+              },
+              {
+                "l": 438.65625,
+                "r": 534.109375,
+                "t": 50,
+                "b": 79.25,
+                "w": 95.453125
+              }
+            ],
+            "bodyText": 416,
+            "chatSplit": {
+              "thread": 320,
+              "msg": 38
+            },
+            "libCols": null
+          },
+          {
+            "path": "/library",
+            "sw": 1565,
+            "iw": 1560,
+            "overflow": 5,
+            "headerBottom": 99,
+            "mainTop": 99,
+            "mainOverlap": false,
+            "brand": {
+              "l": 12,
+              "r": 195,
+              "t": 9,
+              "b": 43
+            },
+            "navs": [],
+            "bodyText": 19785,
+            "chatSplit": null,
+            "libCols": "1553px"
+          }
+        ]
+      }
+    },
+    {
+      "id": "F22",
+      "group": "F",
+      "name": "1440x900: no horizontal overflow / nav overlap on 6 pages",
+      "status": "PASS",
+      "evidence": "/todos: sw=1440 iw=1440 ov=0 mainOverlap=False; /shorts: sw=1440 iw=1440 ov=0 mainOverlap=False; /youtube: sw=1440 iw=1440 ov=0 mainOverlap=False; /publish: sw=1440 iw=1440 ov=0 mainOverlap=False; /chat: sw=1440 iw=1440 ov=0 mainOverlap=False chat={'thread': 320, 'msg': 1060}; /library: sw=1440 iw=1440 ov=0 mainOverlap=False libCols=250px 894px 220px",
+      "screenshot": "44_desktop_todos.png; 45_desktop_shorts.png; 46_desktop_youtube.png; 47_desktop_publish.png; 48_desktop_chat.png; 49_desktop_library.png",
+      "data": {
+        "rows": [
+          {
+            "path": "/todos",
+            "sw": 1440,
+            "iw": 1440,
+            "overflow": 0,
+            "headerBottom": 112,
+            "mainTop": 112,
+            "mainOverlap": false,
+            "brand": {
+              "l": 24,
+              "r": 490,
+              "t": 10,
+              "b": 52
+            },
+            "navs": [
+              {
+                "l": 24,
+                "r": 131.6875,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 107.6875
+              },
+              {
+                "l": 133.6875,
+                "r": 227.65625,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 93.96875
+              },
+              {
+                "l": 229.65625,
+                "r": 321.484375,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 91.828125
+              },
+              {
+                "l": 323.484375,
+                "r": 408.90625,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 85.421875
+              },
+              {
+                "l": 410.90625,
+                "r": 502.34375,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 91.4375
+              },
+              {
+                "l": 504.34375,
+                "r": 610.96875,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 106.625
+              }
+            ],
+            "bodyText": 1562,
+            "chatSplit": null,
+            "libCols": null
+          },
+          {
+            "path": "/shorts",
+            "sw": 1440,
+            "iw": 1440,
+            "overflow": 0,
+            "headerBottom": 112,
+            "mainTop": 112,
+            "mainOverlap": false,
+            "brand": {
+              "l": 24,
+              "r": 490,
+              "t": 10,
+              "b": 52
+            },
+            "navs": [
+              {
+                "l": 24,
+                "r": 130.59375,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 106.59375
+              },
+              {
+                "l": 132.59375,
+                "r": 227.703125,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 95.109375
+              },
+              {
+                "l": 229.703125,
+                "r": 321.53125,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 91.828125
+              },
+              {
+                "l": 323.53125,
+                "r": 408.953125,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 85.421875
+              },
+              {
+                "l": 410.953125,
+                "r": 502.390625,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 91.4375
+              },
+              {
+                "l": 504.390625,
+                "r": 611.015625,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 106.625
+              }
+            ],
+            "bodyText": 2569,
+            "chatSplit": null,
+            "libCols": null
+          },
+          {
+            "path": "/youtube",
+            "sw": 1440,
+            "iw": 1440,
+            "overflow": 0,
+            "headerBottom": 112,
+            "mainTop": 112,
+            "mainOverlap": false,
+            "brand": {
+              "l": 24,
+              "r": 490,
+              "t": 10,
+              "b": 52
+            },
+            "navs": [
+              {
+                "l": 24,
+                "r": 130.59375,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 106.59375
+              },
+              {
+                "l": 132.59375,
+                "r": 226.5625,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 93.96875
+              },
+              {
+                "l": 228.5625,
+                "r": 320.96875,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 92.40625
+              },
+              {
+                "l": 322.96875,
+                "r": 408.390625,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 85.421875
+              },
+              {
+                "l": 410.390625,
+                "r": 501.828125,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 91.4375
+              },
+              {
+                "l": 503.828125,
+                "r": 610.453125,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 106.625
+              }
+            ],
+            "bodyText": 599,
+            "chatSplit": null,
+            "libCols": null
+          },
+          {
+            "path": "/publish",
+            "sw": 1440,
+            "iw": 1440,
+            "overflow": 0,
+            "headerBottom": 112,
+            "mainTop": 112,
+            "mainOverlap": false,
+            "brand": {
+              "l": 24,
+              "r": 490,
+              "t": 10,
+              "b": 52
+            },
+            "navs": [
+              {
+                "l": 24,
+                "r": 130.59375,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 106.59375
+              },
+              {
+                "l": 132.59375,
+                "r": 226.5625,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 93.96875
+              },
+              {
+                "l": 228.5625,
+                "r": 320.390625,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 91.828125
+              },
+              {
+                "l": 322.390625,
+                "r": 408.625,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 86.234375
+              },
+              {
+                "l": 410.625,
+                "r": 502.0625,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 91.4375
+              },
+              {
+                "l": 504.0625,
+                "r": 610.6875,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 106.625
+              }
+            ],
+            "bodyText": 919,
+            "chatSplit": null,
+            "libCols": null
+          },
+          {
+            "path": "/chat",
+            "sw": 1440,
+            "iw": 1440,
+            "overflow": 0,
+            "headerBottom": 112,
+            "mainTop": 112,
+            "mainOverlap": false,
+            "brand": {
+              "l": 24,
+              "r": 490,
+              "t": 10,
+              "b": 52
+            },
+            "navs": [
+              {
+                "l": 24,
+                "r": 130.59375,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 106.59375
+              },
+              {
+                "l": 132.59375,
+                "r": 226.5625,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 93.96875
+              },
+              {
+                "l": 228.5625,
+                "r": 320.390625,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 91.828125
+              },
+              {
+                "l": 322.390625,
+                "r": 407.8125,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 85.421875
+              },
+              {
+                "l": 409.8125,
+                "r": 501.25,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 91.4375
+              },
+              {
+                "l": 503.25,
+                "r": 610.8125,
+                "t": 67.84375,
+                "b": 101.34375,
+                "w": 107.5625
+              }
+            ],
+            "bodyText": 524,
+            "chatSplit": {
+              "thread": 320,
+              "msg": 1060
+            },
+            "libCols": null
+          },
+          {
+            "path": "/library",
+            "sw": 1440,
+            "iw": 1440,
+            "overflow": 0,
+            "headerBottom": 65,
+            "mainTop": 65,
+            "mainOverlap": false,
+            "brand": {
+              "l": 22,
+              "r": 453,
+              "t": 10,
+              "b": 54
+            },
+            "navs": [],
+            "bodyText": 19899,
+            "chatSplit": null,
+            "libCols": "250px 894px 220px"
+          }
+        ]
+      }
+    },
+    {
+      "id": "F23",
+      "group": "F",
+      "name": "Collect console error / pageerror / HTTP>=400 on every step",
+      "status": "PASS",
+      "evidence": "steps=49 console=0 (app=0, ext=0) pageerrors=0 http>=400=0 (app=0) requestfailed=0 (app=0, ext=0)",
+      "screenshot": "",
+      "data": {}
+    }
+  ],
+  "stats": {
+    "pages_tested": 6,
+    "steps": 49,
+    "console_errors": 0,
+    "console_errors_app": 0,
+    "console_errors_external": 0,
+    "pageerrors": 0,
+    "http_4xx_5xx": 0,
+    "http_4xx_5xx_app": 0,
+    "request_failed": 0,
+    "request_failed_app": 0,
+    "request_failed_external": 0
+  },
+  "errors": {
+    "console": [],
+    "pageerrors": [],
+    "http": [],
+    "requestfailed": []
+  },
+  "records": [
+    {
+      "label": "A1 root redirect",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "A2 chat reload",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "A3 deeplink detail",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "A4 deeplink tab",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "A5 bad deeplink",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "A6 nav",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "B7 todo list",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "B8 detail tabs",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "B9 review board",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "B10 comments",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "B11 shot grid",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "B12 upload assemble",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "C13 shorts",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "C14 short detail",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "C15 shorts actions",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "D16 chat",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "D17 unread badge",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "E18 youtube",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "E19 publish",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "E20 library",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "F21 /todos",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "F21 /shorts",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "F21 /youtube",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "F21 /publish",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "F21 /chat",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "F21 /library",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "F22 /todos",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "F22 /shorts",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "F22 /youtube",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "F22 /publish",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "F22 /chat",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    },
+    {
+      "label": "F22 /library",
+      "console": [],
+      "pageerrors": [],
+      "http": [],
+      "failed": []
+    }
+  ]
+}

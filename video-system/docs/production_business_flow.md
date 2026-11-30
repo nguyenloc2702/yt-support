@@ -1,18 +1,21 @@
 # Luồng nghiệp vụ thật trên prod
 
-> Đọc từ **code + config + DB prod** lúc 09:55 ngày 29/11/2026, không chép lại tài liệu cũ — vì tài liệu cũ đang sai ở 43 chỗ (xem `ops/library-audit-2026-11-29.md`).
+> Đọc từ **code + config + DB prod** lúc 09:55 ngày 29/11/2026, không chép lại tài liệu cũ — vì tài liệu cũ đang sai ở 43 chỗ (xem `ops/library-audit-2026-11-29.md`).  
 > Mục đích: anh đối chiếu với kỳ vọng. Chỗ nào lệch, xem mục 7.
 
 ---
 
 ## 1. Bốn vai
 
-| Vai | Đăng nhập | Quyền | Được làm gì |
-|---|---|---|---|
-| **Owner** (anh) | PIN 6 số → cookie `vs_session` | `admin` | duyệt proposal, duyệt brief, publish YouTube/Instagram, xoá, cấu hình |
-| **Muse** (agent video) | API key | `ingest` | nhận việc, submit keyframe/clip, chấm chéo board, ráp video |
-| **Critic / Reviewer** | API key | `ingest` | chấm proposal (3 lượt), chấm shot (2 pass), ký script |
-| **Hệ thống** | — | — | assembler + ffmpeg, uploader YouTube, prune thư viện, xoá mềm |
+| Vai                    | Đăng nhập                      | Quyền    | Được làm gì                                                           |
+| ---------------------- | ------------------------------ | -------- | --------------------------------------------------------------------- |
+| **Owner** (anh)        | PIN 6 số → cookie `vs_session` | `admin`  | duyệt proposal, duyệt brief, publish YouTube/Instagram, xoá, cấu hình |
+| **Muse** (agent video) | API key                        | `ingest` | nhận việc, submit keyframe/clip, chấm chéo board, ráp video           |
+| **Critic / Reviewer**  | API key                        | `ingest` | chấm proposal (3 lượt), chấm shot (2 pass), ký script                 |
+|                        |                                |          |                                                                       |
+|                        |                                |          |                                                                       |
+|                        |                                |          |                                                                       |
+| **Hệ thống**           | —                              | —        | assembler + ffmpeg, uploader YouTube, prune thư viện, xoá mềm         |
 
 Điểm quan trọng: **muse không tự đăng YouTube được** — `POST /youtube/publish` yêu cầu scope `admin`. Người đăng luôn là owner.
 
@@ -47,29 +50,29 @@
 
 ## 3. Dây A — video dài EN (8–13 phút)
 
-| # | Bước | Endpoint | Trạng thái | Ai làm | Cổng chặn |
-|---|---|---|---|---|---|
-| 0 | Đề xuất ý tưởng | `POST /api/v1/muse-proposals` | `proposed` | muse | — |
-| 1 | Chấm đề xuất | `POST /muse-proposals/{id}/reviews` | `under_review` | 3 reviewer | **2/3 pass**, điểm **≥ 9.5**, hết **12 giờ** → `expired` |
-| 2 | Owner duyệt | `POST /muse-proposals/{id}/approve` | `awaiting_owner` → `needs_script` | owner | — |
-| 3 | Ra brief | `POST /muse-proposals/{id}/convert-to-brief` | — | owner | `target_duration` mặc định **780s (13 phút)**, deadline **8h**, chỉ trong **8h–18h** |
-| 4 | Duyệt brief | `POST /briefs/{id}/approve` | `draft` → `approved` | owner | `objection` mode: chờ **1800s** cho phản đối; `hard` = duyệt ngay; `calendar` = theo lịch |
-| 5 | Viết & ký script | `POST /script-proposals` + `/sign` | — | author + critic | đủ **2 chữ ký cùng `content_hash`** (có author) ⇒ `agreed` |
-| 6 | Tạo item + shot list | `POST /todos/from-script` | `draft` → `analyzing` → `todo` | muse | — |
-| 7 | Keyframe | `POST /todos/{id}/keyframes` | `keyframe_pending` → `keyframe_approved` | muse | ảnh sai style/size → `held` + `KEYFRAME_*_FAIL` |
-| 8 | Gửi clip | `POST /todos/{id}/videos` | `generating` → `generated` | muse | lệch thời lượng > **0.25s/shot** → `held` + `DURATION_MISMATCH` |
-| 9 | Chấm board | `POST /todos/{id}/shots/{n}/reviews` | `generated` → `green`/`red` | 2 reviewer **khác nhau** | **chấm mù**: chưa chấm thì không thấy điểm người trước; người upload không được chấm bài mình; 1 fail ⇒ **đỏ** |
-| 10 | Ráp | `POST /todos/{id}/confirm-assemble` | `assembling` → `ready` | owner hoặc muse | 3 cổng dưới |
-| 11 | Đăng | `POST /todos/{id}/youtube/publish` | `completed`/`exported` | **owner only** | — |
+| #  | Bước                 | Endpoint                                     | Trạng thái                               | Ai làm                   | Cổng chặn                                                                                                      |
+| -- | -------------------- | -------------------------------------------- | ---------------------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| 0  | Đề xuất ý tưởng      | `POST /api/v1/muse-proposals`                | `proposed`                               | muse                     | —                                                                                                              |
+| 1  | Chấm đề xuất         | `POST /muse-proposals/{id}/reviews`          | `under_review`                           | 3 reviewer               | **2/3 pass**, điểm **≥ 9.5**, hết **12 giờ** → `expired`                                                       |
+| 2  | Owner duyệt          | `POST /muse-proposals/{id}/approve`          | `awaiting_owner` → `needs_script`        | owner                    | —                                                                                                              |
+| 3  | Ra brief             | `POST /muse-proposals/{id}/convert-to-brief` | —                                        | owner                    | `target_duration` mặc định **780s (13 phút)**, deadline **8h**, chỉ trong **8h–18h**                           |
+| 4  | Duyệt brief          | `POST /briefs/{id}/approve`                  | `draft` → `approved`                     | owner                    | `objection` mode: chờ **1800s** cho phản đối; `hard` = duyệt ngay; `calendar` = theo lịch                      |
+| 5  | Viết & ký script     | `POST /script-proposals` + `/sign`           | —                                        | author + critic          | đủ **2 chữ ký cùng `content_hash`** (có author) ⇒ `agreed`                                                     |
+| 6  | Tạo item + shot list | `POST /todos/from-script`                    | `draft` → `analyzing` → `todo`           | muse                     | —                                                                                                              |
+| 7  | Keyframe             | `POST /todos/{id}/keyframes`                 | `keyframe_pending` → `keyframe_approved` | muse                     | ảnh sai style/size → `held` + `KEYFRAME_*_FAIL`                                                                |
+| 8  | Gửi clip             | `POST /todos/{id}/videos`                    | `generating` → `generated`               | muse                     | lệch thời lượng > **0.25s/shot** → `held` + `DURATION_MISMATCH`                                                |
+| 9  | Chấm board           | `POST /todos/{id}/shots/{n}/reviews`         | `generated` → `green`/`red`              | 2 reviewer **khác nhau** | **chấm mù**: chưa chấm thì không thấy điểm người trước; người upload không được chấm bài mình; 1 fail ⇒ **đỏ** |
+| 10 | Ráp                  | `POST /todos/{id}/confirm-assemble`          | `assembling` → `ready`                   | owner hoặc muse          | 3 cổng dưới                                                                                                    |
+| 11 | Đăng                 | `POST /todos/{id}/youtube/publish`           | `completed`/`exported`                   | **owner only**           | —                                                                                                              |
 
 ### Ba cổng của `confirm-assemble`
 
-| Cổng | Điều kiện | Mã lỗi 409 | Cách vá |
-|---|---|---|---|
-| Shot đỏ | không còn shot `board_status='red'` | `assemble_blocked_red` | làm lại shot đỏ |
-| Chưa review | mọi video **mới** (không grandfathered) phải `green` | `assemble_blocked_unreviewed` | chấm đủ 2 pass |
-| Thiếu thời lượng | tổng clip ≥ audio − **0.5s** | `video_duration_shortfall` | gửi thêm clip, hoặc `allow_shortfall=true` |
-| Thiếu thumbnail | phải có ảnh `kind=thumbnail` | `thumbnail_missing` | upload thumbnail |
+| Cổng             | Điều kiện                                            | Mã lỗi 409                    | Cách vá                                    |
+| ---------------- | ---------------------------------------------------- | ----------------------------- | ------------------------------------------ |
+| Shot đỏ          | không còn shot `board_status='red'`                  | `assemble_blocked_red`        | làm lại shot đỏ                            |
+| Chưa review      | mọi video **mới** (không grandfathered) phải `green` | `assemble_blocked_unreviewed` | chấm đủ 2 pass                             |
+| Thiếu thời lượng | tổng clip ≥ audio − **0.5s**                         | `video_duration_shortfall`    | gửi thêm clip, hoặc `allow_shortfall=true` |
+| Thiếu thumbnail  | phải có ảnh `kind=thumbnail`                         | `thumbnail_missing`           | upload thumbnail                           |
 
 ---
 
@@ -82,29 +85,29 @@ draft ──▶ scripted ──┬──▶ queued ──▶ rendering ──▶
                      └──▶ ready                      (upload thẳng MP4)
 ```
 
-| Bước | Endpoint | Ghi chú |
-|---|---|---|
-| Tạo short | `POST /api/v1/shorts` | mode + source_text |
-| Sửa script | `PATCH /shorts/{id}/script` | — |
-| Nạp audio | `POST /shorts/{id}/audio` | timeline shot phải **liên tục**, shot đầu ≈ 0s (±0.5s), tổng lệch audio ≤ `max(0.6s, 2%)` |
-| Phát job | `POST /shorts/{id}/publish-job` | → `queued`; **agent ngoài tự poll** `GET /shorts/{id}/job` |
-| Agent gửi clip | `POST /shorts/{id}/clips` | dung sai cộng dồn **0.25s × số scene** |
-| Ráp | `POST /shorts/{id}/assemble` | thiếu thời lượng → 409 `video_duration_shortfall` |
-| Tự tổng hợp | `POST /shorts/{id}/produce` | TTS + clip, timeout **900s** |
-| Đăng | `POST /shorts/{id}/youtube/publish` | **owner only** |
+| Bước           | Endpoint                            | Ghi chú                                                                                   |
+| -------------- | ----------------------------------- | ----------------------------------------------------------------------------------------- |
+| Tạo short      | `POST /api/v1/shorts`               | mode + source_text                                                                        |
+| Sửa script     | `PATCH /shorts/{id}/script`         | —                                                                                         |
+| Nạp audio      | `POST /shorts/{id}/audio`           | timeline shot phải **liên tục**, shot đầu ≈ 0s (±0.5s), tổng lệch audio ≤ `max(0.6s, 2%)` |
+| Phát job       | `POST /shorts/{id}/publish-job`     | → `queued`; **agent ngoài tự poll** `GET /shorts/{id}/job`                                |
+| Agent gửi clip | `POST /shorts/{id}/clips`           | dung sai cộng dồn **0.25s × số scene**                                                    |
+| Ráp            | `POST /shorts/{id}/assemble`        | thiếu thời lượng → 409 `video_duration_shortfall`                                         |
+| Tự tổng hợp    | `POST /shorts/{id}/produce`         | TTS + clip, timeout **900s**                                                              |
+| Đăng           | `POST /shorts/{id}/youtube/publish` | **owner only**                                                                            |
 
 ---
 
 ## 5. Âm thanh — hai chuẩn khác nhau, đừng lẫn
 
-| | Video dài EN | Short |
-|---|---|---|
-| Master | **−14 LUFS**, TP **−1.0 dBTP** | **−16 LUFS**, TP **−1.5 dBTP** |
-| BGM bed | **−34 LUFS** (~20 dB dưới giọng) | **−26 LUFS** (~12 dB dưới giọng) |
-| Duck khi có thoại | −20 dB | −20 dB |
-| SFX | −15 dB | −15 dB |
-| Limiter | 192 kHz | 192 kHz |
-| Gain BGM | `bed_target − track_lufs`, clamp [−30, −6] dB — **không dùng volume phẳng** | như trái |
+|                   | Video dài EN                                                                | Short                            |
+| ----------------- | --------------------------------------------------------------------------- | -------------------------------- |
+| Master            | **−14 LUFS**, TP **−1.0 dBTP**                                              | **−16 LUFS**, TP **−1.5 dBTP**   |
+| BGM bed           | **−34 LUFS** (~20 dB dưới giọng)                                            | **−26 LUFS** (~12 dB dưới giọng) |
+| Duck khi có thoại | −20 dB                                                                      | −20 dB                           |
+| SFX               | −15 dB                                                                      | −15 dB                           |
+| Limiter           | 192 kHz                                                                     | 192 kHz                          |
+| Gain BGM          | `bed_target − track_lufs`, clamp [−30, −6] dB — **không dùng volume phẳng** | như trái                         |
 
 Nguồn: `config/audio_config.yaml`, `config/short_config.yaml`.
 
@@ -118,10 +121,10 @@ Muse phải đọc 3 tài liệu trước khi làm bất cứ việc gì, và kh
 read_sop: ops/muse-sop.md@v2 · read_contract: 08_muse_contract.md@v4
 ```
 
-| id | đường dẫn |
-|---|---|
-| `knd_e3f339c0c410fb2f` | `ops/muse-sop.md` — SOP vận hành |
-| `knd_bfc9a33b23606c28` | `read_me/08_muse_contract.md` — hợp đồng muse ↔ vidfac |
+| id                     | đường dẫn                                               |
+| ---------------------- | ------------------------------------------------------- |
+| `knd_e3f339c0c410fb2f` | `ops/muse-sop.md` — SOP vận hành                        |
+| `knd_bfc9a33b23606c28` | `read_me/08_muse_contract.md` — hợp đồng muse ↔ vidfac  |
 | `knd_3dd4844803855d31` | `notes/00-start-here-lam-video-theo-chuan.md` — mục lục |
 
 Thiếu dòng `read_sop` = chưa đủ điều kiện nhận việc. Test `tests/test_knowledge_contract.py` khoá điều này.

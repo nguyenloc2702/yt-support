@@ -1,0 +1,921 @@
+{
+  "base": "http://127.0.0.1:8011",
+  "pages": {
+    "/todos": {
+      "console": [],
+      "pageerrors": [],
+      "failed": [],
+      "http4xx5xx": [],
+      "audit": {
+        "title": "Điều Phối & Kiểm Duyệt Shot Video EN",
+        "bodyBg": "rgb(11, 18, 32)",
+        "bodyColor": "rgb(230, 237, 246)",
+        "scrollH": 928,
+        "lightSurfaces": [
+          {
+            "tag": "div",
+            "cls": "brand-mark",
+            "bg": "rgb(230, 237, 246)",
+            "text": "VS",
+            "w": 34,
+            "h": 34
+          },
+          {
+            "tag": "span",
+            "cls": "job-num-badge mono",
+            "bg": "rgb(230, 237, 246)",
+            "text": "#01",
+            "w": 37,
+            "h": 21
+          }
+        ],
+        "lowContrast": [
+          {
+            "tag": "button",
+            "cls": "btn-primary",
+            "fg": "rgb(255, 255, 255)",
+            "bg": "rgb(20, 184, 166)",
+            "ratio": 2.49,
+            "text": "🔄 Làm mới dữ liệu"
+          },
+          {
+            "tag": "button",
+            "cls": "btn-primary summary-cta-btn",
+            "fg": "rgb(255, 255, 255)",
+            "bg": "rgb(20, 184, 166)",
+            "ratio": 2.49,
+            "text": "👉 Mở trang chi tiết công việc (6 Tab Lazy Load) →"
+          }
+        ],
+        "contrastChecked": 67
+      },
+      "screenshot": "out\\ui_smoke_baseline\\todos.png"
+    },
+    "/shorts": {
+      "console": [],
+      "pageerrors": [],
+      "failed": [],
+      "http4xx5xx": [],
+      "audit": {
+        "title": "Short Studio — Tin Nóng & Giải Mã 9:16",
+        "bodyBg": "rgb(11, 18, 32)",
+        "bodyColor": "rgb(230, 237, 246)",
+        "scrollH": 1661,
+        "lightSurfaces": [
+          {
+            "tag": "div",
+            "cls": "brand-mark",
+            "bg": "rgb(230, 237, 246)",
+            "text": "VS",
+            "w": 34,
+            "h": 34
+          }
+        ],
+        "lowContrast": [
+          {
+            "tag": "button",
+            "cls": "btn-primary",
+            "fg": "rgb(255, 255, 255)",
+            "bg": "rgb(20, 184, 166)",
+            "ratio": 2.49,
+            "text": "🔄 Làm mới dữ liệu"
+          },
+          {
+            "tag": "span",
+            "cls": "hidden",
+            "fg": "rgb(255, 255, 255)",
+            "bg": "rgb(20, 184, 166)",
+            "ratio": 2.49,
+            "text": "Chờ duyệt: 0"
+          },
+          {
+            "tag": "span",
+            "cls": "hidden",
+            "fg": "rgb(255, 255, 255)",
+            "bg": "rgb(140, 160, 184)",
+            "ratio": 2.68,
+            "text": "Đang chấm: 0"
+          },
+          {
+            "tag": "button",
+            "cls": "btn-primary btn-sm",
+            "fg": "rgb(255, 255, 255)",
+            "bg": "rgb(20, 184, 166)",
+            "ratio": 2.49,
+            "text": "🧪 Chấm đề xuất tiếp theo"
+          },
+          {
+            "tag": "button",
+            "cls": "btn-sm btn-primary",
+            "fg": "rgb(255, 255, 255)",
+            "bg": "rgb(20, 184, 166)",
+            "ratio": 2.49,
+            "text": "🌍 Tạo Daily Digest EN ngay"
+          },
+          {
+            "tag": "button",
+            "cls": "btn-xs btn-primary",
+            "fg": "rgb(255, 255, 255)",
+            "bg": "rgb(20, 184, 166)",
+            "ratio": 2.49,
+            "text": "Tất cả"
+          },
+          {
+            "tag": "button",
+            "cls": "btn-primary",
+            "fg": "rgb(255, 255, 255)",
+            "bg": "rgb(20, 184, 166)",
+            "ratio": 2.49,
+            "text": "Tạo kịch bản"
+          }
+        ],
+        "contrastChecked": 79
+      },
+      "screenshot": "out\\ui_smoke_baseline\\shorts.png"
+    },
+    "/youtube": {
+      "console": [],
+      "pageerrors": [],
+      "failed": [],
+      "http4xx5xx": [],
+      "audit": {
+        "title": "YouTube Channel — Đăng & Theo Dõi",
+        "bodyBg": "rgb(11, 18, 32)",
+        "bodyColor": "rgb(230, 237, 246)",
+        "scrollH": 900,
+        "lightSurfaces": [
+          {
+            "tag": "div",
+            "cls": "brand-mark",
+            "bg": "rgb(230, 237, 246)",
+            "text": "VS",
+            "w": 34,
+            "h": 34
+          }
+        ],
+        "lowContrast": [
+          {
+            "tag": "button",
+            "cls": "btn-primary",
+            "fg": "rgb(255, 255, 255)",
+            "bg": "rgb(20, 184, 166)",
+            "ratio": 2.49,
+            "text": "🔄 Làm mới dữ liệu"
+          }
+        ],
+        "contrastChecked": 24
+      },
+      "screenshot": "out\\ui_smoke_baseline\\youtube.png"
+    },
+    "/publish": {
+      "console": [],
+      "pageerrors": [],
+      "failed": [],
+      "http4xx5xx": [],
+      "audit": {
+        "title": "Publish Đa Nền Tảng — Instagram + Affiliate",
+        "bodyBg": "rgb(11, 18, 32)",
+        "bodyColor": "rgb(230, 237, 246)",
+        "scrollH": 900,
+        "lightSurfaces": [
+          {
+            "tag": "div",
+            "cls": "brand-mark",
+            "bg": "rgb(230, 237, 246)",
+            "text": "VS",
+            "w": 34,
+            "h": 34
+          }
+        ],
+        "lowContrast": [
+          {
+            "tag": "button",
+            "cls": "btn-primary",
+            "fg": "rgb(255, 255, 255)",
+            "bg": "rgb(20, 184, 166)",
+            "ratio": 2.49,
+            "text": "🔄 Làm mới dữ liệu"
+          },
+          {
+            "tag": "button",
+            "cls": "btn-sm btn-primary",
+            "fg": "rgb(255, 255, 255)",
+            "bg": "rgb(20, 184, 166)",
+            "ratio": 2.49,
+            "text": "➕ Thêm sản phẩm"
+          }
+        ],
+        "contrastChecked": 33
+      },
+      "screenshot": "out\\ui_smoke_baseline\\publish.png"
+    },
+    "/chat": {
+      "console": [],
+      "pageerrors": [],
+      "failed": [],
+      "http4xx5xx": [],
+      "audit": {
+        "title": "Agent Chat — Bảng Trao Đổi Chung",
+        "bodyBg": "rgb(11, 18, 32)",
+        "bodyColor": "rgb(230, 237, 246)",
+        "scrollH": 900,
+        "lightSurfaces": [
+          {
+            "tag": "div",
+            "cls": "brand-mark",
+            "bg": "rgb(230, 237, 246)",
+            "text": "VS",
+            "w": 34,
+            "h": 34
+          },
+          {
+            "tag": "input",
+            "cls": "",
+            "bg": "rgb(255, 255, 255)",
+            "text": "",
+            "w": 984,
+            "h": 21
+          }
+        ],
+        "lowContrast": [
+          {
+            "tag": "button",
+            "cls": "btn-primary",
+            "fg": "rgb(255, 255, 255)",
+            "bg": "rgb(20, 184, 166)",
+            "ratio": 2.49,
+            "text": "🔄 Làm mới dữ liệu"
+          },
+          {
+            "tag": "button",
+            "cls": "btn btn-primary",
+            "fg": "rgb(255, 255, 255)",
+            "bg": "rgb(20, 184, 166)",
+            "ratio": 2.49,
+            "text": "+ Tạo thread"
+          }
+        ],
+        "contrastChecked": 22
+      },
+      "screenshot": "out\\ui_smoke_baseline\\chat.png"
+    },
+    "/library": {
+      "console": [],
+      "pageerrors": [],
+      "failed": [],
+      "http4xx5xx": [],
+      "audit": {
+        "title": "Knowledge Library — Video System",
+        "bodyBg": "rgb(250, 250, 249)",
+        "bodyColor": "rgb(28, 25, 23)",
+        "scrollH": 14503,
+        "lightSurfaces": [
+          {
+            "tag": "header",
+            "cls": "lib-topbar",
+            "bg": "rgb(255, 255, 255)",
+            "text": "KB\n      \n        Knowledge Library\n        Kho tài liệu Mar",
+            "w": 1440,
+            "h": 65
+          },
+          {
+            "tag": "a",
+            "cls": "lib-btn",
+            "bg": "rgb(255, 255, 255)",
+            "text": "← Điều phối Shot",
+            "w": 123,
+            "h": 32
+          },
+          {
+            "tag": "button",
+            "cls": "lib-btn",
+            "bg": "rgb(255, 255, 255)",
+            "text": "Đồng bộ index",
+            "w": 107,
+            "h": 32
+          },
+          {
+            "tag": "aside",
+            "cls": "lib-panel lib-sidebar",
+            "bg": "rgb(255, 255, 255)",
+            "text": "Tìm kiếm\n    \n    Nguồn tài liệu\n    \n       Tất cả135\n     ",
+            "w": 250,
+            "h": 647
+          },
+          {
+            "tag": "input",
+            "cls": "lib-search",
+            "bg": "rgb(255, 255, 255)",
+            "text": "",
+            "w": 224,
+            "h": 42
+          },
+          {
+            "tag": "button",
+            "cls": "lib-source active",
+            "bg": "rgb(239, 246, 255)",
+            "text": "Tất cả135",
+            "w": 224,
+            "h": 36
+          },
+          {
+            "tag": "select",
+            "cls": "lib-select",
+            "bg": "rgb(255, 255, 255)",
+            "text": "Đang sống\n          Published\n          Draft\n          Cano",
+            "w": 97,
+            "h": 33
+          },
+          {
+            "tag": "button",
+            "cls": "lib-btn small",
+            "bg": "rgb(255, 255, 255)",
+            "text": "Làm mới",
+            "w": 64,
+            "h": 24
+          },
+          {
+            "tag": "div",
+            "cls": "lib-card",
+            "bg": "rgb(255, 255, 255)",
+            "text": "support-video-edit\n          repo_root/README.md\n        \n  ",
+            "w": 894,
+            "h": 98
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge ok",
+            "bg": "rgb(240, 253, 244)",
+            "text": "Published",
+            "w": 65,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge source",
+            "bg": "rgb(239, 246, 255)",
+            "text": "repo_root",
+            "w": 64,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge ro",
+            "bg": "rgb(255, 251, 235)",
+            "text": "repo · chỉ đọc",
+            "w": 83,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge",
+            "bg": "rgb(245, 245, 244)",
+            "text": "v1",
+            "w": 28,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge",
+            "bg": "rgb(245, 245, 244)",
+            "text": "1.7 KB",
+            "w": 49,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge",
+            "bg": "rgb(245, 245, 244)",
+            "text": "#repo_root",
+            "w": 72,
+            "h": 21
+          },
+          {
+            "tag": "div",
+            "cls": "lib-card",
+            "bg": "rgb(255, 255, 255)",
+            "text": "SPEC: Hệ thống VPS giao việc cho Muse (Job Inbox API)\n      ",
+            "w": 894,
+            "h": 98
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge ok",
+            "bg": "rgb(240, 253, 244)",
+            "text": "Published",
+            "w": 65,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge source",
+            "bg": "rgb(239, 246, 255)",
+            "text": "repo_root",
+            "w": 64,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge ro",
+            "bg": "rgb(255, 251, 235)",
+            "text": "repo · chỉ đọc",
+            "w": 83,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge",
+            "bg": "rgb(245, 245, 244)",
+            "text": "v1",
+            "w": 28,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge",
+            "bg": "rgb(245, 245, 244)",
+            "text": "22.2 KB",
+            "w": 56,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge",
+            "bg": "rgb(245, 245, 244)",
+            "text": "#repo_root",
+            "w": 72,
+            "h": 21
+          },
+          {
+            "tag": "div",
+            "cls": "lib-card",
+            "bg": "rgb(255, 255, 255)",
+            "text": "📘 QUY TRÌNH CHUẨN SẢN XUẤT VIDEO YOUTUBE SHORT: \"DAILY WORL",
+            "w": 894,
+            "h": 98
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge ok",
+            "bg": "rgb(240, 253, 244)",
+            "text": "Published",
+            "w": 65,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge source",
+            "bg": "rgb(239, 246, 255)",
+            "text": "repo_root",
+            "w": 64,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge ro",
+            "bg": "rgb(255, 251, 235)",
+            "text": "repo · chỉ đọc",
+            "w": 83,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge",
+            "bg": "rgb(245, 245, 244)",
+            "text": "v1",
+            "w": 28,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge",
+            "bg": "rgb(245, 245, 244)",
+            "text": "20.3 KB",
+            "w": 56,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge",
+            "bg": "rgb(245, 245, 244)",
+            "text": "#repo_root",
+            "w": 72,
+            "h": 21
+          },
+          {
+            "tag": "div",
+            "cls": "lib-card",
+            "bg": "rgb(255, 255, 255)",
+            "text": "Hướng dẫn production v2: Hệ thống VPS giao việc cho Muse qua",
+            "w": 894,
+            "h": 98
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge ok",
+            "bg": "rgb(240, 253, 244)",
+            "text": "Published",
+            "w": 65,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge source",
+            "bg": "rgb(239, 246, 255)",
+            "text": "repo_root",
+            "w": 64,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge ro",
+            "bg": "rgb(255, 251, 235)",
+            "text": "repo · chỉ đọc",
+            "w": 83,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge",
+            "bg": "rgb(245, 245, 244)",
+            "text": "v1",
+            "w": 28,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge",
+            "bg": "rgb(245, 245, 244)",
+            "text": "15.5 KB",
+            "w": 56,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge",
+            "bg": "rgb(245, 245, 244)",
+            "text": "#repo_root",
+            "w": 72,
+            "h": 21
+          },
+          {
+            "tag": "div",
+            "cls": "lib-card",
+            "bg": "rgb(255, 255, 255)",
+            "text": "video-system — Item-centric video production core (plan v3.2",
+            "w": 894,
+            "h": 98
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge ok",
+            "bg": "rgb(240, 253, 244)",
+            "text": "Published",
+            "w": 65,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge source",
+            "bg": "rgb(239, 246, 255)",
+            "text": "video_root",
+            "w": 69,
+            "h": 21
+          },
+          {
+            "tag": "span",
+            "cls": "lib-badge ro",
+            "bg": "rgb(255, 251, 235)",
+            "text": "repo · chỉ đọc",
+            "w": 83,
+            "h": 21
+          }
+        ],
+        "lowContrast": [
+          {
+            "tag": "h1",
+            "cls": "",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "Knowledge Library"
+          },
+          {
+            "tag": "span",
+            "cls": "",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "Hướng dẫn & vận hành"
+          },
+          {
+            "tag": "span",
+            "cls": "",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "Thư viện tổng hợp"
+          },
+          {
+            "tag": "span",
+            "cls": "",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "Tài liệu kỹ thuật"
+          },
+          {
+            "tag": "span",
+            "cls": "",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "Kỹ năng"
+          },
+          {
+            "tag": "span",
+            "cls": "",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "Kế hoạch"
+          },
+          {
+            "tag": "span",
+            "cls": "",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "Tài liệu kỹ thuật (repo)"
+          },
+          {
+            "tag": "span",
+            "cls": "",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "Kỹ năng (repo)"
+          },
+          {
+            "tag": "span",
+            "cls": "",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "Tổng quan"
+          },
+          {
+            "tag": "span",
+            "cls": "",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "Tổng quan (repo)"
+          },
+          {
+            "tag": "b",
+            "cls": "",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "1.7 MB"
+          },
+          {
+            "tag": "div",
+            "cls": "lib-toolbar-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "Tất cả tài liệu"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "support-video-edit"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "SPEC: Hệ thống VPS giao việc cho Muse (Job Inbox A"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "📘 QUY TRÌNH CHUẨN SẢN XUẤT VIDEO YOUTUBE SHORT: \""
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "Hướng dẫn production v2: Hệ thống VPS giao việc ch"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "video-system — Item-centric video production core "
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "Knowledge Agent Contract — v1.0"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "Agent Guide — Short EN Video Job (Breaking News 9:"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "Hướng Dẫn Toàn Diện Cho AI Agent Sản Xuất Video (E"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "yt-viral"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "yt-shorts"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "yt-seo"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "yt-script"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "yt-retention"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "yt-plan"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "yt-package"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "yt-edit"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "yt-comment"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "yt-chapters"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "yt-audit"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "voice.md"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "The YouTube agent skill"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "Research and Evidence-Gap Skill"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "VIDEO QA CHECKLIST"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "VIDEO PRODUCTION SKILL"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "UNIVERSAL_VIDEO_ALGORITHM"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "STYLE BIBLE TEMPLATE — Thuật toán \"Style DNA\" tái "
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "STYLE BIBLE — Crayon Capital (\"The Rise of Elon Mu"
+          },
+          {
+            "tag": "h3",
+            "cls": "lib-card-title",
+            "fg": "rgb(28, 25, 23)",
+            "bg": "rgba(0, 0, 0, 0)",
+            "ratio": 1.07,
+            "text": "VIDEO PRODUCTION EXPERT SKILL"
+          }
+        ],
+        "contrastChecked": 1117
+      },
+      "screenshot": "out\\ui_smoke_baseline\\library.png"
+    }
+  }
+}

@@ -30,6 +30,7 @@ from .service_muse_identity import MuseIdentityError
 from . import service_muse_presence as presence
 from . import service_muse_alert as muse_alert
 from . import service_auto_assemble as auto_assemble
+from . import service_cast as cast_svc
 from . import service_keyframe as keyframe_gate
 from . import service_work_dispatch as work_dispatch
 from . import service_rate_limit as ratelimit
@@ -1738,6 +1739,62 @@ async def post_muse_heartbeat(request: Request):
     # Heartbeat KHÔNG bị rate-limit chặn (chặn = mất tín hiệu sống), chỉ đếm.
     _rate_record(caller, "heartbeat")
     return {"ok": True, **result}
+
+
+@app.get("/api/v1/todos/{item_id}/cast")
+def get_cast(item_id: str, request: Request = None):
+    """Dàn nhân vật của job + trạng thái duyệt từng ảnh."""
+    auth.require(request, "read")
+    try:
+        return cast_svc.summary(store, item_id)
+    except cast_svc.CastError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.put("/api/v1/todos/{item_id}/cast")
+async def put_cast(item_id: str, request: Request):
+    """Khai dàn nhân vật (chỉ trước khi khoá)."""
+    auth.require(request, "manager")
+    caller, _ = auth.identity_for(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        raise ApiError(422, "Invalid JSON payload", "validation_error")
+    chars = (payload or {}).get("characters")
+    if not isinstance(chars, list):
+        raise ApiError(422, "`characters` phải là list.", "validation_error")
+    try:
+        return cast_svc.set_cast(store, item_id, chars, caller)
+    except cast_svc.CastError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.post("/api/v1/todos/{item_id}/cast/lock")
+def post_cast_lock(item_id: str, request: Request):
+    """Khoá dàn nhân vật — quyết định của owner, không bỏ phiếu."""
+    auth.require(request, "manager")
+    caller, _ = auth.identity_for(request)
+    try:
+        return cast_svc.lock_cast(store, item_id, caller)
+    except cast_svc.CastError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.post("/api/v1/todos/{item_id}/characters/{name}/reviews")
+async def post_character_review(item_id: str, name: str, request: Request):
+    """Duyệt ảnh nhân vật: 2 phiếu khác người là chốt."""
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        raise ApiError(422, "Invalid JSON payload", "validation_error")
+    _rate_guard(caller, "review")
+    try:
+        return await run_in_threadpool(
+            cast_svc.submit_review, store, item_id, name, caller, payload)
+    except cast_svc.CastError as e:
+        raise ApiError(e.status_code, e.message, e.code)
 
 
 @app.get("/api/v1/keyframes/pending")

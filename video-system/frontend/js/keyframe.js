@@ -267,6 +267,8 @@ function kfBuildCard(shot) {
 
   const card = kfEl('article', 'kf-card');
   card.dataset.cardKey = key;
+  const formOpen = kfOpenForm === key && !!imgUrl && status === 'pending_review';
+  if (formOpen) card.classList.add('has-form');
 
   // --- Ảnh (chiếm ưu thế) ---
   const wrap = kfEl('div', 'kf-stage-wrap');
@@ -359,25 +361,28 @@ function kfBuildCard(shot) {
     note.appendChild(kfEl('span', 'kf-note', 'Thiếu ảnh — chưa thể duyệt shot này'));
     body.appendChild(note);
   } else {
-    if (kfOpenForm === key) body.appendChild(kfBuildRejectForm(key));
+    if (formOpen) {
+      // Đang soạn phiếu từ chối: ẩn hàng nút để không bấm nhầm "Duyệt".
+      body.appendChild(kfBuildRejectForm(key));
+    } else {
+      const actions = kfEl('div', 'kf-actions');
+      const okBtn = kfEl('button', 'btn-ok', kfBusy[key] === 'approve' ? 'Đang duyệt…' : 'Duyệt');
+      okBtn.type = 'button';
+      okBtn.dataset.role = 'approve';
+      okBtn.disabled = busy;
+      okBtn.addEventListener('click', () => kfApprove(key));
 
-    const actions = kfEl('div', 'kf-actions');
-    const okBtn = kfEl('button', 'btn-ok', kfBusy[key] === 'approve' ? 'Đang duyệt…' : 'Duyệt');
-    okBtn.type = 'button';
-    okBtn.dataset.role = 'approve';
-    okBtn.disabled = busy;
-    okBtn.addEventListener('click', () => kfApprove(key));
+      const noBtn = kfEl('button', 'btn-danger', 'Từ chối');
+      noBtn.type = 'button';
+      noBtn.dataset.role = 'reject';
+      noBtn.disabled = busy;
+      noBtn.setAttribute('aria-expanded', 'false');
+      noBtn.addEventListener('click', () => kfToggleRejectForm(key));
 
-    const noBtn = kfEl('button', 'btn-danger', 'Từ chối');
-    noBtn.type = 'button';
-    noBtn.dataset.role = 'reject';
-    noBtn.disabled = busy;
-    noBtn.setAttribute('aria-expanded', kfOpenForm === key ? 'true' : 'false');
-    noBtn.addEventListener('click', () => kfToggleRejectForm(key));
-
-    actions.appendChild(okBtn);
-    actions.appendChild(noBtn);
-    body.appendChild(actions);
+      actions.appendChild(okBtn);
+      actions.appendChild(noBtn);
+      body.appendChild(actions);
+    }
   }
 
   card.appendChild(body);

@@ -1,0 +1,136 @@
+[
+  {
+    "viewport": "390x844",
+    "page": "/todos",
+    "innerWidth": 390,
+    "scrollWidth": 390,
+    "ok": true,
+    "shot": "C:\\app\\work\\support-video-edit\\video-system\\out\\qa_mobile\\390_todos.png",
+    "extra": {},
+    "offenders": []
+  },
+  {
+    "viewport": "390x844",
+    "page": "/shorts",
+    "innerWidth": 390,
+    "scrollWidth": 390,
+    "ok": true,
+    "shot": "C:\\app\\work\\support-video-edit\\video-system\\out\\qa_mobile\\390_shorts.png",
+    "extra": {},
+    "offenders": []
+  },
+  {
+    "viewport": "390x844",
+    "page": "/youtube",
+    "innerWidth": 390,
+    "scrollWidth": 390,
+    "ok": true,
+    "shot": "C:\\app\\work\\support-video-edit\\video-system\\out\\qa_mobile\\390_youtube.png",
+    "extra": {},
+    "offenders": []
+  },
+  {
+    "viewport": "390x844",
+    "page": "/publish",
+    "innerWidth": 390,
+    "scrollWidth": 390,
+    "ok": true,
+    "shot": "C:\\app\\work\\support-video-edit\\video-system\\out\\qa_mobile\\390_publish.png",
+    "extra": {},
+    "offenders": []
+  },
+  {
+    "viewport": "390x844",
+    "page": "/chat",
+    "innerWidth": 390,
+    "scrollWidth": 390,
+    "ok": true,
+    "shot": "C:\\app\\work\\support-video-edit\\video-system\\out\\qa_mobile\\390_chat.png",
+    "extra": {
+      "threadW": 370,
+      "mainW": 370,
+      "stacked": true,
+      "docW": 390,
+      "mainScrollW": 368,
+      "mainClientW": 368
+    },
+    "offenders": []
+  },
+  {
+    "viewport": "390x844",
+    "page": "/library",
+    "innerWidth": 390,
+    "scrollWidth": 390,
+    "ok": true,
+    "shot": "C:\\app\\work\\support-video-edit\\video-system\\out\\qa_mobile\\390_library.png",
+    "extra": {},
+    "offenders": []
+  },
+  {
+    "viewport": "1440x900",
+    "page": "/todos",
+    "innerWidth": 1440,
+    "scrollWidth": 1440,
+    "ok": true,
+    "shot": "C:\\app\\work\\support-video-edit\\video-system\\out\\qa_mobile\\1440_todos.png",
+    "extra": {},
+    "offenders": []
+  },
+  {
+    "viewport": "1440x900",
+    "page": "/shorts",
+    "innerWidth": 1440,
+    "scrollWidth": 1440,
+    "ok": true,
+    "shot": "C:\\app\\work\\support-video-edit\\video-system\\out\\qa_mobile\\1440_shorts.png",
+    "extra": {},
+    "offenders": []
+  },
+  {
+    "viewport": "1440x900",
+    "page": "/youtube",
+    "innerWidth": 1440,
+    "scrollWidth": 1440,
+    "ok": true,
+    "shot": "C:\\app\\work\\support-video-edit\\video-system\\out\\qa_mobile\\1440_youtube.png",
+    "extra": {},
+    "offenders": []
+  },
+  {
+    "viewport": "1440x900",
+    "page": "/publish",
+    "innerWidth": 1440,
+    "scrollWidth": 1440,
+    "ok": true,
+    "shot": "C:\\app\\work\\support-video-edit\\video-system\\out\\qa_mobile\\1440_publish.png",
+    "extra": {},
+    "offenders": []
+  },
+  {
+    "viewport": "1440x900",
+    "page": "/chat",
+    "innerWidth": 1440,
+    "scrollWidth": 1440,
+    "ok": true,
+    "shot": "C:\\app\\work\\support-video-edit\\video-system\\out\\qa_mobile\\1440_chat.png",
+    "extra": {
+      "threadW": 320,
+      "mainW": 1060,
+      "stacked": false,
+      "docW": 1440,
+      "mainScrollW": 1058,
+      "mainClientW": 1058
+    },
+    "offenders": []
+  },
+  {
+    "viewport": "1440x900",
+    "page": "/library",
+    "innerWidth": 1440,
+    "scrollWidth": 1440,
+    "ok": true,
+    "shot": "C:\\app\\work\\support-video-edit\\video-system\\out\\qa_mobile\\1440_library.png",
+    "extra": {},
+    "offenders": []
+  }
+]

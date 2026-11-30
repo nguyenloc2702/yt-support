@@ -19,6 +19,13 @@ os.environ["VIDEO_API_KEYS"] = ("test-admin:admin,test-ingest:ingest,"
                                 "test-reviewer:ingest,test-read:read")
 os.environ["VIDEO_ALLOWED_HOSTS"] = "localhost,127.0.0.1,storage.test"
 os.environ["VIDEO_WEBHOOK_SECRET"] = "whsec-test"
+# Scheduler chạy nền phải TẮT trong test: auto-assemble gọi ffmpeg thật và tranh
+# job với chính test đang ráp, làm cả suite treo. Test nào cần thì tự bật lại.
+os.environ.setdefault("AUTO_ASSEMBLE_ENABLED", "0")
+os.environ.setdefault("MUSE_ALERT_ENABLED", "0")
+os.environ.setdefault("SHORT_WATCHDOG_ENABLED", "0")
+# Bộ thu ảnh thật gọi mạng: tắt mặc định trong test, test nào cần thì bật.
+os.environ.setdefault("VIDEO_REFERENCE_COLLECT_ENABLED", "0")
 os.environ.setdefault("VIDEO_OFFLINE_SEARCH", "1")
 os.environ.setdefault("VIDEO_BRIEF_SCHEDULER", "0")
 # Stock connector phải OFF trong test: .env thật có key Pixabay → pop TRƯỚC

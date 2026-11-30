@@ -1,0 +1,22 @@
+{
+  "base": "http://127.0.0.1:8011",
+  "pages": {
+    "C:/Program Files/WorkBuddyAI/resources/vendor/PortableGit/shorts": {
+      "console": [],
+      "pageerrors": [],
+      "failed": [],
+      "http4xx5xx": [],
+      "goto_error": "Page.goto: Protocol error (Page.navigate): Cannot navigate to invalid URL\nCall log:\n  - navigating to \"http://127.0.0.1:8011C:/Program Files/WorkBuddyAI/resources/vendor/PortableGit/shorts\", waiting until \"networkidle\"\n",
+      "audit": {
+        "title": "",
+        "bodyBg": "rgba(0, 0, 0, 0)",
+        "bodyColor": "rgb(0, 0, 0)",
+        "scrollH": 900,
+        "lightSurfaces": [],
+        "lowContrast": [],
+        "contrastChecked": 0
+      },
+      "screenshot": "C:_Program Files_WorkBuddyAI_resources_vendor_PortableGit_shorts.png"
+    }
+  }
+}

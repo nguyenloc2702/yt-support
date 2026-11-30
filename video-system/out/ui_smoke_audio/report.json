@@ -1,0 +1,21 @@
+{
+  "base": "http://127.0.0.1:8011",
+  "pages": {
+    "/shorts": {
+      "console": [],
+      "pageerrors": [],
+      "failed": [],
+      "http4xx5xx": [],
+      "audit": {
+        "title": "Short Studio — Tin Nóng & Giải Mã 9:16",
+        "bodyBg": "rgb(11, 18, 32)",
+        "bodyColor": "rgb(230, 237, 246)",
+        "scrollH": 1877,
+        "lightSurfaces": [],
+        "lowContrast": [],
+        "contrastChecked": 99
+      },
+      "screenshot": "out\\ui_smoke_audio\\shorts.png"
+    }
+  }
+}
