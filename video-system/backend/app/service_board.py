@@ -500,8 +500,17 @@ class BoardService:
             "missing_info": [],
         }
         # Nhân vật: tính MỘT lần cho cả job, không phải mỗi shot một query.
+        # Dùng `summary` chứ KHÔNG dùng `approved_sheets`: hàm kia chỉ trả sheet
+        # đã duyệt, nên sheet đang chờ duyệt sẽ bị coi là "chưa có" và muse bị
+        # sai sang việc vẽ lại thay vì đi duyệt.
         cast_locked = cast.is_locked(self.store, item_id)
-        cast_approved = cast.approved_sheets(self.store, item_id) if cast_locked else {}
+        cast_status: dict[str, str] = {}
+        if cast_locked:
+            try:
+                for c in cast.summary(self.store, item_id).get("characters") or []:
+                    cast_status[c["name"]] = c.get("sheet_status") or "draft"
+            except Exception:  # noqa: BLE001 — cổng nhân vật không được làm sập dispatch
+                cast_status = {}
 
         for s in shots:
             bs = self._board_status(s)
@@ -525,7 +534,7 @@ class BoardService:
                     # Cổng NHÂN VẬT đứng TRƯỚC cổng keyframe: không có ảnh nhân
                     # vật đã duyệt thì keyframe vẽ ra sẽ là một khuôn mặt khác.
                     char_state = self._character_state(
-                        s, item_id, approved=cast_approved, locked=cast_locked)
+                        s, item_id, approved=cast_status, locked=cast_locked)
                     if char_state == "needs_sheet":
                         buckets["needs_character_sheet"].append(s)
                         continue
@@ -711,7 +720,8 @@ class BoardService:
                          locked: bool | None = None) -> str:
         """'ok' | 'needs_sheet' | 'review' cho các nhân vật shot này khai báo.
 
-        Shot không khai báo nhân vật thì bỏ qua (dữ liệu cũ, 0 shot hiện tại).
+        `approved` là map name -> sheet_status ('draft'|'pending_review'|
+        'approved'|'rejected'), không phải map sheet đã duyệt.
         """
         import json as _json
         raw = shot.get("character_ids")
@@ -730,12 +740,12 @@ class BoardService:
             # của muse. Trả 'ok' để muse không bị chặn bởi việc không phải của nó.
             return "ok"
         if approved is None:
-            approved = cast.approved_sheets(self.store, item_id)
+            approved = {}
         for name in names:
-            sheet = approved.get(name)
-            if sheet is None:
+            status = approved.get(name)
+            if status is None or status in {"draft", "rejected"}:
                 return "needs_sheet"
-            if (sheet.get("status") or "") == "pending_review":
+            if status == "pending_review":
                 return "review"
         return "ok"
 

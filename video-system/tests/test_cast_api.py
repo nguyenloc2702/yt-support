@@ -1,0 +1,100 @@
+"""Cổng nhân vật ở tầng HTTP: chốt dàn, nộp ảnh, duyệt 2 phiếu."""
+from __future__ import annotations
+
+import pytest
+from PIL import Image
+
+
+@pytest.fixture()
+def job(client, ingest, make_item_fn, import_payload_factory, wav_file):
+    item_id = make_item_fn("cast-api")
+    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
+    payload["audio"]["file_path"] = str(wav_file(8.0))
+    assert client.post(f"/api/v1/items/{item_id}/shots/import",
+                       headers=ingest, json=payload).status_code == 201
+    return item_id
+
+
+def _sheet(client, item_id, name, tmp_path, headers, color=(40, 60, 90)):
+    img = tmp_path / f"{name}.png"
+    Image.new("RGB", (768, 1024), color).save(img)
+    with open(img, "rb") as fh:
+        return client.post(f"/api/v1/todos/{item_id}/characters/{name}/sheet",
+                           headers=headers,
+                           files={"file": (f"{name}.png", fh, "image/png")})
+
+
+def test_cast_flow_end_to_end(client, admin, ingest, job, tmp_path):
+    reviewer = {"Authorization": "Bearer test-reviewer"}
+
+    r = client.put(f"/api/v1/todos/{job}/cast", headers=admin,
+                   json={"characters": [
+                       {"name": "Kỹ sư trưởng", "role": "main",
+                        "brief": "45 tuổi, tóc bạc, sẹo trán trái"},
+                   ]})
+    assert r.status_code == 200, r.text
+
+    assert client.post(f"/api/v1/todos/{job}/cast/lock",
+                       headers=admin).status_code == 200
+
+    # chưa có ảnh ⇒ chưa duyệt được
+    r = client.post(f"/api/v1/todos/{job}/characters/Kỹ sư trưởng/reviews",
+                    headers=ingest, json={"verdict": "approve"})
+    assert r.status_code in {404, 409}, r.text
+
+    up = _sheet(client, job, "Kỹ sư trưởng", tmp_path, ingest)
+    assert up.status_code == 200, up.text
+    assert up.json()["status"] == "pending_review"
+
+    # người vẽ không được tự duyệt
+    r = client.post(f"/api/v1/todos/{job}/characters/Kỹ sư trưởng/reviews",
+                    headers=ingest, json={"verdict": "approve"})
+    assert r.status_code == 403
+    assert r.json()["code"] == "self_review"
+
+    r = client.post(f"/api/v1/todos/{job}/characters/Kỹ sư trưởng/reviews",
+                    headers=reviewer, json={"verdict": "approve"})
+    assert r.status_code == 200, r.text
+    s = client.get(f"/api/v1/todos/{job}/cast", headers=admin).json()
+    ch = s["characters"][0]
+    assert ch["sheet_status"] == "pending_review"
+    assert ch["approvals"] == 1
+
+    r = client.post(f"/api/v1/todos/{job}/characters/Kỹ sư trưởng/reviews",
+                    headers={"Authorization": "Bearer test-admin"},
+                    json={"verdict": "approve"})
+    assert r.status_code == 200, r.text
+    s = client.get(f"/api/v1/todos/{job}/cast", headers=admin).json()
+    assert s["characters"][0]["sheet_status"] == "approved"
+    assert s["all_approved"] is True
+
+
+def test_lock_requires_main(client, admin, job):
+    client.put(f"/api/v1/todos/{job}/cast", headers=admin,
+               json={"characters": [{"name": "A", "role": "supporting"}]})
+    r = client.post(f"/api/v1/todos/{job}/cast/lock", headers=admin)
+    assert r.status_code == 422
+    assert r.json()["code"] == "no_main_character"
+
+
+def test_cast_is_manager_only(client, ingest, job):
+    r = client.put(f"/api/v1/todos/{job}/cast", headers=ingest,
+                   json={"characters": [{"name": "A", "role": "main"}]})
+    assert r.status_code == 403
+
+
+def test_shot_declaring_character_waits_for_sheet(client, admin, ingest, job,
+                                                  store_fixture, approve_keyframes):
+    """Shot khai báo nhân vật chưa có ảnh duyệt ⇒ không được vào empty_ready."""
+    import json as _json
+
+    client.put(f"/api/v1/todos/{job}/cast", headers=admin,
+               json={"characters": [{"name": "A", "role": "main"}]})
+    client.post(f"/api/v1/todos/{job}/cast/lock", headers=admin)
+    approve_keyframes(job)
+    store_fixture.execute(
+        "UPDATE shots SET character_ids=? WHERE item_id=?",
+        (_json.dumps(["A"]), job))
+
+    body = client.get(f"/api/v1/todos/{job}/shots/next", headers=admin).json()
+    assert body["reason"] == "needs_character_sheet", body

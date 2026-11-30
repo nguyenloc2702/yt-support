@@ -1780,6 +1780,42 @@ def post_cast_lock(item_id: str, request: Request):
         raise ApiError(e.status_code, e.message, e.code)
 
 
+@app.post("/api/v1/todos/{item_id}/characters/{name}/sheet")
+async def post_character_sheet(item_id: str, name: str, request: Request):
+    """Nộp ẢNH nhân vật (phác họa) — mở vòng duyệt 2 phiếu.
+
+    Thiếu route này thì cổng nhân vật là cổng không có cửa: muse không có cách
+    nào giao ảnh, và `character_sheets.reference_asset_id` mãi rỗng.
+    """
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    ctype = (request.headers.get("content-type") or "").lower()
+    if "multipart/form-data" not in ctype:
+        raise ApiError(422, "Cần multipart/form-data với field `file`.", "validation_error")
+    form = await request.form()
+    upload = form.get("file")
+    if upload is None or not hasattr(upload, "read"):
+        raise ApiError(422, "Thiếu field `file`.", "validation_error")
+    raw = await upload.read()
+    if not raw:
+        raise ApiError(422, "File rỗng.", "validation_error")
+
+    _rate_guard(caller, "upload")
+    res = await run_in_threadpool(
+        todos.submit_image, item_id, kind="character", shot_index=None,
+        name=name, file_bytes=raw,
+        filename=getattr(upload, "filename", "character.png"),
+        uploaded_by=caller,
+    )
+    asset_id = (res.get("image") or {}).get("image_asset_id")
+    try:
+        return await run_in_threadpool(
+            cast_svc.upsert_sheet, store, item_id, name,
+            reference_asset_id=asset_id, drawn_by=caller)
+    except cast_svc.CastError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
 @app.post("/api/v1/todos/{item_id}/characters/{name}/reviews")
 async def post_character_review(item_id: str, name: str, request: Request):
     """Duyệt ảnh nhân vật: 2 phiếu khác người là chốt."""

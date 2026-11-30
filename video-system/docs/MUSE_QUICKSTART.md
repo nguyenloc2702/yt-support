@@ -26,6 +26,8 @@ Server **tự giữ chỗ** shot cho bạn. Làm theo `reason`:
 
 | `reason` | Việc phải làm |
 |---|---|
+| `needs_character_sheet` | **Vẽ ảnh nhân vật** từ ảnh thật — xem §3b |
+| `character_review` | **Duyệt ảnh nhân vật** của muse khác (2 phiếu) — xem §3b |
 | `needs_keyframe` | **Vẽ ảnh** theo `visual_prompt` + `narration` của shot, upload `kind=keyframe` |
 | `keyframe_review` | **Duyệt ảnh** của muse khác: 1 phiếu approve là chốt |
 | `empty_ready` | **Gen clip** từ ảnh đã duyệt, upload video |
@@ -62,6 +64,78 @@ curl -s -X POST -H "$H" -H "Content-Type: application/json" \
   -d '{"verdict":"approve"}' \
   "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/shots/3/keyframe-reviews"
 ```
+
+## 3b. NHÂN VẬT — lấy từ ảnh thật, không bịa
+
+Job dài có nhân vật thì **phải có ảnh nhân vật đã duyệt trước khi vẽ keyframe**. Nếu không, mỗi shot sẽ ra một khuôn mặt khác nhau.
+
+### Thứ tự bắt buộc
+
+```
+script  →  owner CHỐT DÀN (tên + vai + mô tả)
+        →  agent TÌM ẢNH THẬT  →  agent PHÁC HỌA ảnh nhân vật
+        →  2 agent duyệt  →  keyframe mới được dùng
+```
+
+### Luật số 1: nhân vật phải bắt nguồn từ ảnh thật
+
+**Không được tưởng tượng ra một khuôn mặt rồi vẽ.** Mọi nhân vật phải có ảnh thật làm gốc:
+
+| Loại nhân vật | Lấy gì làm gốc |
+|---|---|
+| Người thật (Elon Musk, phi hành gia, kỹ sư có thật) | ảnh thật của chính người đó |
+| Nhân vật hư cấu (kỹ sư trưởng, thuyền trưởng) | ảnh thật của **người thật cùng giới/tuổi/dân tộc/trang phục/thời kỳ** làm gốc |
+| Nhân vật không phải người (AI, sinh vật) | ảnh thật của vật thể/động vật tương ứng làm gốc cấu trúc |
+
+Ảnh thật lấy từ: `GET /api/v1/todos/{item}/images?kind=reference` — server đã thu sẵn theo nhóm shot. Nếu thiếu, ghi vào `note` là thiếu, **đừng tự bịa**.
+
+### Luật số 2: phác họa đúng chuẩn
+
+Ảnh nhân vật (character sheet) là ảnh **riêng của nhân vật**, không phải ảnh trong phim:
+
+- **3/4 người**, đứng, nền trung tính, ánh sáng đều — để sau này tái sử dụng ở mọi bối cảnh
+- **Giữ đúng chi tiết nhận dạng** trong `brief`: sẹo, kính, màu tóc, trang phục, phụ kiện
+- **Không có chữ** trong ảnh
+- Kích thước tối thiểu 768×1024
+- Một nhân vật = một ảnh. Không vẽ hai người vào một sheet.
+
+```bash
+curl -s -X POST -H "$H" \
+  -F "file=@nhan_vat_ky_su_truong.png" \
+  "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/characters/ky-su-truong/sheet"
+```
+
+Tên trong URL phải **khớp đúng tên trong dàn** (đã chốt). Upload xong ảnh tự sang `pending_review`.
+
+### Luật số 3: 2 phiếu duyệt, không tự duyệt
+
+```bash
+curl -s -X POST -H "$H" -H "Content-Type: application/json" \
+  -d '{"verdict":"approve"}' \
+  "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/characters/ky-su-truong/reviews"
+
+# Từ chối
+curl -s -X POST -H "$H" -H "Content-Type: application/json" \
+  -d '{"verdict":"reject","defect_code":"IDENTITY_DRIFT",
+       "reason":"Tóc phải bạc trắng theo brief nhưng ảnh vẽ tóc đen, sai nhận dạng."}' \
+  "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/characters/ky-su-truong/reviews"
+```
+
+Mã lỗi ảnh nhân vật: `IDENTITY_DRIFT` · `MISSING_SIGNATURE` · `COSTUME_WRONG` · `STYLE_DRIFT` · `EXTRA_SUBJECT` · `TEXT_LEAK` · `CROP_WRONG`
+
+**Người vẽ không được duyệt ảnh mình vẽ** (`403 self_review`). Cần 2 người khác nhau.
+
+### Luật số 4: keyframe phải khai báo nhân vật
+
+Khi upload keyframe có nhân vật, khai báo trong form:
+
+```
+character_ids=["ky-su-truong"]
+```
+
+Server kiểm: nhân vật này có sheet đã duyệt chưa, và hash có khớp bản đang hiệu lực không. Sai ⇒ keyframe bị từ chối, phải vẽ lại.
+
+Xem trạng thái dàn: `GET /api/v1/todos/{item}/cast`
 
 ## 4. Bốn điều cấm
 
