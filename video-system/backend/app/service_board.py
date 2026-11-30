@@ -522,7 +522,10 @@ class BoardService:
                     if kf == "approved":
                         buckets["empty_ready"].append(s)
                     elif kf == "pending_review":
-                        buckets["keyframe_review"].append(s)
+                        # Không giao lại chính ảnh mình vừa vẽ: chấm sẽ ăn 403
+                        # self_review, phí một lượt gọi của muse.
+                        if (s.get("keyframe_uploaded_by") or "") != caller:
+                            buckets["keyframe_review"].append(s)
                     else:  # missing | rejected ⇒ phải vẽ (lại)
                         buckets["needs_keyframe"].append(s)
 

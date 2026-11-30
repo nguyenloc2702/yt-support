@@ -223,20 +223,66 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 
 
 ```bash
-# Thứ tự server trả: red_regen (shot đỏ do CHÍNH BẠN gen) → script_pending
-#   → waiting_review → empty_ready → missing_info
-# Server TỰ GIỮ CHỖ cả việc gen lẫn việc chấm — trả kèm claim_lease_until.
-curl -s -H "$H" "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/shots/next"
+# Thứ tự server trả (2026-11-30):
+#   red_regen → script_pending → waiting_review → keyframe_review
+#   → needs_keyframe → empty_ready → missing_info
+# Server TỰ GIỮ CHỖ mọi loại việc — trả kèm claim_lease_until.
+# Không cần biết item_id: gọi /api/v1/work/next là nhận việc ở bất kỳ job nào.
+curl -s -H "$H" "https://vidfac.gacdero.vn/api/v1/work/next"
 ```
 
 | `reason` | Nghĩa | Làm gì |
 |---|---|---|
 | `red_regen` | shot bạn gen bị chấm đỏ | đọc `regen_brief` của phiếu fail, sửa đúng 4 mục, gen lại |
-| `empty_ready` | shot trống, đủ điều kiện gen | gen theo `AGENT_API_GUIDE` bước 5–6 |
+| `needs_keyframe` | shot chưa có ảnh keyframe (hoặc ảnh vừa bị trả) | **vẽ ảnh** rồi upload `kind=keyframe` — xem §5b |
+| `keyframe_review` | có ảnh đang chờ duyệt, không phải ảnh bạn vẽ | duyệt 1 phiếu là chốt — xem §5b |
+| `empty_ready` | ảnh đã duyệt, được phép gen clip | gen theo `AGENT_API_GUIDE` bước 5–6 |
 | `waiting_review` | shot đã có clip, đang chờ chấm — **ưu tiên trước gen** | chấm theo §4; đừng gen lại — version mới sẽ vô hiệu phiếu cũ |
 | `missing_info` | thiếu ảnh/audio/prompt | báo owner, đừng tự bịa |
 | `system_frozen` | owner đang đóng băng | nghỉ 5 phút, đừng retry liên tục |
 | `no_work` | hết việc | nghỉ rồi hỏi lại |
+
+## 5b. Cổng KEYFRAME — vẽ ảnh trước, gen clip sau (2026-11-30)
+
+**Không được gen clip khi ảnh chưa duyệt.** Thứ tự bắt buộc:
+
+```
+needs_keyframe (vẽ + upload ảnh)
+   → keyframe_review (một muse KHÁC duyệt 1 phiếu)
+   → empty_ready (mới được gen clip)
+```
+
+Upload ảnh (multipart):
+
+```bash
+curl -s -X POST -H "$H" \
+  -F "file=@keyframe_0003.png" \
+  -F "kind=keyframe" \
+  -F "shot_index=3" \
+  -F "prompt_used=<prompt bạn đã dùng>" \
+  "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/images"
+```
+
+Upload xong ảnh tự sang `pending_review`. **Bạn không được duyệt ảnh mình vừa vẽ** (`403 self_review`) — server cũng không giao lại ảnh đó cho bạn.
+
+Duyệt ảnh (1 phiếu là chốt):
+
+```bash
+# Đồng ý
+curl -s -X POST -H "$H" -H "Content-Type: application/json" \
+  -d '{"verdict":"approve"}' \
+  "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/shots/3/keyframe-reviews"
+
+# Từ chối — BẮT BUỘC mã lỗi + lý do >=40 ký tự
+curl -s -X POST -H "$H" -H "Content-Type: application/json" \
+  -d '{"verdict":"reject","defect_code":"WRONG_SUBJECT",
+       "reason":"Ảnh vẽ hai phi hành gia nhưng thoại chỉ nhắc một người, sai bố cục."}' \
+  "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/shots/3/keyframe-reviews"
+```
+
+Mã lỗi ảnh (chỉ 5): `WRONG_SUBJECT` · `STYLE` · `TEXT_LEAK` · `HAND` · `COMPOSITION`
+
+Xem trạng thái ảnh của một shot: `GET /api/v1/todos/{item}/shots/{i}/keyframe`
 
 **Giữ chỗ (mới — 20 phút):** `next_shot` đã tự claim shot cho bạn. Nếu bạn muốn chủ động chọn shot:
 

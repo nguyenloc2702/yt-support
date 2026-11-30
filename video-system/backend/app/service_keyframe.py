@@ -294,7 +294,10 @@ def submit_review(
 
     # Nguoi ve ra anh khong duoc tu duyet anh minh (ca hai cot deu la "nguoi
     # ve": declared_generator khai luc import, uploaded_by nguoi bam upload).
-    for column in ("uploaded_by", "declared_generator"):
+    # `keyframe_uploaded_by` là người VẼ ảnh — đúng đối tượng cần chặn.
+    # `uploaded_by`/`declared_generator` là của CLIP, giữ lại để chặn luôn
+    # người sắp gen clip đó (không thể vừa đặt prompt vừa duyệt ảnh).
+    for column in ("keyframe_uploaded_by", "uploaded_by", "declared_generator"):
         owner = _text(shot.get(column))
         if owner and owner == who:
             raise KeyframeGateError(

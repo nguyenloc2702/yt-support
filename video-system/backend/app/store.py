@@ -818,6 +818,9 @@ _SHOT_MIGRATION_COLS = [
     ("keyframe_round", "INTEGER DEFAULT 1"),
     ("keyframe_reject_count", "INTEGER DEFAULT 0"),
     ("keyframe_claimed_by", "TEXT"),
+    # Ai là người VẼ ảnh. Cần riêng vì `uploaded_by` là người upload CLIP —
+    # dùng nó để chặn tự-duyệt ảnh là so sai người.
+    ("keyframe_uploaded_by", "TEXT"),
     ("keyframe_claim_lease_until", "REAL"),
     # B1: soft-claim lease cho đường review (tách khỏi claimed_by = claim gen
     # shot đỏ — hai ngữ nghĩa khác nhau, không dùng chung cột).

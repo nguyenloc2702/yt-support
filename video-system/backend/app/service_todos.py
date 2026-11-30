@@ -1258,6 +1258,7 @@ class TodoService:
         file_url: str | None = None,
         base64_data: str | None = None,
         raw_bytes: bytes | None = None,
+        uploaded_by: str | None = None,
         file_bytes: bytes | None = None,
         filename: str | None = None,
         prompt_used: str | None = None,
@@ -1399,10 +1400,11 @@ class TodoService:
                     conn.execute(
                         "UPDATE shots SET keyframe_asset_id=?, keyframe_hash=?, "
                         "keyframe_status='pending_review', "
+                        "keyframe_uploaded_by=?, "
                         "keyframe_claimed_by=NULL, keyframe_claim_lease_until=NULL, "
                         "updated_at=? "
                         "WHERE item_id=? AND index_num=? AND status != 'superseded'",
-                        (ast_id, img_sha, t, item_id, int(s_idx)),
+                        (ast_id, img_sha, uploaded_by, t, item_id, int(s_idx)),
                     )
 
         img_cnt = self.store.query_one(

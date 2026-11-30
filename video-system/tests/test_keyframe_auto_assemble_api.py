@@ -34,15 +34,19 @@ def test_keyframe_upload_opens_review_round(client, ingest, job_with_keyframe):
 
 
 def test_keyframe_single_approve_closes_gate(client, ingest, job_with_keyframe):
-    """Mặc định 1 phiếu: duyệt xong là ảnh chốt, muse được phép gen."""
+    """Mặc định 1 phiếu: duyệt xong là ảnh chốt, muse được phép gen.
+
+    Duyệt bằng identity KHÁC người vẽ — luật cấm tự duyệt ảnh mình vẽ.
+    """
+    reviewer = {"Authorization": "Bearer test-reviewer"}
     url = f"/api/v1/todos/{job_with_keyframe}/shots/1/keyframe-reviews"
-    r = client.post(url, headers=ingest, json={"verdict": "approve"})
+    r = client.post(url, headers=reviewer, json={"verdict": "approve"})
     assert r.status_code == 200, r.text
     assert r.json()["shot"]["keyframe_status"] == "approved"
     assert r.json()["gate_closed"] is True
 
     s = client.get(f"/api/v1/todos/{job_with_keyframe}/shots/1/keyframe",
-                   headers=ingest).json()
+                   headers=reviewer).json()
     assert s["keyframe_status"] == "approved"
     assert s["approvals"] == 1
 
@@ -123,7 +127,8 @@ def test_keyframes_pending_lists_uploaded_image(client, admin, ingest,
 def test_keyframes_pending_drops_after_approve(client, admin, ingest,
                                                job_with_keyframe):
     client.post(f"/api/v1/todos/{job_with_keyframe}/shots/1/keyframe-reviews",
-                headers=ingest, json={"verdict": "approve"})
+                headers={"Authorization": "Bearer test-reviewer"},
+                json={"verdict": "approve"})
     body = client.get("/api/v1/keyframes/pending", headers=admin).json()
     assert all(s["item_id"] != job_with_keyframe for s in body["shots"])
 
@@ -149,3 +154,59 @@ def test_keyframes_pending_total_is_global_not_page_size(client, admin, ingest,
     assert body["shown"] <= 1
     assert body["total"] >= 1
     assert body["total"] >= body["shown"]
+
+
+def test_drawer_cannot_approve_own_keyframe(client, ingest, admin,
+                                            job_with_keyframe):
+    """Người vẽ ảnh không được duyệt ảnh đó — trước đây luật so sai người."""
+    url = f"/api/v1/todos/{job_with_keyframe}/shots/1/keyframe-reviews"
+    r = client.post(url, headers=ingest, json={"verdict": "approve"})
+    assert r.status_code == 403, r.text
+    assert r.json()["code"] == "self_review"
+
+    # người khác vẫn duyệt được
+    r2 = client.post(url, headers={"Authorization": "Bearer test-reviewer"},
+                     json={"verdict": "approve"})
+    assert r2.status_code == 200, r2.text
+
+
+def test_dispatch_does_not_hand_back_own_keyframe(client, ingest, admin,
+                                                  job_with_keyframe):
+    """Muse vừa vẽ ảnh không được dispatch chính ảnh đó để chấm."""
+    body = client.get(f"/api/v1/todos/{job_with_keyframe}/shots/next",
+                      headers=ingest).json()
+    assert not (body["reason"] == "keyframe_review"
+                and (body.get("shot") or {}).get("index") == 1), body
+
+    other = client.get(f"/api/v1/todos/{job_with_keyframe}/shots/next",
+                       headers=admin).json()
+    assert other["reason"] == "keyframe_review"
+    assert other["shot"]["index"] == 1
+
+
+def test_drawer_cannot_approve_own_keyframe(client, ingest, admin,
+                                            job_with_keyframe):
+    """Người vẽ ảnh không được duyệt ảnh đó — trước đây luật so sai người."""
+    url = f"/api/v1/todos/{job_with_keyframe}/shots/1/keyframe-reviews"
+    r = client.post(url, headers=ingest, json={"verdict": "approve"})
+    assert r.status_code == 403, r.text
+    assert r.json()["code"] == "self_review"
+
+    # người khác vẫn duyệt được
+    r2 = client.post(url, headers={"Authorization": "Bearer test-reviewer"},
+                     json={"verdict": "approve"})
+    assert r2.status_code == 200, r2.text
+
+
+def test_dispatch_does_not_hand_back_own_keyframe(client, ingest, admin,
+                                                  job_with_keyframe):
+    """Muse vừa vẽ ảnh không được dispatch chính ảnh đó để chấm."""
+    body = client.get(f"/api/v1/todos/{job_with_keyframe}/shots/next",
+                      headers=ingest).json()
+    assert not (body["reason"] == "keyframe_review"
+                and (body.get("shot") or {}).get("index") == 1), body
+
+    other = client.get(f"/api/v1/todos/{job_with_keyframe}/shots/next",
+                       headers=admin).json()
+    assert other["reason"] == "keyframe_review"
+    assert other["shot"]["index"] == 1

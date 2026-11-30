@@ -1008,6 +1008,7 @@ async def submit_todo_image(item_id: str, request: Request):
          - `kind`, `seq_num`, `shot_index`, `name`, `prompt_used`, `covered_shot_indexes`, `note`
     """
     auth.require(request, "ingest")
+    uploader, _ = auth.identity_for(request)
     ctype = (request.headers.get("content-type") or "").lower()
     try:
         if "multipart/form-data" in ctype:
@@ -1044,6 +1045,7 @@ async def submit_todo_image(item_id: str, request: Request):
                 prompt_used=prompt_used,
                 covered_shot_indexes=covered,
                 note=note,
+                uploaded_by=uploader,
             )
         else:
             payload = await request.json()
@@ -1058,6 +1060,7 @@ async def submit_todo_image(item_id: str, request: Request):
                 base64_data=body.base64_data,
                 file_path=Path(body.file_path) if body.file_path else None,
                 file_url=body.file_url,
+                uploaded_by=uploader,
                 prompt_used=body.prompt_used,
                 covered_shot_indexes=body.covered_shot_indexes,
                 note=body.note,
