@@ -381,3 +381,103 @@ def test_on_screen_rule_skips_when_beat_missing():
             "visual_prompt": "ok", "shot_type": "scene", "beat_type": None,
             "on_screen_text": "$40 TRILLION"}
     assert "ON_SCREEN_RULE" not in [v["code"] for v in rubric.lint_shot(shot, planned_dur=4.0)]
+
+
+def test_beat_grouping_does_not_flag_shared_narration():
+    """Một beat thoại chạy qua nhiều shot hình khác nhau là thiết kế, không lỗi."""
+    from backend.app import service_script_rubric as rubric
+    shots = [{"index": i, "narration": "Air was leaking from the Russian side.",
+              "visual_prompt": f"visual {i}", "shot_type": "scene",
+              "audio_start_sec": i * 2.0, "audio_end_sec": (i + 1) * 2.0}
+             for i in range(1, 5)]
+    assert rubric.lint_item(shots)["blocking"] == 0
+
+
+def test_repeated_visual_is_blocking():
+    """Cùng một ảnh cho nhiều shot liền kề mới là lỗi."""
+    from backend.app import service_script_rubric as rubric
+    shots = [{"index": i, "narration": "Air was leaking from the Russian side.",
+              "visual_prompt": "identical frame", "shot_type": "scene",
+              "audio_start_sec": i * 2.0, "audio_end_sec": (i + 1) * 2.0}
+             for i in range(1, 5)]
+    r = rubric.lint_item(shots)
+    codes = {x["code"] for v in r["violations"].values() for x in v}
+    assert "REPEATED_VISUAL" in codes
+
+
+def test_narration_repeated_in_separate_beats_is_blocking():
+    """Câu nói lại ở beat khác (cách quãng) mới là lặp thật."""
+    from backend.app import service_script_rubric as rubric
+    shots = [
+        {"index": 1, "narration": "The brothers were engineers.", "visual_prompt": "a",
+         "audio_start_sec": 0, "audio_end_sec": 3},
+        {"index": 2, "narration": "They built tires for bicycles.", "visual_prompt": "b",
+         "audio_start_sec": 3, "audio_end_sec": 6},
+        {"index": 3, "narration": "The brothers were engineers.", "visual_prompt": "c",
+         "audio_start_sec": 6, "audio_end_sec": 9},
+    ]
+    r = rubric.lint_item(shots)
+    codes = {x["code"] for v in r["violations"].values() for x in v}
+    assert "DUPLICATE_NARRATION" in codes
+
+
+def test_beat_wps_uses_group_duration():
+    """Nhịp đọc tính trên cả beat, không trên một shot 2 giây."""
+    from backend.app import service_script_rubric as rubric
+    text = "Five astronauts got an order no crew had heard in twenty-seven years."
+    shots = [{"index": i, "narration": text, "visual_prompt": f"v{i}",
+              "shot_type": "scene", "audio_start_sec": i * 2.5,
+              "audio_end_sec": (i + 1) * 2.5} for i in range(4)]
+    r = rubric.lint_item(shots)
+    codes = {x["code"] for v in r["violations"].values() for x in v}
+    assert "WPS_MISMATCH" not in codes
+
+
+def test_beat_grouping_does_not_flag_shared_narration():
+    """Một beat thoại chạy qua nhiều shot hình khác nhau là thiết kế, không lỗi."""
+    from backend.app import service_script_rubric as rubric
+    shots = [{"index": i, "narration": "Air was leaking from the Russian side.",
+              "visual_prompt": f"visual {i}", "shot_type": "scene",
+              "audio_start_sec": i * 2.0, "audio_end_sec": (i + 1) * 2.0}
+             for i in range(1, 5)]
+    assert rubric.lint_item(shots)["blocking"] == 0
+
+
+def test_repeated_visual_is_blocking():
+    """Cùng một ảnh cho nhiều shot liền kề mới là lỗi."""
+    from backend.app import service_script_rubric as rubric
+    shots = [{"index": i, "narration": "Air was leaking from the Russian side.",
+              "visual_prompt": "identical frame", "shot_type": "scene",
+              "audio_start_sec": i * 2.0, "audio_end_sec": (i + 1) * 2.0}
+             for i in range(1, 5)]
+    r = rubric.lint_item(shots)
+    codes = {x["code"] for v in r["violations"].values() for x in v}
+    assert "REPEATED_VISUAL" in codes
+
+
+def test_narration_repeated_in_separate_beats_is_blocking():
+    """Câu nói lại ở beat khác (cách quãng) mới là lặp thật."""
+    from backend.app import service_script_rubric as rubric
+    shots = [
+        {"index": 1, "narration": "The brothers were engineers.", "visual_prompt": "a",
+         "audio_start_sec": 0, "audio_end_sec": 3},
+        {"index": 2, "narration": "They built tires for bicycles.", "visual_prompt": "b",
+         "audio_start_sec": 3, "audio_end_sec": 6},
+        {"index": 3, "narration": "The brothers were engineers.", "visual_prompt": "c",
+         "audio_start_sec": 6, "audio_end_sec": 9},
+    ]
+    r = rubric.lint_item(shots)
+    codes = {x["code"] for v in r["violations"].values() for x in v}
+    assert "DUPLICATE_NARRATION" in codes
+
+
+def test_beat_wps_uses_group_duration():
+    """Nhịp đọc tính trên cả beat, không trên một shot 2 giây."""
+    from backend.app import service_script_rubric as rubric
+    text = "Five astronauts got an order no crew had heard in twenty-seven years."
+    shots = [{"index": i, "narration": text, "visual_prompt": f"v{i}",
+              "shot_type": "scene", "audio_start_sec": i * 2.5,
+              "audio_end_sec": (i + 1) * 2.5} for i in range(4)]
+    r = rubric.lint_item(shots)
+    codes = {x["code"] for v in r["violations"].values() for x in v}
+    assert "WPS_MISMATCH" not in codes

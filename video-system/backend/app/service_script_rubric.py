@@ -180,25 +180,70 @@ def lint_shot(shot: dict, *, planned_dur: float | None = None,
     return out
 
 
-def lint_item(shots: list[dict]) -> dict:
-    """Chấm toàn job. Trả {"violations": {...}, "blocking": int, "clean": bool}."""
-    narrs = [(s.get("narration") or "") for s in shots]
-    # Nhịp đọc THỰC của chính job này: tổng từ / tổng thời lượng thoại. Dùng
-    # hằng số 2.85 cho mọi shot thì mọi shot ngắn đều bị báo lệch như nhau —
-    # đó là sai số hệ thống, không phải lỗi kịch bản.
-    total_words = sum(word_count(x) for x in narrs)
-    total_dur = sum(max(0.0, float(s.get("audio_end_sec") or 0)
-                        - float(s.get("audio_start_sec") or 0)) for s in shots)
-    job_wps = (total_words / total_dur) if total_dur > 0 and total_words > 0 else None
-    per: dict[int, list[dict]] = {}
-    total = 0
-    for s in shots:
-        idx = int(s.get("index") or s.get("index_num") or 0)
+def _group_beats(shots: list[dict]) -> list[dict]:
+    """Gom shot liên tiếp có CÙNG câu thoại thành một beat.
+
+    Đây là hình dạng dữ liệu thật của pipeline: một beat thoại chạy qua nhiều
+    shot hình (đo trên job ISS: 82 beat → 385 shot, mỗi shot một visual_prompt
+    riêng). Không gom thì mọi luật đều sai: câu bị coi là "lặp", và nhịp đọc bị
+    tính trên 2 giây thay vì trên cả beat 10 giây.
+    """
+    groups: list[dict] = []
+    for s in sorted(shots, key=lambda x: int(x.get("index") or x.get("index_num") or 0)):
+        narr = (s.get("narration") or "").strip()
         start = float(s.get("audio_start_sec") or 0.0)
         end = float(s.get("audio_end_sec") or 0.0)
-        dur = end - start if end > start else None
-        v = lint_shot(s, planned_dur=dur, all_narrations=narrs, wps=job_wps)
+        if groups and groups[-1]["key"] == narr.lower():
+            groups[-1]["shots"].append(s)
+            groups[-1]["dur"] += max(0.0, end - start)
+        else:
+            groups.append({"key": narr.lower(), "narration": narr,
+                           "shots": [s], "dur": max(0.0, end - start)})
+    return groups
+
+
+def lint_item(shots: list[dict]) -> dict:
+    """Chấm toàn job ở mức BEAT, không phải mức shot."""
+    groups = _group_beats(shots)
+
+    # Nhịp đọc thực của job: mỗi beat đọc một lần, nên đếm từ theo beat.
+    total_words = sum(word_count(g["narration"]) for g in groups)
+    total_dur = sum(g["dur"] for g in groups)
+    job_wps = (total_words / total_dur) if total_dur > 0 and total_words > 0 else None
+
+    # Câu xuất hiện ở NHIỀU beat khác nhau mới là lặp thật. Cùng một beat chạy
+    # qua nhiều shot hình là thiết kế, không phải lỗi.
+    beat_count: dict[str, int] = {}
+    for g in groups:
+        if g["narration"]:
+            beat_count[g["key"]] = beat_count.get(g["key"], 0) + 1
+
+    per: dict[int, list[dict]] = {}
+    total = 0
+    for g in groups:
+        first = g["shots"][0]
+        idx = int(first.get("index") or first.get("index_num") or 0)
+        v = lint_shot(
+            {**first, "narration": g["narration"]},
+            planned_dur=g["dur"] if g["dur"] > 0 else None,
+            wps=job_wps,
+        )
+        # Bỏ kiểm trùng ở mức shot — kiểm ở mức beat bên dưới.
+        v = [x for x in v if x["code"] != "DUPLICATE_NARRATION"]
+        if g["narration"] and beat_count.get(g["key"], 0) > 1:
+            v.append({"code": "DUPLICATE_NARRATION", "severity": "hard",
+                      "detail": f"Câu này được nói ở {beat_count[g['key']]} beat khác "
+                                "nhau trong cùng job."})
+        # Hình lặp mới là lỗi thật: cùng một ảnh cho nhiều shot liền kề.
+        prompts = [(x.get("visual_prompt") or "").strip() for x in g["shots"]]
+        if len(prompts) > 1 and len(set(prompts)) == 1 and prompts[0]:
+            v.append({"code": "REPEATED_VISUAL", "severity": "hard",
+                      "detail": f"{len(prompts)} shot liền kề dùng CÙNG một visual_prompt."})
         if v:
-            per[idx] = v
-            total += len(v)
-    return {"violations": per, "blocking": total, "clean": total == 0}
+            for x in g["shots"]:
+                i = int(x.get("index") or x.get("index_num") or 0)
+                per[i] = v
+                total += 1
+    return {"violations": per, "blocking": sum(
+        1 for v in per.values() for x in v if x["severity"] == "hard"),
+        "clean": total == 0}
