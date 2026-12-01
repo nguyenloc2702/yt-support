@@ -43,6 +43,12 @@ curl -s -H "$H" .../api/v1/work/next
 `work/next` trả `reason` — **reason quyết định bạn làm gì**. Không có việc thì  
 `reason = "no_work"`, chờ 60 giây rồi hỏi lại. **Không được tự chọn job khác.**
 
+> **`no_work` KHÔNG phải lý do để dừng.** Đây là lỗi đã xảy ra thật (2026-12-02):
+> 2 muse nhận `no_work` lúc job đang tắt, thoát vòng lặp, rồi im lặng vĩnh viễn —
+> 5 phút sau job mở nhưng không ai nhận việc. Vòng lặp chỉ dừng khi owner nói
+> "stop". Mọi lý do khác (`no_work`, `401`, `429`, `5xx`) đều chỉ là **chờ rồi thử lại**:
+> `no_work` → 60s · `401` → đăng nhập lại ngay · `429` → 30s · `5xx` → 60s.
+
 ---
 
 ## Chín `reason` và việc phải làm
