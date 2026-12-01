@@ -133,7 +133,7 @@ def evaluate(store: Store, item_id: str) -> dict[str, Any]:
         _check("visual_wide", "Tỉ lệ wide", _ratio("wide_ratio"),
                _v("visual", "max_wide_ratio"), kind="max", section="visual",
                key="max_wide_ratio"),
-        _check("visual_close", "Tỉ lệ close/insert", 1 - _ratio("wide_ratio") - 0.4,
+        _check("visual_close", "Tỉ lệ close/insert", _ratio("close_ratio"),
                _v("visual", "min_close_ratio"), kind="min", section="visual",
                key="min_close_ratio"),
         _check("visual_static", "Tỉ lệ shot đứng yên", _ratio("static_ratio"),

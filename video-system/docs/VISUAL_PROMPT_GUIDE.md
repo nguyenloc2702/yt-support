@@ -194,3 +194,61 @@ Xếp loại: **A ≥85** · B ≥70 · C ≥55 · D ≥40 · F <40.
 
 Mục "mang thông tin" nặng nhất (25 điểm) vì đó chính là thứ làm video dễ hiểu — và là thứ
 job ISS thiếu hoàn toàn.
+
+---
+
+# CHUẨN SẢN XUẤT — áp cho mọi nội dung
+
+Một bộ ngưỡng duy nhất, nằm ở `config/production_standard.yaml`. Mọi video, mọi chủ đề,
+phải đạt mới được bật sản xuất.
+
+## Cửa chặn
+
+```
+GET  /api/v1/todos/{item}/standard     → chấm job, trả pass + điểm + việc phải sửa
+GET  /api/v1/production/standard       → xem chính các ngưỡng đang áp
+POST /api/v1/todos/{item}/production   → bật; 409 standard_not_met nếu chưa đạt
+```
+
+Tạo job và sửa kịch bản thì **tự do**. Chỉ lúc bật công tắc cho muse vào mới phải đạt —
+đó là lúc tiền bắt đầu cháy.
+
+## 16 mục kiểm
+
+| Nhóm | Mục | Ngưỡng | Bắt buộc |
+|---|---|---|---|
+| Kịch bản | Độ dài | ≥ 1.500 từ | ✅ |
+| | Nhịp đọc | 135–190 WPM | |
+| | Beat dài nhất | ≤ 70 từ | ✅ |
+| | Câu dài nhất | ≤ 26 từ | ✅ |
+| | Câu hỏi / 1000 từ | ≤ 7 | ✅ |
+| | Tên riêng | ≥ 1 | ✅ |
+| | Chữ số / 1000 từ | ≤ 40 | |
+| | Câu mở bài rỗng | 0 | ✅ |
+| Hình | Tỉ lệ wide | ≤ 30% | ✅ |
+| | Tỉ lệ close/insert | ≥ 25% | ✅ |
+| | Tỉ lệ đứng yên | ≥ 15% | ✅ |
+| | Số palette | ≥ 4 | ✅ |
+| | Tỉ lệ diagram | ≥ 10% | ✅ |
+| | Tỉ lệ hình cắt | ≥ 8% | ✅ |
+| | Tỉ lệ có người | ≥ 15% | ✅ |
+| | Số trên khung | ≥ 8% | |
+| Điểm | Thang 100 | ≥ 70 | ✅ |
+
+## Job ISS chấm theo chuẩn này
+
+```
+pass: False · 36/100 · hạng F
+trượt 7 mục bắt buộc:
+  câu hỏi/1000 từ   10,0  (cần ≤7)
+  tỉ lệ wide        62%   (cần ≤30%)
+  tỉ lệ close       2%    (cần ≥25%)
+  tỉ lệ đứng yên    10%   (cần ≥15%)
+  số palette        2     (cần ≥4)
+  tỉ lệ diagram     0%    (cần ≥10%)
+  tỉ lệ hình cắt    0%    (cần ≥8%)
+
+Bật job này → 409 standard_not_met
+```
+
+Đó là chuẩn. Không phải ý kiến — là 16 con số, và job nào cũng phải qua.

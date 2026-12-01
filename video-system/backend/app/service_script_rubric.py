@@ -455,6 +455,7 @@ def score_visual(shots: list[dict]) -> dict:
              "C" if total >= 55 else "D" if total >= 40 else "F")
     return {"score": total, "grade": grade, "breakdown": bd, "fixes": fixes[:6],
             "stats": {"shots": n, "wide_ratio": round(wide, 2),
+                      "close_ratio": round(close, 2),
                       "static_ratio": round(static, 2), "diagram": diagram,
                       "cutaway": cutaway, "on_screen": on_screen,
                       "people_ratio": round(ratio, 2), "palettes": len(pals)}}
