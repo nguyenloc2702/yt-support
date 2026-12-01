@@ -151,7 +151,9 @@ def lint_shot(shot: dict, *, planned_dur: float | None = None,
     # Bản đầu tôi kiểm `shot_type` nên bắt oan 684 shot đúng chuẩn.
     ost = (shot.get("on_screen_text") or "").strip()
     beat = (shot.get("beat_type") or "").strip().lower()
-    if ost and beat not in {"number", "quote", "reveal"}:
+    # `beat_type` rỗng ở toàn bộ job cũ (đo 2026-12-01: 0/4795 shot có beat_type).
+    # Không có beat thì KHÔNG kết luận được — bỏ qua, đừng bắt oan.
+    if ost and beat and beat not in {"number", "quote", "reveal"}:
         out.append({"code": "ON_SCREEN_RULE", "severity": "hard",
                     "detail": f"on_screen_text chỉ dùng cho beat number/quote/reveal, "
                               f"shot này có beat_type='{beat or 'trống'}'."})

@@ -372,3 +372,12 @@ def test_short_shots_skip_wps_check():
     from backend.app import service_script_rubric as rubric
     shot = {"narration": "It makes tires today.", "visual_prompt": "ok"}
     assert "WPS_MISMATCH" not in [v["code"] for v in rubric.lint_shot(shot, planned_dur=2.3)]
+
+
+def test_on_screen_rule_skips_when_beat_missing():
+    """Job cũ không có beat_type — không đủ dữ kiện để kết luận, phải bỏ qua."""
+    from backend.app import service_script_rubric as rubric
+    shot = {"narration": "The figure reached forty trillion dollars last year.",
+            "visual_prompt": "ok", "shot_type": "scene", "beat_type": None,
+            "on_screen_text": "$40 TRILLION"}
+    assert "ON_SCREEN_RULE" not in [v["code"] for v in rubric.lint_shot(shot, planned_dur=4.0)]
