@@ -2606,6 +2606,7 @@ async def post_script_rubric_check(request: Request):
             "narration": s.get("narration") or "",
             "visual_prompt": s.get("visual_prompt") or s.get("visual_prompt_clean") or "",
             "shot_type": s.get("shot_type") or "scene",
+            "beat_type": s.get("beat_type"),
             "on_screen_text": s.get("on_screen_text"),
             "audio_start_sec": s.get("audio_start_sec"),
             "audio_end_sec": s.get("audio_end_sec"),
@@ -2618,8 +2619,8 @@ def get_script_rubric(item_id: str, request: Request = None):
     """Chấm toàn bộ kịch bản theo rubric máy — chuẩn chung để sửa và chấm."""
     auth.require(request, "read")
     shots = store.query(
-        "SELECT index_num, shot_type, narration, visual_prompt, on_screen_text, "
-        "audio_start_sec, audio_end_sec FROM shots WHERE item_id=? "
+        "SELECT index_num, shot_type, beat_type, narration, visual_prompt, "
+        "on_screen_text, audio_start_sec, audio_end_sec FROM shots WHERE item_id=? "
         "AND status != 'superseded' ORDER BY index_num ASC", (item_id,))
     rows = [dict(s) for s in shots]
     return script_rubric.lint_item(rows)

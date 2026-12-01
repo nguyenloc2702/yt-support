@@ -91,7 +91,8 @@ def _sentences(text: str) -> list[str]:
 
 
 def lint_shot(shot: dict, *, planned_dur: float | None = None,
-              all_narrations: list[str] | None = None) -> list[dict]:
+              all_narrations: list[str] | None = None,
+              wps: float | None = None) -> list[dict]:
     """Trả danh sách vi phạm. Rỗng = đạt chuẩn máy.
 
     Mỗi vi phạm: {"code", "severity" ('hard'), "detail"}.
@@ -116,8 +117,11 @@ def lint_shot(shot: dict, *, planned_dur: float | None = None,
                 out.append({"code": "SENTENCE_TOO_LONG", "severity": "hard",
                             "detail": f"Câu {word_count(s)} từ (tối đa {MAX_SENTENCE_WORDS}): "
                                       f"'{s[:60]}…'"})
-        if planned_dur and planned_dur > 0:
-            expected = n / words_per_sec()
+        # Shot ngắn: sai số do khoảng nghỉ cố định chiếm tỉ lệ lớn, đo nhịp
+        # không còn ý nghĩa. Dưới 4s thì bỏ qua kiểm nhịp.
+        if planned_dur and planned_dur >= 4.0:
+            rate = wps or words_per_sec()
+            expected = n / rate
             drift = abs(expected - planned_dur) / planned_dur
             if drift > WPS_TOLERANCE:
                 out.append({
@@ -138,16 +142,21 @@ def lint_shot(shot: dict, *, planned_dur: float | None = None,
                 out.append({"code": "BANNED_TERM", "severity": "soft",
                             "detail": f"visual_prompt chứa từ style bị cấm: '{term}'."})
 
+    # Chuẩn thật nằm ở `beat_type`, KHÔNG phải `shot_type`: prompt sinh kịch bản
+    # ghi "on_screen_text is REQUIRED for beat_type number, quote and reveal".
+    # Bản đầu tôi kiểm `shot_type` nên bắt oan 684 shot đúng chuẩn.
     ost = (shot.get("on_screen_text") or "").strip()
-    st = (shot.get("shot_type") or "").strip().lower()
-    if ost and st not in {"quote", "diagram"}:
+    beat = (shot.get("beat_type") or "").strip().lower()
+    if ost and beat not in {"number", "quote", "reveal"}:
         out.append({"code": "ON_SCREEN_RULE", "severity": "hard",
-                    "detail": f"on_screen_text chỉ dùng cho shot quote/diagram, "
-                              f"shot này là '{st}'."})
+                    "detail": f"on_screen_text chỉ dùng cho beat number/quote/reveal, "
+                              f"shot này có beat_type='{beat or 'trống'}'."})
 
     if narr:
         # Câu sau dấu chấm phải viết hoa — lỗi gõ, không phải phong cách.
-        for m in re.finditer(r"[.!?]\s+([a-z])", narr):
+        # Bỏ "..." ra khỏi mẫu: "…And both times" là văn phong, không phải lỗi gõ.
+        cleaned = re.sub(r"\.{3,}|…", " ", narr)
+        for m in re.finditer(r"(?<![.])[.!?]\s+([a-z])", cleaned):
             out.append({"code": "LOWERCASE_START", "severity": "hard",
                         "detail": f"Sau dấu chấm là chữ thường: '…{narr[max(0, m.start()-24):m.end()+18]}'"})
             break
@@ -168,6 +177,13 @@ def lint_shot(shot: dict, *, planned_dur: float | None = None,
 def lint_item(shots: list[dict]) -> dict:
     """Chấm toàn job. Trả {"violations": {...}, "blocking": int, "clean": bool}."""
     narrs = [(s.get("narration") or "") for s in shots]
+    # Nhịp đọc THỰC của chính job này: tổng từ / tổng thời lượng thoại. Dùng
+    # hằng số 2.85 cho mọi shot thì mọi shot ngắn đều bị báo lệch như nhau —
+    # đó là sai số hệ thống, không phải lỗi kịch bản.
+    total_words = sum(word_count(x) for x in narrs)
+    total_dur = sum(max(0.0, float(s.get("audio_end_sec") or 0)
+                        - float(s.get("audio_start_sec") or 0)) for s in shots)
+    job_wps = (total_words / total_dur) if total_dur > 0 and total_words > 0 else None
     per: dict[int, list[dict]] = {}
     total = 0
     for s in shots:
@@ -175,7 +191,7 @@ def lint_item(shots: list[dict]) -> dict:
         start = float(s.get("audio_start_sec") or 0.0)
         end = float(s.get("audio_end_sec") or 0.0)
         dur = end - start if end > start else None
-        v = lint_shot(s, planned_dur=dur, all_narrations=narrs)
+        v = lint_shot(s, planned_dur=dur, all_narrations=narrs, wps=job_wps)
         if v:
             per[idx] = v
             total += len(v)

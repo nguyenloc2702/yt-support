@@ -344,3 +344,31 @@ def test_draft_rubric_clean_script(client, ingest):
         ]})
     assert r.status_code == 200
     assert r.json()["blocking"] == 0, r.json()
+
+
+def test_on_screen_rule_uses_beat_type_not_shot_type():
+    """Chuẩn thật: on_screen_text cho beat number/quote/reveal, không theo shot_type."""
+    from backend.app import service_script_rubric as rubric
+    ok = {"narration": "The figure reached forty trillion dollars last year.",
+          "visual_prompt": "ok", "shot_type": "scene", "beat_type": "number",
+          "on_screen_text": "$40 TRILLION"}
+    assert "ON_SCREEN_RULE" not in [v["code"] for v in rubric.lint_shot(ok, planned_dur=4.0)]
+
+    bad = {"narration": "The figure reached forty trillion dollars last year.",
+           "visual_prompt": "ok", "shot_type": "quote", "beat_type": "explain",
+           "on_screen_text": "$40 TRILLION"}
+    assert "ON_SCREEN_RULE" in [v["code"] for v in rubric.lint_shot(bad, planned_dur=4.0)]
+
+
+def test_ellipsis_is_not_lowercase_error():
+    from backend.app import service_script_rubric as rubric
+    shot = {"narration": "Both times... nobody cared at all.",
+            "visual_prompt": "ok"}
+    assert "LOWERCASE_START" not in [v["code"] for v in rubric.lint_shot(shot, planned_dur=4.0)]
+
+
+def test_short_shots_skip_wps_check():
+    """Shot ngắn bị sai số hệ thống — không được báo lệch nhịp."""
+    from backend.app import service_script_rubric as rubric
+    shot = {"narration": "It makes tires today.", "visual_prompt": "ok"}
+    assert "WPS_MISMATCH" not in [v["code"] for v in rubric.lint_shot(shot, planned_dur=2.3)]
