@@ -56,7 +56,7 @@ def may_dispatch(store: Store, item_id: str) -> bool:
 
 
 def set_enabled(store: Store, item_id: str, enabled: bool, actor: str,
-                note: str | None = None) -> dict[str, Any]:
+                note: str | None = None, force: bool = False) -> dict[str, Any]:
     item = store.query_one("SELECT id, status FROM items WHERE id=?", (item_id,))
     if item is None or item.get("status") == "deleted":
         raise QueueError(404, "Không có job này.", "unknown_item")
@@ -65,6 +65,28 @@ def set_enabled(store: Store, item_id: str, enabled: bool, actor: str,
     if enabled:
         if existing and int(existing.get("enabled") or 0) == 1 and not existing.get("finished_at"):
             return snapshot(store, item_id)  # idempotent
+        # CHUẨN SẢN XUẤT: chỉ bật được job đã đạt chuẩn. Đây là cửa duy nhất
+        # chặn tiền — tạo và sửa job thì tự do, thả muse vào thì phải đạt.
+        if not force:
+            from . import service_standard as std
+            report = std.evaluate(store, item_id)
+            if not report.get("pass"):
+                raise QueueError(
+                    409,
+                    "Job chưa đạt chuẩn sản xuất. " + " | ".join(
+                        report.get("fixes") or [])[:700],
+                    "standard_not_met")
+        # CHUẨN SẢN XUẤT: chỉ bật được job đã đạt chuẩn. Đây là cửa duy nhất
+        # chặn tiền — tạo và sửa job thì tự do, thả muse vào thì phải đạt.
+        if not force:
+            from . import service_standard as std
+            report = std.evaluate(store, item_id)
+            if not report.get("pass"):
+                raise QueueError(
+                    409,
+                    "Job chưa đạt chuẩn sản xuất. " + " | ".join(
+                        report.get("fixes") or [])[:700],
+                    "standard_not_met")
         store.execute(
             "INSERT INTO production_queue (item_id, enabled, enabled_at, enabled_by, "
             "finished_at, note) VALUES (?,1,?,?,NULL,?) "

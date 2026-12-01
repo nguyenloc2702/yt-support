@@ -81,7 +81,7 @@ def test_work_next_returns_job_id(client, ingest, make_item_fn,
     approve_keyframes(item_id)
     # Job phải được BẬT sản xuất thì mới phát việc (công tắc owner).
     from backend.app import service_production_queue as _q
-    _q.set_enabled(store_fixture, item_id, True, "test")
+    _q.set_enabled(store_fixture, item_id, True, "test", force=True)
 
     r = client.get("/api/v1/work/next", headers=ingest)
     assert r.status_code == 200, r.text

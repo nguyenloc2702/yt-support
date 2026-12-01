@@ -32,6 +32,7 @@ from . import service_muse_alert as muse_alert
 from . import service_auto_assemble as auto_assemble
 from . import service_cast as cast_svc
 from . import service_production_queue as prod_queue
+from . import service_standard as standard_svc
 from . import service_production_queue as prod_queue
 from . import service_script_revision as script_rev
 from . import service_script_rubric as script_rubric
@@ -1844,9 +1845,24 @@ async def post_production_switch(item_id: str, request: Request):
         raise ApiError(422, "Cần `enabled`: true hoặc false.", "validation_error")
     try:
         return prod_queue.set_enabled(store, item_id, bool(payload.get("enabled")),
-                                      caller, payload.get("note"))
+                                      caller, payload.get("note"),
+                                      bool(payload.get("force")))
     except prod_queue.QueueError as e:
         raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.get("/api/v1/todos/{item_id}/standard")
+def get_production_standard(item_id: str, request: Request = None):
+    """Chấm job theo CHUẨN SẢN XUẤT — một bộ ngưỡng cho mọi nội dung."""
+    auth.require(request, "read")
+    return standard_svc.evaluate(store, item_id)
+
+
+@app.get("/api/v1/production/standard")
+def get_standard_thresholds(request: Request = None):
+    """Xem chính các ngưỡng đang áp — để agent biết phải viết tới đâu."""
+    auth.require(request, "read")
+    return standard_svc.standard()
 
 
 @app.get("/api/v1/production/queue")
@@ -1873,7 +1889,8 @@ async def post_production_switch(item_id: str, request: Request):
         raise ApiError(422, "Cần `enabled`: true hoặc false.", "validation_error")
     try:
         return prod_queue.set_enabled(store, item_id, bool(payload.get("enabled")),
-                                      caller, payload.get("note"))
+                                      caller, payload.get("note"),
+                                      bool(payload.get("force")))
     except prod_queue.QueueError as e:
         raise ApiError(e.status_code, e.message, e.code)
 

@@ -1,0 +1,111 @@
+# production_standard.yaml — CHUẨN SẢN XUẤT, áp cho MỌI video.
+#
+# Một chỗ duy nhất giữ ngưỡng. Rubric đọc từ đây, không hardcode số ở code.
+# Ngưỡng đặt theo đo thật trên 4 kênh cùng ngách (2026-12-01):
+#   Exploded Works 307k · Paper Billions 362k · Think School 1.28M · Graham 1.19M
+#
+# `required: true` = không đạt thì KHÔNG được bật sản xuất (muse không vào).
+# `required: false` = chỉ cảnh báo, trừ điểm.
+
+version: 1
+
+script:
+  # Độ dài: dưới 1.500 từ là video ngắn, không đủ chỗ cho câu chuyện.
+  min_words:
+    value: 1500
+    required: true
+    why: "Dưới 1.500 từ (~10 phút) không đủ mở nút thắt và trả."
+  # Nhịp đọc: 140-180 WPM là dải của cả 4 kênh tham chiếu.
+  min_wpm:
+    value: 135
+    required: false
+    why: "Chậm hơn 135 WPM thì người xem bỏ đi."
+  max_wpm:
+    value: 190
+    required: false
+    why: "Nhanh hơn 190 WPM thì không theo kịp."
+  # Một beat dài quá 70 từ là một đoạn văn, không phải một nhịp.
+  max_words_per_beat:
+    value: 70
+    required: true
+    why: "Beat >70 từ thì không chia được shot, hình phải đứng yên quá lâu."
+  max_words_per_sentence:
+    value: 26
+    required: true
+    why: "TTS mất hơi, phụ đề tràn màn hình."
+  # Câu hỏi tu từ: 2,6/1000 từ ở Exploded Works, 8,8 ở Paper Billions.
+  max_questions_per_1000:
+    value: 7
+    required: true
+    why: "Nhiều hơn 7 là giọng đọc sách giáo khoa, người xem đoán trước câu sau."
+  # Phải có ít nhất một tên riêng: người, nơi, tổ chức, con tàu.
+  min_named_entities:
+    value: 1
+    required: true
+    why: "Không có tên riêng nào thì không có gì cụ thể để nhớ."
+  max_digits_per_1000:
+    value: 40
+    required: false
+    why: "Số viết bằng chữ số dễ bị TTS đọc sai; kênh chuẩn viết thành chữ."
+  banned_openers:
+    value:
+      - "in this video"
+      - "let's dive in"
+      - "without further ado"
+      - "have you ever wondered"
+      - "welcome back"
+    required: true
+    why: "Câu mở bài rỗng, cắt được 2-4 giây và không mất gì."
+
+visual:
+  max_wide_ratio:
+    value: 0.30
+    required: true
+    why: "Wide nhìn từ xa, không thấy gì. Job ISS: 62%."
+  min_close_ratio:
+    value: 0.25
+    required: true
+    why: "Không có cận cảnh thì không có chi tiết nào đáng nhớ."
+  min_static_ratio:
+    value: 0.15
+    required: true
+    why: "Mọi shot đều trôi thì mắt không có chỗ bám."
+  min_camera_kinds:
+    value: 4
+    required: false
+    why: "Ít kiểu máy quay thì nhịp hình phẳng."
+  min_palettes:
+    value: 4
+    required: true
+    why: "Một palette cho cả video thì không phân biệt được chương."
+  min_diagram_ratio:
+    value: 0.10
+    required: true
+    why: "Số và khái niệm phải có hình riêng. Job ISS: 0 diagram."
+  min_cutaway_ratio:
+    value: 0.08
+    required: true
+    why: "Muốn người xem hiểu cơ chế thì phải cho thấy bên trong."
+  min_instrument_ratio:
+    value: 0.10
+    required: false
+    why: "Dụng cụ đo (đồng hồ, đèn báo, bảng số) mang thông tin mà lời không nói lại."
+  min_people_ratio:
+    value: 0.15
+    required: true
+    why: "Không có người/bàn tay/mặt thì không có cảm xúc."
+  min_on_screen_ratio:
+    value: 0.08
+    required: false
+    why: "Số liệu nên hiện trên khung, không chỉ đọc."
+  max_template_repeat:
+    value: 0.20
+    required: true
+    why: "Prompt mở bằng cùng một câu thì cả bộ thành một khuôn."
+
+scoring:
+  # Điểm tối thiểu để coi là đạt chuẩn (thang 100).
+  pass_score:
+    value: 70
+    required: true
+    why: "Dưới 70 là chưa đủ để đốt tiền gen ảnh."

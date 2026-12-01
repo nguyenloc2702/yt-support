@@ -59,7 +59,7 @@ def make_job(
         # tắc. Test công tắc nằm ở test_production_queue.py.
         if enabled:
             from backend.app import service_production_queue as _q
-            _q.set_enabled(store_fixture, item_id, True, "test")
+            _q.set_enabled(store_fixture, item_id, True, "test", force=True)
         store_fixture.execute(
             "UPDATE items SET status=?, updated_at=? WHERE id=?",
             (status, updated_at, item_id),

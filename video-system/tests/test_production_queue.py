@@ -34,7 +34,7 @@ def test_disabled_by_default(store_fixture, make_job):
 
 def test_enable_makes_job_active(store_fixture, make_job):
     job = make_job("bat-roi")
-    queue.set_enabled(store_fixture, job, True, "owner")
+    queue.set_enabled(store_fixture, job, True, "owner", force=True)
     assert queue.active_item(store_fixture) == job
     assert queue.may_dispatch(store_fixture, job) is True
 
@@ -42,8 +42,8 @@ def test_enable_makes_job_active(store_fixture, make_job):
 def test_two_enabled_jobs_run_one_at_a_time(store_fixture, make_job):
     a = make_job("job-a")
     b = make_job("job-b")
-    queue.set_enabled(store_fixture, a, True, "owner")
-    queue.set_enabled(store_fixture, b, True, "owner")
+    queue.set_enabled(store_fixture, a, True, "owner", force=True)
+    queue.set_enabled(store_fixture, b, True, "owner", force=True)
 
     assert queue.active_item(store_fixture) == a, "job bật trước phải chạy trước"
     assert queue.may_dispatch(store_fixture, b) is False, "job sau không được chen"
@@ -55,8 +55,8 @@ def test_two_enabled_jobs_run_one_at_a_time(store_fixture, make_job):
 def test_finished_job_lets_next_run(store_fixture, make_job):
     a = make_job("xong-a")
     b = make_job("xong-b")
-    queue.set_enabled(store_fixture, a, True, "owner")
-    queue.set_enabled(store_fixture, b, True, "owner")
+    queue.set_enabled(store_fixture, a, True, "owner", force=True)
+    queue.set_enabled(store_fixture, b, True, "owner", force=True)
 
     # giả lập job a xong: mọi shot có clip + 2 phiếu pass
     store_fixture.execute(
@@ -76,7 +76,7 @@ def test_finished_job_lets_next_run(store_fixture, make_job):
 
 def test_disable_removes_from_queue(store_fixture, make_job):
     job = make_job("tat-lai")
-    queue.set_enabled(store_fixture, job, True, "owner")
+    queue.set_enabled(store_fixture, job, True, "owner", force=True)
     queue.set_enabled(store_fixture, job, False, "owner")
     assert queue.active_item(store_fixture) is None
     assert queue.may_dispatch(store_fixture, job) is False
@@ -86,8 +86,24 @@ def test_completed_item_does_not_block_queue(store_fixture, make_job):
     """Job đã completed mà còn trong hàng đợi không được chặn job khác."""
     done = make_job("da-xong")
     live = make_job("dang-chay")
-    queue.set_enabled(store_fixture, done, True, "owner")
-    queue.set_enabled(store_fixture, live, True, "owner")
+    queue.set_enabled(store_fixture, done, True, "owner", force=True)
+    queue.set_enabled(store_fixture, live, True, "owner", force=True)
     store_fixture.execute("UPDATE items SET status='completed' WHERE id=?", (done,))
 
     assert queue.active_item(store_fixture) == live
+
+
+def test_enable_blocked_when_standard_not_met(store_fixture, make_job):
+    """Job không đạt chuẩn thì KHÔNG bật được — đây là cửa chặn tiền."""
+    job = make_job("chua-dat-chuan")
+    with pytest.raises(queue.QueueError) as e:
+        queue.set_enabled(store_fixture, job, True, "owner")
+    assert e.value.code == "standard_not_met"
+    assert e.value.status_code == 409
+    assert "Độ dài kịch bản" in e.value.message
+
+
+def test_force_bypasses_standard(store_fixture, make_job):
+    job = make_job("ep-bat")
+    queue.set_enabled(store_fixture, job, True, "owner", force=True)
+    assert queue.active_item(store_fixture) == job
