@@ -304,3 +304,43 @@ def test_clean_sentence_has_no_new_flags():
         {"narration": "America owes more than forty trillion dollars to its creditors.",
          "visual_prompt": "ok"}, planned_dur=3.0)
     assert [x["code"] for x in v] == []
+
+
+def test_draft_rubric_check_without_item(client, ingest):
+    """Chấm kịch bản nháp trước khi tạo job."""
+    r = client.post("/api/v1/script/rubric/check", headers=ingest, json={
+        "shots": [
+            {"index": 1, "narration": "America owes forty trillion dollars to its creditors.",
+             "visual_prompt": "wide shot, cold light", "shot_type": "scene"},
+            {"index": 2, "narration": "Too short.",
+             "visual_prompt": "x", "shot_type": "scene"},
+        ]})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["clean"] is False
+    # JSON đổi key int thành chuỗi — kiểm theo chuỗi.
+    assert "2" in body["violations"]
+    codes = [v["code"] for v in body["violations"]["2"]]
+    assert "TOO_SHORT" in codes, codes
+
+
+def test_draft_rubric_check_rejects_empty(client, ingest):
+    r = client.post("/api/v1/script/rubric/check", headers=ingest,
+                    json={"shots": []})
+    assert r.status_code == 422
+
+
+def test_draft_rubric_clean_script(client, ingest):
+    r = client.post("/api/v1/script/rubric/check", headers=ingest, json={
+        "shots": [
+            {"index": 1,
+             "narration": "America owes more than forty trillion dollars to its creditors today.",
+             "visual_prompt": "wide shot of the Treasury building at dusk",
+             "shot_type": "scene"},
+            {"index": 2,
+             "narration": "The interest alone costs more than the entire defence budget.",
+             "visual_prompt": "stacked coins beside a fighter jet silhouette",
+             "shot_type": "scene"},
+        ]})
+    assert r.status_code == 200
+    assert r.json()["blocking"] == 0, r.json()

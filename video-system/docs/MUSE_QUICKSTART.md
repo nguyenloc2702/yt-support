@@ -137,7 +137,15 @@ Server kiểm: nhân vật này có sheet đã duyệt chưa, và hash có khớ
 
 Xem trạng thái dàn: `GET /api/v1/todos/{item}/cast`
 
-## 3c. SỬA KỊCH BẢN — có chuẩn, không sửa theo cảm tính
+## 3c. VIẾT KỊCH BẢN — research trước, viết sau
+
+Agent viết kịch bản **phải đọc** `docs/SCRIPT_RESEARCH_GUIDE.md` trước khi bắt đầu:
+luật 2 nguồn cho mọi con số, 5 câu hỏi kiểm chứng, công thức hook 4 câu, số viết bằng chữ,
+độ dài 3.000–3.500 từ, và sổ nguồn (fact ledger) phải nộp kèm.
+
+Chấm nháp trước khi tạo job: `POST /api/v1/script/rubric/check` — sửa hết lỗi `hard` rồi mới nộp.
+
+## 3d. SỬA KỊCH BẢN — có chuẩn, không sửa theo cảm tính
 
 Muse nào cũng sửa được câu chữ. Nhưng **sửa → duyệt (2 phiếu) → dựng lại audio → mới đi tiếp**.
 

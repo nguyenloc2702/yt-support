@@ -2582,6 +2582,37 @@ def get_audio_rebuild_status(item_id: str, request: Request = None):
     return script_rev.rebuild_status(item_id)
 
 
+@app.post("/api/v1/script/rubric/check")
+async def post_script_rubric_check(request: Request):
+    """Chấm một kịch bản NHÁP trước khi tạo job.
+
+    Agent viết kịch bản cần biết mình sai chuẩn ở đâu trước khi nộp — nếu chỉ
+    chấm được sau khi đã tạo job thì mỗi lần sửa là một lần tạo job rác.
+    """
+    auth.require(request, "ingest")
+    try:
+        payload = await request.json()
+    except Exception:
+        raise ApiError(422, "Invalid JSON payload", "validation_error")
+    shots = (payload or {}).get("shots")
+    if not isinstance(shots, list) or not shots:
+        raise ApiError(422, "Cần `shots` là list không rỗng.", "validation_error")
+    rows = []
+    for i, s in enumerate(shots, start=1):
+        if not isinstance(s, dict):
+            raise ApiError(422, f"shots[{i}] phải là object.", "validation_error")
+        rows.append({
+            "index": int(s.get("index") or i),
+            "narration": s.get("narration") or "",
+            "visual_prompt": s.get("visual_prompt") or s.get("visual_prompt_clean") or "",
+            "shot_type": s.get("shot_type") or "scene",
+            "on_screen_text": s.get("on_screen_text"),
+            "audio_start_sec": s.get("audio_start_sec"),
+            "audio_end_sec": s.get("audio_end_sec"),
+        })
+    return script_rubric.lint_item(rows)
+
+
 @app.get("/api/v1/todos/{item_id}/script/rubric")
 def get_script_rubric(item_id: str, request: Request = None):
     """Chấm toàn bộ kịch bản theo rubric máy — chuẩn chung để sửa và chấm."""
