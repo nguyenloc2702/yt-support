@@ -33,11 +33,14 @@ script:
     value: 26
     required: true
     why: "TTS mất hơi, phụ đề tràn màn hình."
-  # Câu hỏi tu từ: 2,6/1000 từ ở Exploded Works, 8,8 ở Paper Billions.
+  # Câu hỏi tu từ. Đo 4 kênh: Exploded Works 2,6 · Think School 6,8 ·
+  # Paper Billions 8,8 · Graham 2,0. Ban đầu tôi đặt 7 — CHẶT HƠN cả kênh
+  # tham chiếu, tức là chặn một lối viết hợp lệ. Nâng lên 11: đủ rộng cho
+  # giọng kể dùng câu hỏi làm nhịp, vẫn bắt được kiểu "câu nào cũng hỏi".
   max_questions_per_1000:
-    value: 7
+    value: 11
     required: true
-    why: "Nhiều hơn 7 là giọng đọc sách giáo khoa, người xem đoán trước câu sau."
+    why: "Trên 11 câu hỏi/1000 từ là giọng đọc sách giáo khoa, người xem đoán trước câu sau."
   # Phải có ít nhất một tên riêng: người, nơi, tổ chức, con tàu.
   min_named_entities:
     value: 1
