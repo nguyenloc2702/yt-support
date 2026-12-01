@@ -268,3 +268,39 @@ def test_banned_term_is_advisory_and_brand_exempt():
     assert hits, "phải bắt được từ cấm thật"
     assert all(h["severity"] == "soft" for h in hits), "chỉ cảnh báo, không chặn"
     assert "BANNED_TERM" not in rubric.HARD_CODES
+
+
+def test_lowercase_after_period_is_blocking():
+    from backend.app import service_script_rubric as rubric
+    v = rubric.lint_shot(
+        {"narration": "It killed 70 million. about 3 percent of humanity.",
+         "visual_prompt": "ok"}, planned_dur=4.0)
+    codes = {x["code"]: x["severity"] for x in v}
+    assert codes.get("LOWERCASE_START") == "hard"
+    assert codes.get("DIGITS_IN_NARRATION") == "soft"
+
+
+def test_clean_sentence_has_no_new_flags():
+    from backend.app import service_script_rubric as rubric
+    v = rubric.lint_shot(
+        {"narration": "America owes more than forty trillion dollars to its creditors.",
+         "visual_prompt": "ok"}, planned_dur=3.0)
+    assert [x["code"] for x in v] == []
+
+
+def test_lowercase_after_period_is_blocking():
+    from backend.app import service_script_rubric as rubric
+    v = rubric.lint_shot(
+        {"narration": "It killed 70 million. about 3 percent of humanity.",
+         "visual_prompt": "ok"}, planned_dur=4.0)
+    codes = {x["code"]: x["severity"] for x in v}
+    assert codes.get("LOWERCASE_START") == "hard"
+    assert codes.get("DIGITS_IN_NARRATION") == "soft"
+
+
+def test_clean_sentence_has_no_new_flags():
+    from backend.app import service_script_rubric as rubric
+    v = rubric.lint_shot(
+        {"narration": "America owes more than forty trillion dollars to its creditors.",
+         "visual_prompt": "ok"}, planned_dur=3.0)
+    assert [x["code"] for x in v] == []

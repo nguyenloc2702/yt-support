@@ -19,12 +19,21 @@ HARD_CODES = frozenset({
     "TOO_SHORT", "TOO_LONG", "SENTENCE_TOO_LONG", "WPS_MISMATCH",
     "EMPTY_VISUAL", "ON_SCREEN_RULE", "DUPLICATE_NARRATION",
     "EMPTY_NARRATION",
+    # Đo 2026-12-01 trên video chuẩn cùng ngách (Paper Billions, 362k view):
+    # câu mở đầu bằng chữ thường sau dấu chấm là lỗi gõ, TTS vẫn đọc nhưng
+    # phụ đề sai và người duyệt mất tin. Bắt được trong script thật của mình:
+    # "...70 to 85 million. about 3 percent of humanity."
+    "LOWERCASE_START",
 })
 
 # Mã lỗi NGƯỜI chấm — chủ quan nhưng phải có bằng chứng.
 SOFT_CODES = frozenset({
     "FACT_WRONG", "OFF_TOPIC", "TONE_OFF", "REDUNDANT",
     "UNCLEAR_REFERENT", "WEAK_HOOK",
+    # Số viết bằng chữ số: TTS đọc được nhưng dễ sai (1998, $5, 3.5%) và không
+    # khớp cách kênh chuẩn làm — họ viết "forty trillion", đo được 0,3 chữ số
+    # trên 1000 từ so với 26,8 ở script của mình. Cảnh báo, không chặn.
+    "DIGITS_IN_NARRATION",
     # BANNED_TERM là CẢNH BÁO, không chặn: `style_lock_v3.yaml` còn là stub
     # (status STUB_NO_GENERATION_ALLOWED) nên danh sách từ cấm chưa phải chuẩn
     # cuối. Chặn bằng một danh sách nháp là chặn oan.
@@ -135,6 +144,18 @@ def lint_shot(shot: dict, *, planned_dur: float | None = None,
         out.append({"code": "ON_SCREEN_RULE", "severity": "hard",
                     "detail": f"on_screen_text chỉ dùng cho shot quote/diagram, "
                               f"shot này là '{st}'."})
+
+    if narr:
+        # Câu sau dấu chấm phải viết hoa — lỗi gõ, không phải phong cách.
+        for m in re.finditer(r"[.!?]\s+([a-z])", narr):
+            out.append({"code": "LOWERCASE_START", "severity": "hard",
+                        "detail": f"Sau dấu chấm là chữ thường: '…{narr[max(0, m.start()-24):m.end()+18]}'"})
+            break
+        digits = re.findall(r"\b\d[\d,.]*\s*(?:%|percent|million|billion|trillion)?", narr)
+        if digits:
+            out.append({"code": "DIGITS_IN_NARRATION", "severity": "soft",
+                        "detail": f"Có {len(digits)} số viết bằng chữ số (vd '{digits[0]}'). "
+                                  "Kênh chuẩn viết thành chữ: 'forty trillion'."})
 
     if all_narrations:
         same = sum(1 for x in all_narrations if narration_hash(x) == narration_hash(narr))
