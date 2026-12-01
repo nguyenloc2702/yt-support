@@ -524,3 +524,49 @@ def test_visual_rubric_passes_varied_prompts():
         })
     r = rubric.lint_visual(shots)
     assert r["blocking"] == 0, r
+
+
+def test_visual_score_punishes_iss_pattern():
+    """Job ISS: 62% wide, 0 diagram, 0 cutaway, 2 palette → điểm thấp."""
+    from backend.app import service_script_rubric as rubric
+    shots = []
+    for i in range(1, 61):
+        shots.append({
+            "index": i, "shot_type": "scene",
+            "narration": f"The station reached {420 + i} tonnes.",
+            "visual_prompt": (f"Stylized 3D animated film still. warm amber palette. "
+                              f"wide establishing shot. the module. Camera: slow drift left."),
+        })
+    r = rubric.score_visual(shots)
+    assert r["score"] < 40, r
+    assert r["grade"] in {"D", "F"}
+    assert any("wide" in f for f in r["fixes"])
+    assert any("diagram" in f for f in r["fixes"])
+
+
+def test_visual_score_rewards_instrument_heavy_prompts():
+    """Mô phỏng Exploded Works: dụng cụ, hình cắt, số trên hình, người trong khung."""
+    from backend.app import service_script_rubric as rubric
+    sizes = ["close detail shot", "medium shot", "insert shot", "close detail shot",
+             "wide establishing shot", "medium shot", "close detail shot", "insert shot",
+             "medium shot", "close detail shot"]
+    cams = ["static", "slow push-in", "handheld drift", "static", "slow pull-out",
+            "rack focus", "static", "whip pan", "slow push-in", "static"]
+    pals = ["cool teal palette", "warm amber palette", "cold steel palette",
+            "sodium orange palette"]
+    shots = []
+    for i in range(60):
+        subject = ("a cutaway of the stator with copper bars in slots, a gauge reads 59.69"
+                   if i % 5 == 0 else
+                   "an operator in a hard hat checks the sync panel, two lamps lit"
+                   if i % 7 == 0 else
+                   "a copper bar close detail, machined surface")
+        shots.append({
+            "index": i + 1,
+            "shot_type": "diagram" if i % 6 == 0 else "scene",
+            "narration": "The stator holds the field steady at sixty hertz.",
+            "on_screen_text": "59.69 Hz" if i % 6 == 0 else "",
+            "visual_prompt": f"{pals[i % 4]}. {sizes[i % 10]}. {subject}. Camera: {cams[i % 10]}.",
+        })
+    r = rubric.score_visual(shots)
+    assert r["score"] >= 70, r

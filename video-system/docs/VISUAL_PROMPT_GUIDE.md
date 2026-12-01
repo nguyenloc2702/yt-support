@@ -128,3 +128,69 @@ nhưng **không prompt nào nói khung hình này làm người xem cảm thấy
 - [ ] Beat số liệu có diagram + `on_screen_text`
 - [ ] Prompt không mở bằng câu style giống hệt shot trước
 - [ ] Mỗi prompt có đủ 4 câu: chủ thể / cỡ cảnh / máy quay / cảm xúc
+
+---
+
+# Chuẩn "hình mang thông tin" — học từ Exploded Works
+
+Đo video **"How Electricity Actually Works"** (Exploded Works · 307.740 view / 7 ngày · 30,4 phút):
+
+| Chỉ số | Exploded Works | Job ISS của mình |
+|---|---|---|
+| LUFS | −14,18 | −16,16 |
+| WPM | 163 | 154 |
+| Câu TB | 11,7 từ | ~11 |
+| Câu hỏi / 1000 từ | **2,6** | ~24% beat có câu hỏi |
+| Shot diagram | **rất nhiều** | **0** |
+
+Nhưng khác biệt thật không nằm ở mấy số đó. Nó nằm ở **mỗi khung hình chứa một thông tin
+mà lời không nói lại**:
+
+| Mốc | Lời nói | Hình cho thấy |
+|---|---|---|
+| 0:45 | *"when that number started to slip"* | bản đồ Texas + **đồng hồ 59.69 Hz** |
+| 2:00 | *"the stator, packed with copper bars laid in slots"* | **hình cắt** stator, thấy từng thanh đồng trong rãnh |
+| 5:00 | *"two lamps beside it show when the two are swinging together"* | **cận cảnh synchroscope**, nhãn SLOW/FAST, 2 đèn SYNC |
+
+Ba khung đó dạy người xem một thứ họ **không thể nghe ra**. Đó là lý do video "dễ hình dung".
+
+## Ba luật mới (bắt buộc)
+
+### Luật 8 — Dụng cụ thay cho phong cảnh
+
+Khi lời nói đến **một con số, một ngưỡng, một trạng thái**, khung hình phải là **dụng cụ đo
+được**: đồng hồ, đèn báo, bảng điều khiển, màn hình đọc số.
+
+> Không dùng: *"the control room, tense"*
+> Dùng: *"close-up of a frequency gauge, needle falling past 59.7, red arc marked 59.5"*
+
+### Luật 9 — Hình cắt cho cơ chế
+
+Khi lời nói đến **cách một thứ hoạt động bên trong**, khung hình phải là hình cắt:
+`cutaway`, `cross-section`, `exploded view`, `see-through`, `blueprint`.
+
+Job ISS: 0 hình cắt trong 385 shot. Vì thế 13 phút chỉ thấy vỏ ngoài module — người xem
+không hiểu cơ chế nào cả, chỉ thấy đồ vật.
+
+### Luật 10 — Số phải nằm trên khung
+
+Số liệu đặt vào `on_screen_text`, hiện như **một phần của thế giới** (nhãn trên máy, số trên
+đồng hồ), không phải chữ overlay.
+
+## Thang điểm 100
+
+`GET /api/v1/todos/{item}/visual/rubric` trả `score` + `breakdown`:
+
+| Mục | Điểm | Đạt khi |
+|---|---|---|
+| **Mang thông tin** | **25** | có diagram, hình cắt, dụng cụ, số trên khung |
+| Cỡ cảnh | 20 | wide ≤30%, close/insert ≥25% |
+| Nhịp máy quay | 15 | static ≥15%, ≥4 kiểu |
+| Người trong khung | 15 | ≥15% shot có người/bàn tay/mặt |
+| Palette theo chương | 15 | ≥4 palette (video dài) |
+| Không lặp khuôn | 10 | <20% prompt mở giống nhau |
+
+Xếp loại: **A ≥85** · B ≥70 · C ≥55 · D ≥40 · F <40.
+
+Mục "mang thông tin" nặng nhất (25 điểm) vì đó chính là thứ làm video dễ hiểu — và là thứ
+job ISS thiếu hoàn toàn.

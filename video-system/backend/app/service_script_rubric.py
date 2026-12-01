@@ -351,3 +351,110 @@ def lint_visual(shots: list[dict]) -> dict:
             "stats": {"shots": n, "wide_ratio": round(wide_ratio, 2),
                       "static_ratio": round(static_ratio, 2),
                       "palettes": sorted(palettes), "diagram": diagram}}
+
+
+# --- THANG ĐIỂM 100 cho bộ prompt ảnh --------------------------------------
+# Học từ "How Electricity Actually Works" (Exploded Works, 307k view / 7 ngày):
+# mỗi khung là một DỤNG CỤ hoặc một hình cắt mà lời vừa gọi tên. Đo được:
+#   - khung 45s: bản đồ Texas + đồng hồ 59.69 Hz (đúng câu "that number started to slip")
+#   - khung 120s: hình cắt stator, thấy thanh đồng trong rãnh (đúng "copper bars laid in slots")
+#   - khung 300s: cận cảnh synchroscope có nhãn SLOW/FAST + 2 đèn SYNC
+# Tức là: hình MANG THÔNG TIN, không phải hình minh hoạ bầu không khí.
+
+SCORE_WEIGHTS = {
+    "co_canh": 20,        # phân bổ cỡ cảnh
+    "nhip_may_quay": 15,  # static + đa dạng kiểu
+    "mang_thong_tin": 25, # diagram / số trên hình / hình cắt
+    "nguoi_trong_khung": 15,
+    "palette_chuong": 15,
+    "khong_lap_khuon": 10,
+}
+
+_CUTAWAY = r"cutaway|cross[- ]?section|exploded|see[- ]through|transparent|inside the|cut open|schematic|blueprint"
+_INSTRUMENT = r"gauge|dial|meter|readout|display|panel|label|scale|indicator|screen"
+
+
+def score_visual(shots: list[dict]) -> dict:
+    """Chấm 0-100 cho bộ prompt ảnh. Trả điểm từng mục + việc cần sửa."""
+    rows = [s for s in shots if (s.get("visual_prompt") or "").strip()]
+    if not rows:
+        return {"score": 0, "grade": "F", "breakdown": {}, "fixes": ["Không có prompt nào."]}
+
+    n = len(rows)
+    prompts = [s["visual_prompt"].lower() for s in rows]
+    sizes = [_size_of(p) for p in prompts]
+    cams = [_camera_of(p) for p in prompts]
+    fixes: list[str] = []
+    bd: dict[str, int] = {}
+
+    # 1. Cỡ cảnh (20)
+    wide = sizes.count("wide") / n
+    close = sum(sizes.count(k) for k in ("close",)) / n
+    pts = 20
+    if wide > 0.30:
+        pts -= min(12, int((wide - 0.30) * 40))
+        fixes.append(f"Giảm wide từ {wide*100:.0f}% xuống ≤30%.")
+    if close < 0.25:
+        pts -= 6
+        fixes.append(f"Tăng close/insert/macro lên ≥25% (đang {close*100:.0f}%).")
+    bd["co_canh"] = max(0, pts)
+
+    # 2. Nhịp máy quay (15)
+    static = cams.count("static") / n
+    kinds = len({c for c in cams if c != "none"})
+    pts = 15
+    if static < 0.15:
+        pts -= 8
+        fixes.append(f"Thêm shot đứng yên: static ≥15% (đang {static*100:.0f}%).")
+    if kinds < 4:
+        pts -= 5
+        fixes.append(f"Đa dạng máy quay: cần ≥4 kiểu (đang {kinds}).")
+    bd["nhip_may_quay"] = max(0, pts)
+
+    # 3. Mang thông tin (25) — mục nặng nhất
+    diagram = sum(1 for s in rows if (s.get("shot_type") or "") == "diagram")
+    cutaway = sum(1 for p in prompts if re.search(_CUTAWAY, p))
+    instrument = sum(1 for p in prompts if re.search(_INSTRUMENT, p))
+    on_screen = sum(1 for s in rows if (s.get("on_screen_text") or "").strip())
+    info = (min(diagram / max(1, n * 0.15), 1) * 10
+            + min(cutaway / max(1, n * 0.10), 1) * 7
+            + min(instrument / max(1, n * 0.15), 1) * 5
+            + min(on_screen / max(1, n * 0.10), 1) * 3)
+    bd["mang_thong_tin"] = int(round(min(25, info)))
+    if diagram == 0:
+        fixes.append("Thêm shot diagram: số/khái niệm phải có hình riêng.")
+    if cutaway == 0:
+        fixes.append("Thêm hình cắt (cutaway/cross-section) cho cơ chế bên trong.")
+    if on_screen == 0:
+        fixes.append("Đặt số liệu vào on_screen_text để hiện trên khung.")
+
+    # 4. Người trong khung (15)
+    people = sum(1 for p in prompts if re.search(r"\b(man|woman|person|astronaut|worker|operator|engineer|hand|face|figure)s?\b", p))
+    ratio = people / n
+    bd["nguoi_trong_khung"] = int(round(min(15, (ratio / 0.20) * 15)))
+    if ratio < 0.15:
+        fixes.append(f"Thêm người/bàn tay vào khung: ≥15% shot (đang {ratio*100:.0f}%).")
+
+    # 5. Palette theo chương (15)
+    pals = {m.lower() for p in prompts for m in re.findall(r"([a-z][a-z \-]{3,40}palette)", p)}
+    need = 4 if n >= 60 else 3
+    bd["palette_chuong"] = int(round(min(15, len(pals) / need * 15)))
+    if len(pals) < need:
+        fixes.append(f"Đổi palette theo chương: cần ≥{need} (đang {len(pals)}).")
+
+    # 6. Không lặp khuôn (10)
+    prefixes = [p[:60] for p in prompts]
+    top = max((prefixes.count(x) for x in set(prefixes)), default=0)
+    repeat = top / n
+    bd["khong_lap_khuon"] = 10 if repeat < 0.2 else max(0, int(10 - (repeat - 0.2) * 25))
+    if repeat >= 0.5:
+        fixes.append(f"{repeat*100:.0f}% prompt mở bằng cùng một câu — bỏ câu style khỏi prompt.")
+
+    total = sum(bd.values())
+    grade = ("A" if total >= 85 else "B" if total >= 70 else
+             "C" if total >= 55 else "D" if total >= 40 else "F")
+    return {"score": total, "grade": grade, "breakdown": bd, "fixes": fixes[:6],
+            "stats": {"shots": n, "wide_ratio": round(wide, 2),
+                      "static_ratio": round(static, 2), "diagram": diagram,
+                      "cutaway": cutaway, "on_screen": on_screen,
+                      "people_ratio": round(ratio, 2), "palettes": len(pals)}}

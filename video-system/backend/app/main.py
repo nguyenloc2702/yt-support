@@ -2658,7 +2658,8 @@ def get_visual_rubric(item_id: str, request: Request = None):
     shots = store.query(
         "SELECT index_num, shot_type, narration, visual_prompt FROM shots "
         "WHERE item_id=? AND status != 'superseded' ORDER BY index_num ASC", (item_id,))
-    return script_rubric.lint_visual([dict(r) for r in shots])
+    rows = [dict(r) for r in shots]
+    return {**script_rubric.lint_visual(rows), "score": script_rubric.score_visual(rows)}
 
 
 @app.post("/api/v1/script/rubric/check")
