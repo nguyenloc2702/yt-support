@@ -43,7 +43,11 @@ SOFT_CODES = frozenset({
 MIN_WORDS = 4
 MAX_WORDS = 45
 MAX_SENTENCE_WORDS = 26
-WPS_TOLERANCE = 0.35      # lệch >35% giữa độ dài câu và độ dài shot
+# Lệch nhịp: 35% là quá nhạy vì khoảng nghỉ chiếm tỉ lệ khác nhau ở mỗi shot
+# (shot ít câu có ít khoảng nghỉ ⇒ nhịp đo được cao hơn). Chỉ báo khi lệch
+# vừa lớn về tỉ lệ VÀ lớn về thời gian tuyệt đối.
+WPS_TOLERANCE = 0.60
+WPS_MIN_ABS_DIFF_SEC = 2.5
 DUR_TOLERANCE_SEC = 0.15
 
 
@@ -123,7 +127,7 @@ def lint_shot(shot: dict, *, planned_dur: float | None = None,
             rate = wps or words_per_sec()
             expected = n / rate
             drift = abs(expected - planned_dur) / planned_dur
-            if drift > WPS_TOLERANCE:
+            if drift > WPS_TOLERANCE and abs(expected - planned_dur) > WPS_MIN_ABS_DIFF_SEC:
                 out.append({
                     "code": "WPS_MISMATCH", "severity": "hard",
                     "detail": f"{n} từ ≈ {expected:.1f}s nhưng shot dài {planned_dur:.1f}s "
