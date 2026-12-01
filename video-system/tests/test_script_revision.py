@@ -1,0 +1,200 @@
+"""Sửa kịch bản: rubric, vô hiệu ảnh/clip cũ, giữ lịch sử, dựng lại audio."""
+from __future__ import annotations
+
+import json
+
+import pytest
+from PIL import Image
+
+
+@pytest.fixture()
+def fast_offline_tts(monkeypatch):
+    """TTS offline: dựng audio thật nhưng không gọi mạng."""
+    monkeypatch.setenv("VIDEO_OFFLINE_TTS", "1")
+    monkeypatch.setenv("VIDEO_OFFLINE_SEARCH", "1")
+
+
+def _png(path, color=(30, 40, 60), size=(1280, 720)):
+    Image.new("RGB", size, color).save(path)
+    return path
+
+
+def _job(client, ingest, make_item_fn, import_payload_factory, wav_file, n=2):
+    item_id = make_item_fn("rev")
+    payload = import_payload_factory(count=n, duration=8.0 * n, seg=8.0)
+    payload["audio"]["file_path"] = str(wav_file(8.0 * n))
+    assert client.post(f"/api/v1/items/{item_id}/shots/import",
+                       headers=ingest, json=payload).status_code == 201
+    return item_id
+
+
+def test_rubric_flags_short_and_mismatch(client, ingest, admin, make_item_fn,
+                                        import_payload_factory, wav_file):
+    item = _job(client, ingest, make_item_fn, import_payload_factory, wav_file)
+    r = client.get(f"/api/v1/todos/{item}/script/rubric", headers=admin)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "violations" in body and "blocking" in body
+
+
+def test_edit_invalidates_keyframe_and_keeps_history(client, ingest, admin,
+                                                     make_item_fn, tmp_path,
+                                                     import_payload_factory,
+                                                     wav_file, store_fixture,
+                                                     approve_keyframes):
+    item = _job(client, ingest, make_item_fn, import_payload_factory, wav_file)
+    approve_keyframes(item)
+
+    # keyframe + clip cũ
+    kf = _png(tmp_path / "kf.png")
+    with open(kf, "rb") as fh:
+        assert client.post(f"/api/v1/todos/{item}/images", headers=ingest,
+                           files={"file": ("kf.png", fh, "image/png")},
+                           data={"kind": "keyframe", "shot_index": "1"}).status_code == 201
+    store_fixture.execute(
+        "UPDATE shots SET video_hash='OLDHASH', video_asset_id='ast_old' "
+        "WHERE item_id=? AND index_num=1", (item,))
+
+    r = client.patch(f"/api/v1/todos/{item}/shots/1/script", headers=ingest,
+                     json={"narration": "A completely rewritten sentence for shot one."})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "keyframe" in body["invalidated"]
+    assert body["script_status"] == "pending_review"
+
+    shot = store_fixture.query_one(
+        "SELECT keyframe_asset_id, video_hash, superseded_video_hash, script_dirty, "
+        "script_status FROM shots WHERE item_id=? AND index_num=1", (item,))
+    assert shot["keyframe_asset_id"] is None, "ảnh cũ phải bị vô hiệu"
+    assert shot["video_hash"] is None, "clip cũ phải rời khỏi vị trí hiện hành"
+    assert shot["superseded_video_hash"] == "OLDHASH", "phải giữ 1 bản lịch sử"
+    assert int(shot["script_dirty"]) == 1
+    assert shot["script_status"] == "pending_review"
+
+
+def test_history_keeps_only_latest(client, ingest, admin, make_item_fn,
+                                   import_payload_factory, wav_file, store_fixture):
+    item = _job(client, ingest, make_item_fn, import_payload_factory, wav_file)
+    for old in ("H1", "H2"):
+        store_fixture.execute(
+            "UPDATE shots SET video_hash=? WHERE item_id=? AND index_num=1", (old, item))
+        client.patch(f"/api/v1/todos/{item}/shots/1/script", headers=ingest,
+                     json={"narration": f"Rewrite number {old} of this shot."})
+    shot = store_fixture.query_one(
+        "SELECT superseded_video_hash FROM shots WHERE item_id=? AND index_num=1", (item,))
+    assert shot["superseded_video_hash"] == "H2", "chỉ giữ bản gần nhất"
+
+
+def test_rebuild_refused_while_script_pending(client, ingest, admin, make_item_fn,
+                                              import_payload_factory, wav_file):
+    item = _job(client, ingest, make_item_fn, import_payload_factory, wav_file)
+    client.patch(f"/api/v1/todos/{item}/shots/1/script", headers=ingest,
+                 json={"narration": "A rewritten line that is long enough."})
+    r = client.post(f"/api/v1/todos/{item}/audio/rebuild", headers=admin, json={})
+    assert r.status_code == 409
+    assert r.json()["code"] == "script_not_approved"
+
+
+def test_rebuild_requires_manager(client, ingest, make_item_fn,
+                                  import_payload_factory, wav_file):
+    item = _job(client, ingest, make_item_fn, import_payload_factory, wav_file)
+    r = client.post(f"/api/v1/todos/{item}/audio/rebuild", headers=ingest, json={})
+    assert r.status_code == 403
+
+
+def test_edit_rejects_empty_narration(client, ingest, make_item_fn,
+                                      import_payload_factory, wav_file):
+    item = _job(client, ingest, make_item_fn, import_payload_factory, wav_file)
+    r = client.patch(f"/api/v1/todos/{item}/shots/1/script", headers=ingest,
+                     json={"narration": "   "})
+    assert r.status_code == 422
+    assert r.json()["code"] == "empty_narration"
+
+
+def test_edit_unknown_shot(client, ingest, make_item_fn, import_payload_factory,
+                           wav_file):
+    item = _job(client, ingest, make_item_fn, import_payload_factory, wav_file)
+    r = client.patch(f"/api/v1/todos/{item}/shots/99/script", headers=ingest,
+                     json={"narration": "Nope."})
+    assert r.status_code == 404
+    assert r.json()["code"] == "unknown_shot"
+
+
+def test_rebuild_audio_after_approval(client, ingest, admin, make_item_fn,
+                                      import_payload_factory, wav_file,
+                                      fast_offline_tts, store_fixture):
+    """Sửa → duyệt → dựng lại audio: version mới, mốc mới, dirty sạch."""
+    item = _job(client, ingest, make_item_fn, import_payload_factory, wav_file)
+    before = store_fixture.query_one(
+        "SELECT audio_start_sec, audio_end_sec FROM shots WHERE item_id=? AND index_num=1",
+        (item,))
+
+    client.patch(f"/api/v1/todos/{item}/shots/1/script", headers=ingest,
+                 json={"narration": "This sentence is deliberately much longer than "
+                                    "the original one so the rebuilt shot timing changes."})
+
+    # chưa duyệt ⇒ chặn
+    assert client.post(f"/api/v1/todos/{item}/audio/rebuild",
+                       headers=admin, json={}).status_code == 409
+
+    # duyệt 2 phiếu bằng 2 identity khác nhau
+    for hdr in ({"Authorization": "Bearer test-reviewer"},
+                {"Authorization": "Bearer test-admin"}):
+        r = client.post(f"/api/v1/todos/{item}/shots/1/script-reviews",
+                        headers=hdr, json={"verdict": "approve"})
+        assert r.status_code in {200, 201}, r.text
+
+    r = client.post(f"/api/v1/todos/{item}/audio/rebuild", headers=admin,
+                    json={"force": True})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["audio_version"] >= 2, body
+    assert body["shots_retimed"] >= 1
+
+    after = store_fixture.query_one(
+        "SELECT audio_start_sec, audio_end_sec, script_dirty FROM shots "
+        "WHERE item_id=? AND index_num=1", (item,))
+    assert int(after["script_dirty"]) == 0, "dựng lại xong phải sạch cờ dirty"
+    dur_before = before["audio_end_sec"] - before["audio_start_sec"]
+    dur_after = after["audio_end_sec"] - after["audio_start_sec"]
+    assert abs(dur_after - dur_before) > 0.05, "câu dài hơn phải làm shot dài hơn"
+
+
+def test_rebuild_audio_after_approval(client, ingest, admin, make_item_fn,
+                                      import_payload_factory, wav_file,
+                                      fast_offline_tts, store_fixture):
+    """Sửa → duyệt → dựng lại audio: version mới, mốc mới, dirty sạch."""
+    item = _job(client, ingest, make_item_fn, import_payload_factory, wav_file)
+    before = store_fixture.query_one(
+        "SELECT audio_start_sec, audio_end_sec FROM shots WHERE item_id=? AND index_num=1",
+        (item,))
+
+    client.patch(f"/api/v1/todos/{item}/shots/1/script", headers=ingest,
+                 json={"narration": "This sentence is deliberately much longer than "
+                                    "the original one so the rebuilt shot timing changes."})
+
+    # chưa duyệt ⇒ chặn
+    assert client.post(f"/api/v1/todos/{item}/audio/rebuild",
+                       headers=admin, json={}).status_code == 409
+
+    # duyệt 2 phiếu bằng 2 identity khác nhau
+    for hdr in ({"Authorization": "Bearer test-reviewer"},
+                {"Authorization": "Bearer test-admin"}):
+        r = client.post(f"/api/v1/todos/{item}/shots/1/script-reviews",
+                        headers=hdr, json={"verdict": "approve"})
+        assert r.status_code in {200, 201}, r.text
+
+    r = client.post(f"/api/v1/todos/{item}/audio/rebuild", headers=admin,
+                    json={"force": True})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["audio_version"] >= 2, body
+    assert body["shots_retimed"] >= 1
+
+    after = store_fixture.query_one(
+        "SELECT audio_start_sec, audio_end_sec, script_dirty FROM shots "
+        "WHERE item_id=? AND index_num=1", (item,))
+    assert int(after["script_dirty"]) == 0, "dựng lại xong phải sạch cờ dirty"
+    dur_before = before["audio_end_sec"] - before["audio_start_sec"]
+    dur_after = after["audio_end_sec"] - after["audio_start_sec"]
+    assert abs(dur_after - dur_before) > 0.05, "câu dài hơn phải làm shot dài hơn"

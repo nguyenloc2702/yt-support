@@ -137,6 +137,51 @@ Server kiểm: nhân vật này có sheet đã duyệt chưa, và hash có khớ
 
 Xem trạng thái dàn: `GET /api/v1/todos/{item}/cast`
 
+## 3c. SỬA KỊCH BẢN — có chuẩn, không sửa theo cảm tính
+
+Muse nào cũng sửa được câu chữ. Nhưng **sửa → duyệt (2 phiếu) → dựng lại audio → mới đi tiếp**.
+
+### Chuẩn để vịn vào (máy chấm, không phải ý kiến)
+
+Chấm cả job: `GET /api/v1/todos/{item}/script/rubric`
+
+| Mã | Máy chặn khi | Ngưỡng lấy từ đâu |
+|---|---|---|
+| `TOO_SHORT` | dưới 4 từ | shot quá ngắn, TTS ra tiếng cụt |
+| `TOO_LONG` | trên 45 từ | nên tách hai shot |
+| `SENTENCE_TOO_LONG` | câu > 26 từ | TTS mất hơi |
+| `WPS_MISMATCH` | số từ ÷ 2.85 lệch >35% so với độ dài shot | `audio_config.yaml` |
+| `EMPTY_VISUAL` | thiếu visual_prompt | — |
+| `BANNED_TERM` | prompt chứa từ style bị cấm | `style_lock_v3.yaml` |
+| `ON_SCREEN_RULE` | on_screen_text ở shot không phải quote/diagram | — |
+| `DUPLICATE_NARRATION` | trùng câu với shot khác | — |
+
+Con số `2.85 từ/giây` là nhịp đọc đã calib của hệ (`rate -14%`), **không tự đoán lại**.
+
+### Sửa một shot
+
+```bash
+curl -s -X PATCH -H "$H" -H "Content-Type: application/json" \
+  -d '{"narration":"The station has a death date. Nobody will say it aloud."}' \
+  "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/shots/5/script"
+```
+
+Sửa xong:
+- shot về `pending_review`, cần **2 phiếu duyệt** (cổng duyệt tự bật)
+- **keyframe + clip cũ bị vô hiệu** (chúng vẽ cho câu cũ)
+- clip cũ được **giữ 1 bản gần nhất** làm lịch sử, không xoá
+
+### Dựng lại audio (sau khi duyệt xong)
+
+```bash
+curl -s -X POST -H "$H" -H "Content-Type: application/json" -d '{}' \
+  "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/audio/rebuild"
+```
+
+Chỉ owner gọi được. Dựng lại **toàn bộ track** bằng đúng pipeline chuẩn (rate, gộp cụm 16 từ, strip_commas, pause 0.24/0.26/2.20) — không phải chỉ kéo nhanh chậm file cũ. Tạo **audio version mới**, giữ bản cũ để quay lại.
+
+Từ chối khi: còn shot chưa duyệt (`409 script_not_approved`), có muse đang giữ shot (`409 active_claims`), job đang ráp (`409 job_assembling`).
+
 ## 4. Bốn điều cấm
 
 1. **Không tự duyệt thứ mình làm** — ảnh mình vẽ, clip mình gen. Server trả `403 self_review` và cũng không giao lại cho bạn.

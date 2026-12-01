@@ -853,6 +853,16 @@ _SHOT_MIGRATION_COLS = [
     # ảnh thật nào. Đây là thứ biến "trông có giống không" thành phép so hash.
     ("keyframe_character_hashes", "TEXT"),
     ("keyframe_reference_ids", "TEXT"),
+    # Sửa kịch bản: hash câu chữ để biết đã đổi chưa, và cờ dirty để chặn
+    # bước sau cho tới khi audio được dựng lại.
+    ("narration_hash", "TEXT"),
+    ("script_dirty", "INTEGER DEFAULT 0"),
+    ("script_revision", "INTEGER DEFAULT 0"),
+    # Giữ ĐÚNG MỘT bản clip cũ làm lịch sử khi shot bị vẽ lại (owner chốt:
+    # giữ 1 bản gần nhất, không xoá — để còn so và quay lại nếu bản mới dở hơn).
+    ("superseded_video_hash", "TEXT"),
+    ("superseded_video_asset_id", "TEXT"),
+    ("superseded_at", "REAL"),
     ("keyframe_claim_lease_until", "REAL"),
     # B1: soft-claim lease cho đường review (tách khỏi claimed_by = claim gen
     # shot đỏ — hai ngữ nghĩa khác nhau, không dùng chung cột).

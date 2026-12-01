@@ -31,6 +31,8 @@ from . import service_muse_presence as presence
 from . import service_muse_alert as muse_alert
 from . import service_auto_assemble as auto_assemble
 from . import service_cast as cast_svc
+from . import service_script_revision as script_rev
+from . import service_script_rubric as script_rubric
 from . import service_keyframe as keyframe_gate
 from . import service_work_dispatch as work_dispatch
 from . import service_rate_limit as ratelimit
@@ -2524,6 +2526,62 @@ def update_single_todo_shot_check(
         raise HTTPException(404, "todo item not found")
     except ValueError as e:
         raise HTTPException(422, str(e))
+
+
+@app.patch("/api/v1/todos/{item_id}/shots/{shot_index}/script")
+async def patch_shot_script(item_id: str, shot_index: int, request: Request):
+    """Sửa câu chữ / prompt của một shot.
+
+    Mọi muse đều sửa được, nhưng sửa xong shot về `pending_review` và phải qua
+    2 phiếu duyệt trước khi audio được dựng lại — sửa mà không ai xem là sửa
+    theo cảm tính.
+    """
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        raise ApiError(422, "Invalid JSON payload", "validation_error")
+    if not isinstance(payload, dict):
+        raise ApiError(422, "Body phải là JSON object.", "validation_error")
+    _rate_guard(caller, "review")
+    try:
+        return await run_in_threadpool(
+            script_rev.edit_shot, store, item_id, shot_index, payload, caller)
+    except script_rev.RevisionError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.post("/api/v1/todos/{item_id}/audio/rebuild")
+async def post_audio_rebuild(item_id: str, request: Request):
+    """Dựng lại audio từ câu chữ hiện tại, đúng chuẩn audio_config.yaml."""
+    auth.require(request, "manager")
+    caller, _ = auth.identity_for(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    try:
+        return await run_in_threadpool(
+            script_rev.apply_audio, store, item_id, actor=caller,
+            voice=payload.get("voice"), bgm_enabled=payload.get("bgm_enabled"),
+            force=bool(payload.get("force")))
+    except script_rev.RevisionError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.get("/api/v1/todos/{item_id}/script/rubric")
+def get_script_rubric(item_id: str, request: Request = None):
+    """Chấm toàn bộ kịch bản theo rubric máy — chuẩn chung để sửa và chấm."""
+    auth.require(request, "read")
+    shots = store.query(
+        "SELECT index_num, shot_type, narration, visual_prompt, on_screen_text, "
+        "audio_start_sec, audio_end_sec FROM shots WHERE item_id=? "
+        "AND status != 'superseded' ORDER BY index_num ASC", (item_id,))
+    rows = [dict(s) for s in shots]
+    return script_rubric.lint_item(rows)
 
 
 @app.post("/api/v1/todos/{item_id}/confirm-assemble")
