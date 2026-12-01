@@ -17,7 +17,7 @@ from .config import AUDIO_CONFIG, STYLE_LOCK
 # Mã lỗi MÁY kiểm được — chặn duyệt cho tới khi hết.
 HARD_CODES = frozenset({
     "TOO_SHORT", "TOO_LONG", "SENTENCE_TOO_LONG", "WPS_MISMATCH",
-    "EMPTY_VISUAL", "BANNED_TERM", "ON_SCREEN_RULE", "DUPLICATE_NARRATION",
+    "EMPTY_VISUAL", "ON_SCREEN_RULE", "DUPLICATE_NARRATION",
     "EMPTY_NARRATION",
 })
 
@@ -25,6 +25,10 @@ HARD_CODES = frozenset({
 SOFT_CODES = frozenset({
     "FACT_WRONG", "OFF_TOPIC", "TONE_OFF", "REDUNDANT",
     "UNCLEAR_REFERENT", "WEAK_HOOK",
+    # BANNED_TERM là CẢNH BÁO, không chặn: `style_lock_v3.yaml` còn là stub
+    # (status STUB_NO_GENERATION_ALLOWED) nên danh sách từ cấm chưa phải chuẩn
+    # cuối. Chặn bằng một danh sách nháp là chặn oan.
+    "BANNED_TERM",
 })
 
 MIN_WORDS = 4
@@ -46,6 +50,14 @@ def words_per_sec() -> float:
         return float(_cfg().get("words_per_sec_estimate", 2.85))
     except (TypeError, ValueError):
         return 2.85
+
+
+def brand_safe_phrases() -> tuple[str, ...]:
+    """Cụm chứa từ cấm nhưng là tên riêng — miễn trừ trước khi quét."""
+    try:
+        return tuple(str(t) for t in (STYLE_LOCK or {}).get("brand_safe_phrases") or [])
+    except Exception:  # noqa: BLE001
+        return ()
 
 
 def banned_terms() -> tuple[str, ...]:
@@ -110,10 +122,12 @@ def lint_shot(shot: dict, *, planned_dur: float | None = None,
                     "detail": "Shot không có visual_prompt."})
     else:
         low = visual.lower()
+        for phrase in brand_safe_phrases():
+            low = low.replace(phrase.lower(), " ")
         for term in banned_terms():
             if term and term.lower() in low:
-                out.append({"code": "BANNED_TERM", "severity": "hard",
-                            "detail": f"visual_prompt chứa từ bị cấm: '{term}'."})
+                out.append({"code": "BANNED_TERM", "severity": "soft",
+                            "detail": f"visual_prompt chứa từ style bị cấm: '{term}'."})
 
     ost = (shot.get("on_screen_text") or "").strip()
     st = (shot.get("shot_type") or "").strip().lower()

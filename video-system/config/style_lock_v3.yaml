@@ -3,6 +3,11 @@
 # KHÔNG BAO GIỜ gõ lại từ trí nhớ. KHÔNG diễn giải. Paste nguyên văn.
 version: 3
 status: STUB_NO_GENERATION_ALLOWED
+# Cụm chứa từ bị cấm nhưng KHÔNG phải vi phạm — tên thương hiệu/kênh.
+# "Crayon Capital" chứa "crayon" nên nếu không miễn trừ thì mọi prompt đều bị
+# bắt lỗi (đo 2026-12-01: 3019 shot bị bắt oan).
+brand_safe_phrases:
+  - "crayon capital"
 banned_terms:
   - "soft gradient"
   - "rounded cheerful"

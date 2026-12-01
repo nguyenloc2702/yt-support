@@ -250,3 +250,21 @@ def test_rebuild_refused_when_already_running(client, ingest, admin, make_item_f
                          json={"force": True})
     assert second.status_code == 409
     assert second.json()["code"] == "rebuild_in_progress"
+
+
+def test_banned_term_is_advisory_and_brand_exempt():
+    """Tên thương hiệu không bị bắt oan; từ cấm thật chỉ cảnh báo, không chặn."""
+    from backend.app import service_script_rubric as rubric
+
+    shot = {"narration": "A perfectly ordinary sentence for this shot.",
+            "visual_prompt": "Crayon Capital editorial, 16:9, bold strokes"}
+    codes = [v["code"] for v in rubric.lint_shot(shot, planned_dur=2.0)]
+    assert "BANNED_TERM" not in codes, "tên thương hiệu không được coi là vi phạm"
+
+    bad = {"narration": "A perfectly ordinary sentence for this shot.",
+           "visual_prompt": "soft watercolor look, hand-drawn feel"}
+    hits = [v for v in rubric.lint_shot(bad, planned_dur=2.0)
+            if v["code"] == "BANNED_TERM"]
+    assert hits, "phải bắt được từ cấm thật"
+    assert all(h["severity"] == "soft" for h in hits), "chỉ cảnh báo, không chặn"
+    assert "BANNED_TERM" not in rubric.HARD_CODES
