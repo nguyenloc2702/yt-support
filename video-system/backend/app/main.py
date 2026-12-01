@@ -33,6 +33,7 @@ from . import service_auto_assemble as auto_assemble
 from . import service_cast as cast_svc
 from . import service_production_queue as prod_queue
 from . import service_standard as standard_svc
+from . import service_shot_direction as shot_direction
 from . import service_production_queue as prod_queue
 from . import service_script_revision as script_rev
 from . import service_script_rubric as script_rubric
@@ -2662,6 +2663,58 @@ def get_audio_rebuild_status(item_id: str, request: Request = None):
     """Trạng thái lần dựng lại audio gần nhất của job."""
     auth.require(request, "read")
     return script_rev.rebuild_status(item_id)
+
+
+@app.post("/api/v1/todos/{item_id}/shots/direction/rebuild")
+async def post_rebuild_direction(item_id: str, request: Request):
+    """Sinh lại prompt ảnh cho cả job theo CHUẨN (phân bổ cỡ cảnh, palette, quota).
+
+    Mặc định chỉ trả bản nháp để xem trước (`dry_run`); muốn ghi thật thì
+    gửi `{"apply": true}`.
+    """
+    auth.require(request, "ingest")
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    apply = bool(payload.get("apply"))
+    chapters = int(payload.get("chapters") or 5)
+
+    rows = [dict(r) for r in store.query(
+        "SELECT index_num, narration, visual_prompt, shot_type, on_screen_text "
+        "FROM shots WHERE item_id=? AND status != 'superseded' ORDER BY index_num",
+        (item_id,))]
+    if not rows:
+        raise ApiError(422, "Job chưa có shot nào.", "no_shots")
+
+    new = shot_direction.rebuild_prompts(rows, chapters=chapters)
+    preview = [{"index": n["index"], "visual_prompt": n["visual_prompt"],
+                "shot_type": n["shot_type"], "on_screen_text": n["on_screen_text"],
+                "before": rows[i].get("visual_prompt")} for i, n in enumerate(new)]
+
+    if apply:
+        t = now()
+        with store.transaction() as conn:
+            for n in new:
+                conn.execute(
+                    "UPDATE shots SET visual_prompt=?, shot_type=?, on_screen_text=?, "
+                    "updated_at=? WHERE item_id=? AND index_num=? AND status != 'superseded'",
+                    (n["visual_prompt"], n["shot_type"], n["on_screen_text"] or None,
+                     t, item_id, int(n["index"])))
+        after = [{"index": n["index"], "narration": rows[i].get("narration"),
+                  "visual_prompt": n["visual_prompt"], "shot_type": n["shot_type"],
+                  "on_screen_text": n["on_screen_text"]} for i, n in enumerate(new)]
+        return {"applied": True, "shots": len(new),
+                "score": script_rubric.score_visual(after),
+                "sample": preview[:3]}
+
+    after = [{"index": n["index"], "narration": rows[i].get("narration"),
+              "visual_prompt": n["visual_prompt"], "shot_type": n["shot_type"],
+              "on_screen_text": n["on_screen_text"]} for i, n in enumerate(new)]
+    return {"applied": False, "shots": len(new),
+            "score": script_rubric.score_visual(after), "sample": preview[:5]}
 
 
 @app.get("/api/v1/todos/{item_id}/visual/rubric")

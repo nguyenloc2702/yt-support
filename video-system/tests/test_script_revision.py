@@ -570,3 +570,77 @@ def test_visual_score_rewards_instrument_heavy_prompts():
         })
     r = rubric.score_visual(shots)
     assert r["score"] >= 70, r
+
+
+def test_shot_direction_meets_standard_quotas():
+    """Bộ dựng prompt phải đạt phân bổ chuẩn trên một job 200 shot."""
+    from backend.app import service_script_rubric as rubric
+    from backend.app import service_shot_direction as sd
+
+    rows = [{"index": i, "narration": "The station holds four hundred tonnes in orbit.",
+             "visual_prompt": f"wide establishing shot. the module {i}. Camera: slow drift left.",
+             "shot_type": "scene", "on_screen_text": ""} for i in range(1, 201)]
+    new = sd.rebuild_prompts(rows, chapters=5)
+    shots = [{"index": n["index"], "narration": rows[i]["narration"],
+              "visual_prompt": n["visual_prompt"], "shot_type": n["shot_type"],
+              "on_screen_text": n["on_screen_text"]} for i, n in enumerate(new)]
+
+    st = rubric.score_visual(shots)["stats"]
+    n = st["shots"]
+    assert st["wide_ratio"] <= 0.30
+    assert st["close_ratio"] >= 0.25
+    assert st["static_ratio"] >= 0.15
+    assert st["diagram"] / n >= 0.10
+    assert st["cutaway"] / n >= 0.08
+    assert st["people_ratio"] >= 0.15
+    assert st["palettes"] >= 4
+    assert rubric.score_visual(shots)["score"] >= 70
+
+
+def test_shot_direction_keeps_subject_text():
+    """Phần mô tả chủ thể phải được giữ, chỉ thay khuôn."""
+    from backend.app import service_shot_direction as sd
+    rows = [{"index": 1, "narration": "Air was leaking.",
+             "visual_prompt": "Stylized render. warm amber palette. close detail shot. "
+                              "a gloved hand closes around a hatch wheel. Camera: slow drift left.",
+             "shot_type": "scene", "on_screen_text": ""}]
+    out = sd.rebuild_prompts(rows)[0]
+    assert "hatch wheel" in out["visual_prompt"]
+    assert "Stylized render" not in out["visual_prompt"]
+
+
+def test_shot_direction_meets_standard_quotas():
+    """Bộ dựng prompt phải đạt phân bổ chuẩn trên một job 200 shot."""
+    from backend.app import service_script_rubric as rubric
+    from backend.app import service_shot_direction as sd
+
+    rows = [{"index": i, "narration": "The station holds four hundred tonnes in orbit.",
+             "visual_prompt": f"wide establishing shot. the module {i}. Camera: slow drift left.",
+             "shot_type": "scene", "on_screen_text": ""} for i in range(1, 201)]
+    new = sd.rebuild_prompts(rows, chapters=5)
+    shots = [{"index": n["index"], "narration": rows[i]["narration"],
+              "visual_prompt": n["visual_prompt"], "shot_type": n["shot_type"],
+              "on_screen_text": n["on_screen_text"]} for i, n in enumerate(new)]
+
+    st = rubric.score_visual(shots)["stats"]
+    n = st["shots"]
+    assert st["wide_ratio"] <= 0.30
+    assert st["close_ratio"] >= 0.25
+    assert st["static_ratio"] >= 0.15
+    assert st["diagram"] / n >= 0.10
+    assert st["cutaway"] / n >= 0.08
+    assert st["people_ratio"] >= 0.15
+    assert st["palettes"] >= 4
+    assert rubric.score_visual(shots)["score"] >= 70
+
+
+def test_shot_direction_keeps_subject_text():
+    """Phần mô tả chủ thể phải được giữ, chỉ thay khuôn."""
+    from backend.app import service_shot_direction as sd
+    rows = [{"index": 1, "narration": "Air was leaking.",
+             "visual_prompt": "Stylized render. warm amber palette. close detail shot. "
+                              "a gloved hand closes around a hatch wheel. Camera: slow drift left.",
+             "shot_type": "scene", "on_screen_text": ""}]
+    out = sd.rebuild_prompts(rows)[0]
+    assert "hatch wheel" in out["visual_prompt"]
+    assert "Stylized render" not in out["visual_prompt"]
