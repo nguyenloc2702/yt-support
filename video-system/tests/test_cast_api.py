@@ -77,10 +77,16 @@ def test_lock_requires_main(client, admin, job):
     assert r.json()["code"] == "no_main_character"
 
 
-def test_cast_is_manager_only(client, ingest, job):
+def test_muse_may_propose_cast_but_not_lock(client, ingest, job):
+    """Muse đề xuất dàn được; khoá dàn vẫn là quyết định của owner."""
     r = client.put(f"/api/v1/todos/{job}/cast", headers=ingest,
-                   json={"characters": [{"name": "A", "role": "main"}]})
-    assert r.status_code == 403
+                   json={"characters": [{"name": "A", "role": "main",
+                                         "brief": "do muse de xuat"}]})
+    assert r.status_code == 200, r.text
+    assert r.json()["locked"] is False
+
+    assert client.post(f"/api/v1/todos/{job}/cast/lock",
+                       headers=ingest).status_code == 403
 
 
 def test_shot_declaring_character_waits_for_sheet(client, admin, ingest, job,

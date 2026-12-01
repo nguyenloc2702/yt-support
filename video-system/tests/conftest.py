@@ -50,6 +50,28 @@ def store_fixture():
     return _app_store
 
 
+@pytest.fixture(autouse=True)
+def _isolate_production_queue():
+    """Hàng đợi sản xuất là trạng thái TOÀN CỤC: job test này bật sẽ chặn job
+    test kia (FIFO chỉ cho một job chạy). Xoá trước mỗi test để cô lập."""
+    try:
+        _app_store.execute("DELETE FROM production_queue")
+    except Exception:  # noqa: BLE001 — bảng chưa có ở lần khởi tạo đầu
+        pass
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _isolate_production_queue():
+    """Hàng đợi sản xuất là trạng thái TOÀN CỤC: job test này bật sẽ chặn job
+    test kia (FIFO chỉ cho một job chạy). Xoá trước mỗi test để cô lập."""
+    try:
+        _app_store.execute("DELETE FROM production_queue")
+    except Exception:  # noqa: BLE001 — bảng chưa có ở lần khởi tạo đầu
+        pass
+    yield
+
+
 class FakeProbe:
     """Configurable probe — defaults satisfy render_spec."""
 

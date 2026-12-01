@@ -57,6 +57,18 @@ CREATE TABLE IF NOT EXISTS character_sheets (
 );
 
 -- Chot dan nhan vat cua job: owner khoa mot lan, khong bo phieu.
+-- Công tắc sản xuất: chỉ job được bật mới phát việc cho muse. Bật nhiều job
+-- thì chạy FIFO theo `production_enabled_at` — job cũ xong mới sang job mới,
+-- để 54 muse không ùa vào 21 job cùng lúc và không job nào xong.
+CREATE TABLE IF NOT EXISTS production_queue (
+  item_id TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  enabled_at REAL,
+  enabled_by TEXT,
+  finished_at REAL,
+  note TEXT
+);
+
 CREATE TABLE IF NOT EXISTS item_cast (
   item_id TEXT PRIMARY KEY,
   locked_at REAL,

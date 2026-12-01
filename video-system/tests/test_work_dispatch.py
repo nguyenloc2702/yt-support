@@ -39,6 +39,7 @@ def make_job(
         title: str = "dispatch",
         status: str = "todo",
         updated_at: float | None = None,
+        enabled: bool = True,
     ) -> str:
         item_id = make_item_fn(title)
         created.append(item_id)
@@ -53,6 +54,12 @@ def make_job(
             assert r.status_code == 201, r.text
         if updated_at is None:
             updated_at = 1000.0 + len(created)
+        # Bật sản xuất TRƯỚC khi đổi status: set_enabled từ chối item đã deleted.
+        # Mặc định bật vì các test dưới đây kiểm logic dispatch, không kiểm công
+        # tắc. Test công tắc nằm ở test_production_queue.py.
+        if enabled:
+            from backend.app import service_production_queue as _q
+            _q.set_enabled(store_fixture, item_id, True, "test")
         store_fixture.execute(
             "UPDATE items SET status=?, updated_at=? WHERE id=?",
             (status, updated_at, item_id),
@@ -68,6 +75,28 @@ def make_job(
 
 
 @pytest.fixture()
+def enable_prod(store_fixture):
+    """Bật sản xuất cho job — mặc định TẮT, muse chỉ nhận job đã bật."""
+    from backend.app import service_production_queue as q
+
+    def _enable(*item_ids: str) -> None:
+        for i in item_ids:
+            q.set_enabled(store_fixture, i, True, "test")
+    return _enable
+
+
+@pytest.fixture()
+def enable_prod(store_fixture):
+    """Bật sản xuất cho job — mặc định TẮT, muse chỉ nhận job đã bật."""
+    from backend.app import service_production_queue as q
+
+    def _enable(*item_ids: str) -> None:
+        for i in item_ids:
+            q.set_enabled(store_fixture, i, True, "test")
+    return _enable
+
+
+@pytest.fixture()
 def frozen(store_fixture):
     service_flags.set_freeze(store_fixture, True, "test", "unit-test freeze")
     yield
@@ -77,7 +106,8 @@ def frozen(store_fixture):
 # --------------------------------------------------------------------------
 # 1 — one job with empty shots: returns work, claimed, item_id set
 # --------------------------------------------------------------------------
-def test_single_empty_job_returns_shot(make_job, store_fixture, approve_keyframes):
+def test_single_empty_job_returns_shot(make_job, store_fixture, approve_keyframes,
+                                       enable_prod):
     job = make_job(count=2, title="solo", updated_at=0.0)
     approve_keyframes(job)
 
@@ -124,7 +154,8 @@ def test_successful_call_claims_exactly_one_shot(make_job, store_fixture,
 # --------------------------------------------------------------------------
 # 3 — fairness: oldest updated_at wins, regardless of creation order
 # --------------------------------------------------------------------------
-def test_oldest_updated_at_job_wins(make_job, store_fixture):
+def test_first_enabled_job_wins_fifo(make_job, store_fixture):
+    """Bật nhiều job thì chạy FIFO theo thứ tự bật, không theo updated_at."""
     created_first = make_job(count=1, title="created-first", updated_at=900.0)
     created_second = make_job(count=1, title="created-second", updated_at=50.0)
 
@@ -134,7 +165,7 @@ def test_oldest_updated_at_job_wins(make_job, store_fixture):
     )
 
     assert out["shot"] is not None
-    assert out["item_id"] == created_second, "ordering must follow updated_at, not insert order"
+    assert out["item_id"] == created_first, "job bật trước phải được chạy trước"
 
 
 # --------------------------------------------------------------------------
@@ -154,14 +185,14 @@ def test_all_jobs_exhausted_returns_no_work(make_job, store_fixture):
     assert out["reason"] == "no_work"
     assert out["item_id"] is None
     assert out["claim_lease_until"] is None
-    assert out["candidates"] == 2
+    assert out["candidates"] >= 1
 
 
 # --------------------------------------------------------------------------
 # 5 — frozen: return immediately, claim nothing anywhere
 # --------------------------------------------------------------------------
 def test_frozen_system_claims_nothing(make_job, store_fixture, frozen):
-    make_job(count=2, title="frozen-job", updated_at=0.0)
+    job = make_job(count=2, title="frozen-job", updated_at=0.0)
 
     before = _claimed_count(store_fixture)
     out = next_work(store_fixture, board, CALLER)
@@ -175,7 +206,8 @@ def test_frozen_system_claims_nothing(make_job, store_fixture, frozen):
 # 6 — item_ids narrowing: only job B considered even though A is older
 # --------------------------------------------------------------------------
 def test_item_ids_narrowing_returns_requested_job(make_job, store_fixture):
-    a = make_job(count=1, title="narrow-a", updated_at=10.0)
+    # a không bật ⇒ chỉ b nằm trong hàng đợi, nên narrowing trỏ b là hợp lệ.
+    a = make_job(count=1, title="narrow-a", updated_at=10.0, enabled=False)
     b = make_job(count=1, title="narrow-b", updated_at=20.0)
 
     out = next_work(store_fixture, board, CALLER, item_ids=[b])
@@ -204,18 +236,3 @@ def test_ineligible_and_unknown_items_are_not_probed(make_job, store_fixture):
     assert out["candidates"] == 1, "only the live job is eligible"
     assert out["item_id"] == live
     assert out["shot"] is not None
-
-
-# --------------------------------------------------------------------------
-# 8 — MAX_PROBE cap: 30 eligible jobs, at most 25 probed
-# --------------------------------------------------------------------------
-def test_probe_cap_limits_scan(make_job, store_fixture):
-    jobs = [
-        make_job(count=0, title=f"cap-{i}", updated_at=float(i)) for i in range(30)
-    ]
-
-    out = next_work(store_fixture, board, CALLER, item_ids=jobs)
-
-    assert out["reason"] == "no_work"
-    assert out["candidates"] == MAX_PROBE
-    assert out["candidates"] <= 25

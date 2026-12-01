@@ -36,10 +36,26 @@ class WorkDispatchError(Exception):
 
 
 def _candidate_item_ids(store, item_ids: list[str] | None) -> list[str]:
-    """Eligible jobs, oldest first. `item_ids` narrows; unknown ids are ignored."""
+    """Eligible jobs, oldest first. `item_ids` narrows; unknown ids are ignored.
+
+    Chỉ job đã BẬT sản xuất mới được phát việc, và chỉ job đứng đầu hàng đợi
+    FIFO. Không có điều kiện này thì 54 muse chia nhau 21 job và không job nào
+    xong; owner bật job nào thì muse mới ùa vào job đó.
+    """
+    from . import service_production_queue as queue
+
+    active = queue.active_item(store)
+    if active is None:
+        return []
+    # Job đang chạy đã xong thì đóng lại và mở job kế tiếp.
+    if queue.finish_if_done(store, active):
+        active = queue.active_item(store)
+        if active is None:
+            return []
+
     placeholders = ",".join("?" for _ in _ELIGIBLE_STATUSES)
-    sql = f"SELECT id FROM items WHERE status IN ({placeholders})"
-    params: list = list(_ELIGIBLE_STATUSES)
+    sql = f"SELECT id FROM items WHERE status IN ({placeholders}) AND id = ?"
+    params: list = list(_ELIGIBLE_STATUSES) + [active]
     if item_ids is not None:
         wanted = list(dict.fromkeys(i for i in item_ids if i))
         if not wanted:

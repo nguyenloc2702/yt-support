@@ -71,7 +71,7 @@ def test_script_page_is_served(client):
 
 def test_work_next_returns_job_id(client, ingest, make_item_fn,
                                   import_payload_factory, wav_file,
-                                  approve_keyframes):
+                                  approve_keyframes, store_fixture):
     """Job KHÔNG bật cổng: shot là empty_ready nên được giữ chỗ như bình thường."""
     item_id = make_item_fn("work-next")
     payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
@@ -79,6 +79,9 @@ def test_work_next_returns_job_id(client, ingest, make_item_fn,
     assert client.post(f"/api/v1/items/{item_id}/shots/import",
                        headers=ingest, json=payload).status_code == 201
     approve_keyframes(item_id)
+    # Job phải được BẬT sản xuất thì mới phát việc (công tắc owner).
+    from backend.app import service_production_queue as _q
+    _q.set_enabled(store_fixture, item_id, True, "test")
 
     r = client.get("/api/v1/work/next", headers=ingest)
     assert r.status_code == 200, r.text

@@ -31,6 +31,8 @@ from . import service_muse_presence as presence
 from . import service_muse_alert as muse_alert
 from . import service_auto_assemble as auto_assemble
 from . import service_cast as cast_svc
+from . import service_production_queue as prod_queue
+from . import service_production_queue as prod_queue
 from . import service_script_revision as script_rev
 from . import service_script_rubric as script_rubric
 from . import service_keyframe as keyframe_gate
@@ -1825,6 +1827,64 @@ async def post_muse_heartbeat(request: Request):
     return {"ok": True, **result}
 
 
+@app.post("/api/v1/todos/{item_id}/production")
+async def post_production_switch(item_id: str, request: Request):
+    """Bật/tắt sản xuất cho một job.
+
+    Bật = muse được ùa vào. Bật nhiều job thì chạy FIFO theo thứ tự bật: job cũ
+    xong mới sang job mới.
+    """
+    auth.require(request, "manager")
+    caller, _ = auth.identity_for(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict) or "enabled" not in payload:
+        raise ApiError(422, "Cần `enabled`: true hoặc false.", "validation_error")
+    try:
+        return prod_queue.set_enabled(store, item_id, bool(payload.get("enabled")),
+                                      caller, payload.get("note"))
+    except prod_queue.QueueError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.get("/api/v1/production/queue")
+def get_production_queue(request: Request = None):
+    """Hàng đợi sản xuất: job nào đang chạy, job nào chờ."""
+    auth.require(request, "read")
+    return prod_queue.queue(store)
+
+
+@app.post("/api/v1/todos/{item_id}/production")
+async def post_production_switch(item_id: str, request: Request):
+    """Bật/tắt sản xuất cho một job.
+
+    Bật = muse được ùa vào. Bật nhiều job thì chạy FIFO theo thứ tự bật: job cũ
+    xong mới sang job mới.
+    """
+    auth.require(request, "manager")
+    caller, _ = auth.identity_for(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict) or "enabled" not in payload:
+        raise ApiError(422, "Cần `enabled`: true hoặc false.", "validation_error")
+    try:
+        return prod_queue.set_enabled(store, item_id, bool(payload.get("enabled")),
+                                      caller, payload.get("note"))
+    except prod_queue.QueueError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.get("/api/v1/production/queue")
+def get_production_queue(request: Request = None):
+    """Hàng đợi sản xuất: job nào đang chạy, job nào chờ."""
+    auth.require(request, "read")
+    return prod_queue.queue(store)
+
+
 @app.get("/api/v1/cast/overview")
 def get_cast_overview(request: Request = None, limit: int = 50):
     """Mọi job đang mở + trạng thái dàn nhân vật — nguồn cho trang /cast."""
@@ -1867,8 +1927,13 @@ def get_cast(item_id: str, request: Request = None):
 
 @app.put("/api/v1/todos/{item_id}/cast")
 async def put_cast(item_id: str, request: Request):
-    """Khai dàn nhân vật (chỉ trước khi khoá)."""
-    auth.require(request, "manager")
+    """Khai dàn nhân vật (chỉ trước khi khoá).
+
+    Muse ĐƯỢC đề xuất dàn — owner chốt: nhiều muse đọc kịch bản và tự thống
+    nhất có mấy nhân vật; owner chỉ quyết phần ảnh. Khoá dàn vẫn là quyết định
+    của owner (một lần bấm), vì đó là lúc chi phí hình ảnh bắt đầu.
+    """
+    auth.require(request, "ingest")
     caller, _ = auth.identity_for(request)
     try:
         payload = await request.json()
