@@ -2647,6 +2647,20 @@ def get_audio_rebuild_status(item_id: str, request: Request = None):
     return script_rev.rebuild_status(item_id)
 
 
+@app.get("/api/v1/todos/{item_id}/visual/rubric")
+def get_visual_rubric(item_id: str, request: Request = None):
+    """Chấm PHÂN BỔ prompt ảnh — không chấm từng câu.
+
+    Đo job ISS: từng prompt đọc riêng đều ổn, nhưng 57% là wide, 100% máy quay
+    chậm, 2 palette cho 13 phút ⇒ video nhìn đơn điệu. Lỗi nằm ở cả bộ.
+    """
+    auth.require(request, "read")
+    shots = store.query(
+        "SELECT index_num, shot_type, narration, visual_prompt FROM shots "
+        "WHERE item_id=? AND status != 'superseded' ORDER BY index_num ASC", (item_id,))
+    return script_rubric.lint_visual([dict(r) for r in shots])
+
+
 @app.post("/api/v1/script/rubric/check")
 async def post_script_rubric_check(request: Request):
     """Chấm một kịch bản NHÁP trước khi tạo job.

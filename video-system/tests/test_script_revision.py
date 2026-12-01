@@ -481,3 +481,46 @@ def test_beat_wps_uses_group_duration():
     r = rubric.lint_item(shots)
     codes = {x["code"] for v in r["violations"].values() for x in v}
     assert "WPS_MISMATCH" not in codes
+
+
+def test_visual_rubric_catches_iss_pattern():
+    """Mô phỏng job ISS: 57% wide, không static, 2 palette, 0 diagram."""
+    from backend.app import service_script_rubric as rubric
+    shots = []
+    for i in range(1, 41):
+        size = "wide establishing shot" if i % 2 else "close detail shot"
+        shots.append({
+            "index": i, "shot_type": "scene",
+            "narration": f"The station reached {420 + i} tonnes in orbit.",
+            "visual_prompt": (f"Stylized 3D animated film still, feature render. "
+                              f"warm amber palette. {size}. the module. Camera: slow drift left."),
+        })
+    r = rubric.lint_visual(shots)
+    codes = {x["code"] for v in r["violations"].values() for x in v}
+    assert "WIDE_OVERUSE" in codes
+    assert "NO_STATIC" in codes
+    assert "PALETTE_MONOTONE" in codes
+    assert "NO_DIAGRAM" in codes
+    assert "TEMPLATE_REPEAT" in codes
+
+
+def test_visual_rubric_passes_varied_prompts():
+    from backend.app import service_script_rubric as rubric
+    sizes = ["wide establishing shot", "medium shot", "close detail shot",
+             "insert shot", "medium shot", "close detail shot",
+             "wide establishing shot", "medium shot", "macro detail", "close detail shot"]
+    cams = ["static", "slow push-in", "handheld drift", "static", "slow pull-out",
+            "rack focus", "static", "slow push-in", "static", "whip pan"]
+    pals = ["cool teal palette", "warm amber palette", "cold steel palette",
+            "sodium orange palette"]
+    shots = []
+    for i in range(40):
+        shots.append({
+            "index": i + 1,
+            "shot_type": "diagram" if i % 12 == 0 else "scene",
+            "narration": "A sentence about the station and its numbers.",
+            "visual_prompt": (f"{pals[i % 4]}. {sizes[i % 10]}. subject {i} "
+                              f"with distinct detail. Camera: {cams[i % 10]}."),
+        })
+    r = rubric.lint_visual(shots)
+    assert r["blocking"] == 0, r

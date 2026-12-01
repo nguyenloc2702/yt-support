@@ -247,3 +247,107 @@ def lint_item(shots: list[dict]) -> dict:
     return {"violations": per, "blocking": sum(
         1 for v in per.values() for x in v if x["severity"] == "hard"),
         "clean": total == 0}
+
+
+# --- Rubric cho PROMPT ẢNH -------------------------------------------------
+# Đo job ISS 2026-12-01: 57% wide establishing, 100% máy quay chậm, 2 mood cho
+# 13 phút, 0 diagram. Từng prompt đọc riêng thì ổn — hỏng vì CẢ BỘ giống nhau.
+# Nên rubric này chấm phân bổ, không chấm từng câu.
+
+WIDE_MAX_RATIO = 0.30
+STATIC_MIN_RATIO = 0.15
+MIN_PALETTES = 3
+WINDOW = 10
+WINDOW_WIDE_MAX = 3
+
+_SIZE_PATTERNS = {
+    "wide": r"\bwide\b|\bestablishing\b|\bextreme wide\b|\baerial\b|\boverhead\b",
+    "medium": r"\bmedium shot\b|\bmedium\b|\bthree-quarter\b|\bwaist\b",
+    "close": r"\bclose[- ]?up\b|\bclose detail\b|\binsert shot\b|\bmacro\b|\bdetail shot\b",
+}
+
+
+def _size_of(prompt: str) -> str:
+    low = prompt.lower()
+    for name in ("close", "medium", "wide"):   # close trước: "close-up" chứa "up"
+        if re.search(_SIZE_PATTERNS[name], low):
+            return name
+    return "unknown"
+
+
+def _camera_of(prompt: str) -> str:
+    m = re.search(r"camera:\s*([a-z0-9 \-]+)", prompt.lower())
+    if not m:
+        return "none"
+    raw = m.group(1)
+    for key in ("static", "push-in", "pull-out", "drift", "handheld", "whip", "zoom", "rack"):
+        if key in raw:
+            return key
+    return raw.strip()[:20] or "none"
+
+
+def lint_visual(shots: list[dict]) -> dict:
+    """Chấm phân bổ prompt ảnh của cả job. Trả vi phạm theo shot index."""
+    rows = [s for s in shots if (s.get("visual_prompt") or "").strip()]
+    if not rows:
+        return {"violations": {}, "blocking": 0, "clean": True, "stats": {}}
+
+    n = len(rows)
+    sizes = [_size_of(s["visual_prompt"]) for s in rows]
+    cams = [_camera_of(s["visual_prompt"]) for s in rows]
+    wide_ratio = sizes.count("wide") / n
+    static_ratio = cams.count("static") / n
+    palettes = {m.lower() for p in rows
+                for m in re.findall(r"([a-z][a-z \-]{3,40}palette)", p["visual_prompt"].lower())}
+
+    per: dict[int, list[dict]] = {}
+
+    def _add(i: int, code: str, detail: str) -> None:
+        idx = int(rows[i].get("index") or rows[i].get("index_num") or 0)
+        per.setdefault(idx, []).append({"code": code, "severity": "hard", "detail": detail})
+
+    if wide_ratio > WIDE_MAX_RATIO:
+        # chỉ đánh dấu các shot wide dư, không đánh cả job
+        for i, s in enumerate(sizes):
+            if s != "wide":
+                continue
+            _add(i, "WIDE_OVERUSE",
+                 f"{wide_ratio*100:.0f}% shot là wide (tối đa {WIDE_MAX_RATIO*100:.0f}%). "
+                 "Wide nhìn từ xa, không thấy gì, không có cảm xúc.")
+
+    for start in range(0, n - WINDOW + 1, WINDOW):
+        chunk = sizes[start:start + WINDOW]
+        if chunk.count("wide") > WINDOW_WIDE_MAX:
+            _add(start, "WIDE_RUN",
+                 f"{WINDOW} shot liên tiếp có {chunk.count('wide')} wide "
+                 f"(tối đa {WINDOW_WIDE_MAX}). Đổi cỡ cảnh.")
+
+    if static_ratio < STATIC_MIN_RATIO:
+        _add(0, "NO_STATIC",
+             f"chỉ {static_ratio*100:.0f}% shot đứng yên (tối thiểu "
+             f"{STATIC_MIN_RATIO*100:.0f}%). Mọi thứ đều trôi thì không có nhịp.")
+
+    if len(palettes) < MIN_PALETTES and n >= 30:
+        _add(0, "PALETTE_MONOTONE",
+             f"chỉ {len(palettes)} palette cho {n} shot. Mắt không phân biệt được chương.")
+
+    diagram = sum(1 for s in rows if (s.get("shot_type") or "") == "diagram")
+    numeric = sum(1 for s in rows if re.search(r"\b\d|\bpercent|million|billion|trillion",
+                                               (s.get("narration") or ""), re.I))
+    if numeric >= 20 and diagram == 0:
+        _add(0, "NO_DIAGRAM",
+             f"{numeric} shot có số nhưng 0 shot diagram. Số phải có hình riêng.")
+
+    prefixes = [p["visual_prompt"][:60].lower() for p in rows]
+    top_prefix, top_n = (max(((x, prefixes.count(x)) for x in set(prefixes)),
+                             key=lambda t: t[1]) if prefixes else ("", 0))
+    if top_n >= max(10, n // 2):
+        _add(0, "TEMPLATE_REPEAT",
+             f"{top_n}/{n} prompt mở bằng cùng một câu: '{top_prefix[:50]}…'. "
+             "Style phải nằm trong style lock, không lặp trong từng prompt.")
+
+    blocking = sum(1 for v in per.values() for x in v)
+    return {"violations": per, "blocking": blocking, "clean": blocking == 0,
+            "stats": {"shots": n, "wide_ratio": round(wide_ratio, 2),
+                      "static_ratio": round(static_ratio, 2),
+                      "palettes": sorted(palettes), "diagram": diagram}}
