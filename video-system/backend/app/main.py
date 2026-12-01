@@ -2564,12 +2564,22 @@ async def post_audio_rebuild(item_id: str, request: Request):
     if not isinstance(payload, dict):
         payload = {}
     try:
-        return await run_in_threadpool(
-            script_rev.apply_audio, store, item_id, actor=caller,
+        # Trả 202 ngay: dựng lại audio là hàng trăm lời gọi TTS, không thể giữ
+        # request suốt 10 phút.
+        res = await run_in_threadpool(
+            script_rev.start_audio_rebuild, store, item_id, actor=caller,
             voice=payload.get("voice"), bgm_enabled=payload.get("bgm_enabled"),
             force=bool(payload.get("force")))
+        return JSONResponse(res, status_code=202)
     except script_rev.RevisionError as e:
         raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.get("/api/v1/todos/{item_id}/audio/rebuild/status")
+def get_audio_rebuild_status(item_id: str, request: Request = None):
+    """Trạng thái lần dựng lại audio gần nhất của job."""
+    auth.require(request, "read")
+    return script_rev.rebuild_status(item_id)
 
 
 @app.get("/api/v1/todos/{item_id}/script/rubric")

@@ -15,6 +15,8 @@ Hai điều module này phải bảo đảm, vì cả hai đều từng sai:
 from __future__ import annotations
 
 import json
+import threading
+import time
 from typing import Any
 
 from . import service_script_rubric as rubric
@@ -263,3 +265,84 @@ def apply_audio(store: Store, item_id: str, *, actor: str,
         "invalidated_by_duration": invalidated,
         "message": "Đã dựng lại audio theo câu chữ hiện tại.",
     }
+
+
+# --- Chạy nền -------------------------------------------------------------
+# Dựng lại audio cho job 385 shot là hàng trăm lời gọi TTS, có thể mất >10
+# phút. Trả về trong request đồng bộ là sai: client timeout, còn thread thì
+# vẫn chạy và commit sau lưng — đúng sự cố đã xảy ra 2026-12-01.
+_REBUILDS: dict[str, dict[str, Any]] = {}
+_REBUILD_LOCK = threading.Lock()
+
+
+def rebuild_status(item_id: str) -> dict[str, Any]:
+    with _REBUILD_LOCK:
+        st = dict(_REBUILDS.get(item_id) or {})
+    if not st:
+        return {"item_id": item_id, "state": "idle"}
+    return st
+
+
+def start_audio_rebuild(store: Store, item_id: str, *, actor: str,
+                        voice: str | None = None,
+                        bgm_enabled: bool | None = None,
+                        force: bool = False) -> dict[str, Any]:
+    """Kiểm tra đồng bộ rồi chạy nền. Lỗi trả ngay, việc nặng chạy sau."""
+    with _REBUILD_LOCK:
+        cur = _REBUILDS.get(item_id)
+        if cur and cur.get("state") == "running":
+            raise RevisionError(409, "Job này đang dựng lại audio rồi.",
+                                "rebuild_in_progress")
+        _REBUILDS[item_id] = {"item_id": item_id, "state": "running",
+                              "started_at": time.time(), "actor": actor,
+                              "result": None, "error": None}
+
+    # Kiểm tra trước khi nhả thread: lỗi cấu hình phải trả ngay cho người gọi.
+    try:
+        _precheck(store, item_id, force=force)
+    except RevisionError:
+        with _REBUILD_LOCK:
+            _REBUILDS.pop(item_id, None)
+        raise
+
+    def _run() -> None:
+        try:
+            res = apply_audio(store, item_id, actor=actor, voice=voice,
+                              bgm_enabled=bgm_enabled, force=force)
+            with _REBUILD_LOCK:
+                _REBUILDS[item_id] = {**_REBUILDS.get(item_id, {}),
+                                      "state": "done", "result": res,
+                                      "finished_at": time.time()}
+        except Exception as e:  # noqa: BLE001 — nền không được ném ra ngoài
+            with _REBUILD_LOCK:
+                _REBUILDS[item_id] = {**_REBUILDS.get(item_id, {}),
+                                      "state": "failed",
+                                      "error": f"{type(e).__name__}: {e}",
+                                      "finished_at": time.time()}
+
+    threading.Thread(target=_run, name=f"audio-rebuild-{item_id}", daemon=True).start()
+    return {"item_id": item_id, "state": "running",
+            "message": "Đang dựng lại audio ở nền. Theo dõi bằng /audio/rebuild/status."}
+
+
+def _precheck(store: Store, item_id: str, *, force: bool) -> None:
+    item = store.query_one("SELECT * FROM items WHERE id=?", (item_id,))
+    if item is None or item.get("status") == "deleted":
+        raise RevisionError(404, "Không có job này.", "unknown_item")
+    if str(item.get("status")) == "assembling":
+        raise RevisionError(409, "Job đang ráp — không dựng lại audio lúc này.",
+                            "job_assembling")
+    if not force and _has_active_claim(store, item_id):
+        raise RevisionError(409, "Đang có muse giữ shot của job này.",
+                            "active_claims")
+    rows = store.query(
+        "SELECT index_num, script_status FROM shots WHERE item_id=? "
+        "AND status != 'superseded'", (item_id,))
+    if not rows:
+        raise RevisionError(422, "Job chưa có shot nào.", "no_shots")
+    pending = [int(r["index_num"]) for r in rows
+               if (r.get("script_status") or "") == "pending_review"]
+    if pending and not force:
+        raise RevisionError(
+            409, f"Shot {pending[:8]} chưa duyệt kịch bản xong. Phải duyệt trước.",
+            "script_not_approved")

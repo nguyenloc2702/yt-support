@@ -146,10 +146,22 @@ def test_rebuild_audio_after_approval(client, ingest, admin, make_item_fn,
 
     r = client.post(f"/api/v1/todos/{item}/audio/rebuild", headers=admin,
                     json={"force": True})
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["audio_version"] >= 2, body
-    assert body["shots_retimed"] >= 1
+    assert r.status_code == 202, r.text
+    assert r.json()["state"] == "running"
+
+    # chạy nền ⇒ phải hỏi trạng thái cho tới khi xong
+    body = {}
+    for _ in range(60):
+        st = client.get(f"/api/v1/todos/{item}/audio/rebuild/status",
+                        headers=admin).json()
+        if st.get("state") in {"done", "failed"}:
+            body = st
+            break
+        import time as _t
+        _t.sleep(0.2)
+    assert body.get("state") == "done", body
+    assert body["result"]["audio_version"] >= 2, body
+    assert body["result"]["shots_retimed"] >= 1
 
     after = store_fixture.query_one(
         "SELECT audio_start_sec, audio_end_sec, script_dirty FROM shots "
@@ -186,10 +198,22 @@ def test_rebuild_audio_after_approval(client, ingest, admin, make_item_fn,
 
     r = client.post(f"/api/v1/todos/{item}/audio/rebuild", headers=admin,
                     json={"force": True})
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["audio_version"] >= 2, body
-    assert body["shots_retimed"] >= 1
+    assert r.status_code == 202, r.text
+    assert r.json()["state"] == "running"
+
+    # chạy nền ⇒ phải hỏi trạng thái cho tới khi xong
+    body = {}
+    for _ in range(60):
+        st = client.get(f"/api/v1/todos/{item}/audio/rebuild/status",
+                        headers=admin).json()
+        if st.get("state") in {"done", "failed"}:
+            body = st
+            break
+        import time as _t
+        _t.sleep(0.2)
+    assert body.get("state") == "done", body
+    assert body["result"]["audio_version"] >= 2, body
+    assert body["result"]["shots_retimed"] >= 1
 
     after = store_fixture.query_one(
         "SELECT audio_start_sec, audio_end_sec, script_dirty FROM shots "
@@ -198,3 +222,31 @@ def test_rebuild_audio_after_approval(client, ingest, admin, make_item_fn,
     dur_before = before["audio_end_sec"] - before["audio_start_sec"]
     dur_after = after["audio_end_sec"] - after["audio_start_sec"]
     assert abs(dur_after - dur_before) > 0.05, "câu dài hơn phải làm shot dài hơn"
+
+
+def test_rebuild_refused_when_already_running(client, ingest, admin, make_item_fn,
+                                              import_payload_factory, wav_file,
+                                              fast_offline_tts):
+    """Hai lần dựng lại cùng lúc trên một job phải bị chặn."""
+    item = _job(client, ingest, make_item_fn, import_payload_factory, wav_file, n=6)
+    first = client.post(f"/api/v1/todos/{item}/audio/rebuild", headers=admin,
+                        json={"force": True})
+    assert first.status_code == 202, first.text
+    second = client.post(f"/api/v1/todos/{item}/audio/rebuild", headers=admin,
+                         json={"force": True})
+    assert second.status_code == 409
+    assert second.json()["code"] == "rebuild_in_progress"
+
+
+def test_rebuild_refused_when_already_running(client, ingest, admin, make_item_fn,
+                                              import_payload_factory, wav_file,
+                                              fast_offline_tts):
+    """Hai lần dựng lại cùng lúc trên một job phải bị chặn."""
+    item = _job(client, ingest, make_item_fn, import_payload_factory, wav_file, n=6)
+    first = client.post(f"/api/v1/todos/{item}/audio/rebuild", headers=admin,
+                        json={"force": True})
+    assert first.status_code == 202, first.text
+    second = client.post(f"/api/v1/todos/{item}/audio/rebuild", headers=admin,
+                         json={"force": True})
+    assert second.status_code == 409
+    assert second.json()["code"] == "rebuild_in_progress"

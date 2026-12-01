@@ -180,6 +180,13 @@ curl -s -X POST -H "$H" -H "Content-Type: application/json" -d '{}' \
 
 Chỉ owner gọi được. Dựng lại **toàn bộ track** bằng đúng pipeline chuẩn (rate, gộp cụm 16 từ, strip_commas, pause 0.24/0.26/2.20) — không phải chỉ kéo nhanh chậm file cũ. Tạo **audio version mới**, giữ bản cũ để quay lại.
 
+Trả **202** ngay (job 385 shot mất vài phút), rồi hỏi trạng thái:
+
+```bash
+curl -s -H "$H" "https://vidfac.gacdero.vn/api/v1/todos/$ITEM/audio/rebuild/status"
+# → {"state":"running"|"done"|"failed","result":{...},"error":null}
+```
+
 Từ chối khi: còn shot chưa duyệt (`409 script_not_approved`), có muse đang giữ shot (`409 active_claims`), job đang ráp (`409 job_assembling`).
 
 ## 4. Bốn điều cấm
