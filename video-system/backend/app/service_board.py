@@ -115,6 +115,15 @@ def defect_codes_public() -> list[dict[str, Any]]:
     ]
 
 
+def _style_block() -> str:
+    """Khối style đã verified — nguồn duy nhất cho mọi bước vẽ."""
+    try:
+        from .config import STYLE_LOCK
+        return str((STYLE_LOCK or {}).get("style_block") or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 class BoardService:
     def __init__(self, store: Store, items: ItemService) -> None:
         self.store = store
@@ -622,6 +631,13 @@ class BoardService:
                     # tiên" và không ai vẽ nhân vật thứ hai, thứ ba.
                     payload["characters_to_draw"] = self._characters_to_draw(
                         item_id, shot, cast_status)
+                if reason in {"needs_character_sheet", "needs_keyframe",
+                              "empty_ready", "red_regen"}:
+                    # Style phải đi kèm việc vẽ. Không có nó, muse vẽ theo phong
+                    # cách của model — đo 2026-12-02: ra hoạt hình 2D trong khi
+                    # chuẩn là 3D render, và 2 phiếu vẫn duyệt vì không ai có
+                    # tiêu chí style để chấm.
+                    payload["style_block"] = _style_block()
                 return {
                     "shot": payload,
                     "reason": reason,

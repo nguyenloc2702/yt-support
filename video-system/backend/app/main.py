@@ -1673,6 +1673,18 @@ def post_system_unfreeze(request: Request = None):
     return {"freeze": service_flags.set_freeze(store, False, caller)}
 
 
+@app.get("/api/v1/style")
+def get_style_lock(request: Request = None):
+    """Khối style đang áp — muse đọc để vẽ đúng phong cách."""
+    auth.require(request, "read")
+    from .config import STYLE_LOCK
+    return {
+        "version": (STYLE_LOCK or {}).get("version"),
+        "status": (STYLE_LOCK or {}).get("status"),
+        "style_block": (STYLE_LOCK or {}).get("style_block") or "",
+    }
+
+
 @app.get("/api/v1/muse/scoreboard")
 def get_muse_scoreboard(days: int = 7, request: Request = None):
     """3c.4: đếm chi phí/chất lượng theo từng muse. Đọc, không ghi.

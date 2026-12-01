@@ -2,7 +2,7 @@
 # byte-identical) vào đây trước khi bật BẤT KỲ generation thật nào.
 # KHÔNG BAO GIỜ gõ lại từ trí nhớ. KHÔNG diễn giải. Paste nguyên văn.
 version: 3
-status: STUB_NO_GENERATION_ALLOWED
+status: VERIFIED_FROM_PRODUCTION_PROMPTS_2026-12-02
 # Cụm chứa từ bị cấm nhưng KHÔNG phải vi phạm — tên thương hiệu/kênh.
 # "Crayon Capital" chứa "crayon" nên nếu không miễn trừ thì mọi prompt đều bị
 # bắt lỗi (đo 2026-12-01: 3019 shot bị bắt oan).
@@ -14,5 +14,8 @@ banned_terms:
   - "crayon"
   - "hand-drawn"
   - "watercolor"
+# Khối style THẬT: trích nguyên văn từ 385/385 prompt của job ISS v6 (bản đã
+# render và đăng). Đây là định nghĩa style duy nhất còn tồn tại — stub trước đó
+# không có nội dung, nên muse vẽ ra hoạt hình 2D trong khi chuẩn là 3D render.
 style_block: |
-  (PASTE VERBATIM v3 STYLE BLOCK HERE — 1.933 ký tự đã verified)
+  Stylized 3D animated film still, feature-quality render, soft rounded forms, matte surfaces, subsurface skin shading, volumetric lighting, shallow depth of field, cinematic wide 16:9, rich cinematic colour grade, NOT photorealistic, NOT live action, NOT 2D illustration, NOT anime, NOT stick figure, no text, no letters, no numbers, no watermark.

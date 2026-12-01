@@ -674,3 +674,67 @@ def test_character_sheet_payload_names_the_character(client, ingest, admin,
     to_draw = res["shot"].get("characters_to_draw") or []
     assert [c["name"] for c in to_draw] == ["commander"]
     assert "flight suit" in to_draw[0]["brief"]
+
+
+def test_dispatch_payload_carries_style_block(client, ingest, admin, make_item_fn,
+                                              import_payload_factory, wav_file,
+                                              store_fixture):
+    """Việc vẽ phải kèm style — thiếu style thì muse vẽ sai phong cách."""
+    from backend.app.service_board import BoardService
+    from backend.app.service_items import ItemService
+
+    item = make_item_fn("style-payload")
+    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
+    payload["audio"]["file_path"] = str(wav_file(8.0))
+    assert client.post(f"/api/v1/items/{item}/shots/import",
+                       headers=ingest, json=payload).status_code == 201
+    store_fixture.execute(
+        "UPDATE shots SET character_ids='[\"commander\"]' WHERE item_id=?", (item,))
+    client.put(f"/api/v1/todos/{item}/cast", headers=admin, json={
+        "characters": [{"name": "commander", "role": "main", "brief": "grey hair"}]})
+    client.post(f"/api/v1/todos/{item}/cast/lock", headers=admin)
+
+    res = BoardService(store_fixture, ItemService(store_fixture)).next_shot(item, "muse-9")
+    style = res["shot"].get("style_block") or ""
+    assert "NOT 2D illustration" in style, style[:80]
+    assert len(style) > 200
+
+
+def test_style_endpoint_serves_verified_block(client, ingest):
+    r = client.get("/api/v1/style", headers=ingest)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["style_block"]
+    assert "NOT 2D illustration" in body["style_block"]
+
+
+def test_dispatch_payload_carries_style_block(client, ingest, admin, make_item_fn,
+                                              import_payload_factory, wav_file,
+                                              store_fixture):
+    """Việc vẽ phải kèm style — thiếu style thì muse vẽ sai phong cách."""
+    from backend.app.service_board import BoardService
+    from backend.app.service_items import ItemService
+
+    item = make_item_fn("style-payload")
+    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
+    payload["audio"]["file_path"] = str(wav_file(8.0))
+    assert client.post(f"/api/v1/items/{item}/shots/import",
+                       headers=ingest, json=payload).status_code == 201
+    store_fixture.execute(
+        "UPDATE shots SET character_ids='[\"commander\"]' WHERE item_id=?", (item,))
+    client.put(f"/api/v1/todos/{item}/cast", headers=admin, json={
+        "characters": [{"name": "commander", "role": "main", "brief": "grey hair"}]})
+    client.post(f"/api/v1/todos/{item}/cast/lock", headers=admin)
+
+    res = BoardService(store_fixture, ItemService(store_fixture)).next_shot(item, "muse-9")
+    style = res["shot"].get("style_block") or ""
+    assert "NOT 2D illustration" in style, style[:80]
+    assert len(style) > 200
+
+
+def test_style_endpoint_serves_verified_block(client, ingest):
+    r = client.get("/api/v1/style", headers=ingest)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["style_block"]
+    assert "NOT 2D illustration" in body["style_block"]
