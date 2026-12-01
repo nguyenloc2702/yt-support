@@ -117,6 +117,24 @@ def _extract_subject(prompt: str) -> str:
     return p.strip(" .")
 
 
+def _subject_from_narration(narration: str) -> str:
+    """Dựng mô tả chủ thể từ chính câu thoại khi không có prompt.
+
+    Không thay được người viết, nhưng đủ để hình có nội dung đúng chủ đề thay
+    vì một câu placeholder.
+    """
+    text = (narration or "").strip()
+    if not text:
+        return "an empty frame of the subject"
+    # bỏ câu hỏi tu từ, giữ câu kể
+    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", text) if p.strip()]
+    concrete = [p for p in parts if "?" not in p] or parts
+    core = max(concrete, key=len) if concrete else text
+    core = re.sub(r"[.!?]+$", "", core).strip()
+    core = re.sub(r"\b(\d[\d,.]*)\b", lambda m: m.group(0), core)
+    return core[:160].lower()
+
+
 def _chapter_of(i: int, n: int, chapters: int) -> int:
     return min(chapters - 1, int(i / max(1, n) * chapters))
 
@@ -137,13 +155,17 @@ def rebuild_prompts(shots: list[dict], chapters: int = 5) -> list[dict]:
         cam = CAMERA_CYCLE[i % len(CAMERA_CYCLE)]
         mood = MOODS[(i // 4) % len(MOODS)]
         subject = _extract_subject(s.get("visual_prompt") or "")
+        # Không có chủ thể dùng được ⇒ lấy từ lời. Prompt rỗng/placeholder mà
+        # vẫn dựng ra prompt thì cả job thành một câu vô nghĩa lặp 82 lần.
+        if len(subject) < 24 or "placeholder" in subject.lower():
+            subject = _subject_from_narration(s.get("narration") or "")
         shot_type = "scene"
         on_screen = ""
 
         # Quota theo chuẩn: diagram ≥10%, hình cắt ≥8%, người ≥15%.
         # Không dựa vào "beat có số" một cách ngẫu nhiên — phải chia đều, nếu
         # không thì phân bổ lại trôi như job ISS cũ.
-        is_diagram = (i % 10 == 3) and i > 2
+        is_diagram = (i % 9 == 3) and i > 2
         is_cutaway = (i % 12 == 6)
         is_person = (i % 5 == 1)
 
