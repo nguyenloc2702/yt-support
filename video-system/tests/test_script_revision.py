@@ -644,3 +644,33 @@ def test_shot_direction_keeps_subject_text():
     out = sd.rebuild_prompts(rows)[0]
     assert "hatch wheel" in out["visual_prompt"]
     assert "Stylized render" not in out["visual_prompt"]
+
+
+def test_character_sheet_payload_names_the_character(client, ingest, admin,
+                                                     make_item_fn,
+                                                     import_payload_factory,
+                                                     wav_file, store_fixture,
+                                                     approve_keyframes):
+    """needs_character_sheet phải nói rõ vẽ AI — nếu không 54 muse vẽ cùng một người."""
+    from backend.app.service_board import BoardService
+    from backend.app.service_items import ItemService
+
+    item = make_item_fn("cast-payload")
+    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
+    payload["audio"]["file_path"] = str(wav_file(8.0))
+    assert client.post(f"/api/v1/items/{item}/shots/import",
+                       headers=ingest, json=payload).status_code == 201
+    store_fixture.execute(
+        "UPDATE shots SET character_ids='[\"commander\"]' WHERE item_id=?", (item,))
+
+    client.put(f"/api/v1/todos/{item}/cast", headers=admin, json={
+        "characters": [{"name": "commander", "role": "main",
+                        "brief": "man in his fifties, grey hair, blue flight suit"}]})
+    client.post(f"/api/v1/todos/{item}/cast/lock", headers=admin)
+
+    board = BoardService(store_fixture, ItemService(store_fixture))
+    res = board.next_shot(item, "muse-1")
+    assert res["reason"] == "needs_character_sheet", res["reason"]
+    to_draw = res["shot"].get("characters_to_draw") or []
+    assert [c["name"] for c in to_draw] == ["commander"]
+    assert "flight suit" in to_draw[0]["brief"]

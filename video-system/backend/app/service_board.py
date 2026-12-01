@@ -616,8 +616,14 @@ class BoardService:
                     # Cả bucket đang bị người khác giữ — thử bucket tiếp theo
                     # thay vì trả về "không có việc" trong khi vẫn còn việc khác.
                     continue
+                payload = self._format_shot(shot, caller=caller, privileged=privileged)
+                if reason == "needs_character_sheet":
+                    # Không kèm tên + mô tả thì 54 muse cùng vẽ "nhân vật đầu
+                    # tiên" và không ai vẽ nhân vật thứ hai, thứ ba.
+                    payload["characters_to_draw"] = self._characters_to_draw(
+                        item_id, shot, cast_status)
                 return {
-                    "shot": self._format_shot(shot, caller=caller, privileged=privileged),
+                    "shot": payload,
                     "reason": reason,
                     "claim_lease_until": lease,
                     "claim_lease_sec": (
@@ -760,6 +766,37 @@ class BoardService:
             if status == "pending_review":
                 return "review"
         return "ok"
+
+    def _characters_to_draw(self, item_id: str, shot: dict,
+                            cast_status: dict | None) -> list[dict]:
+        """Nhân vật mà shot này cần, kèm mô tả để muse vẽ đúng người."""
+        try:
+            import json as _json
+            from . import service_cast as cast
+            raw = shot.get("character_ids")
+            needed = _json.loads(raw) if isinstance(raw, str) and raw else (raw or [])
+        except Exception:  # noqa: BLE001
+            needed = []
+        try:
+            sheets = cast.approved_sheets(self.store, item_id) or {}
+        except Exception:  # noqa: BLE001
+            sheets = {}
+        status = cast_status or {}
+        out: list[dict] = []
+        for name in needed:
+            if name in sheets:
+                continue  # đã có ảnh duyệt rồi
+            row = self.store.query_one(
+                "SELECT name, role, brief FROM character_sheets "
+                "WHERE item_id=? AND name=? ORDER BY version DESC LIMIT 1",
+                (item_id, name))
+            out.append({
+                "name": name,
+                "role": (row or {}).get("role") or "supporting",
+                "brief": (row or {}).get("brief") or "",
+                "sheet_status": status.get(name) or "draft",
+            })
+        return out
 
     @staticmethod
     def _keyframe_status(shot: dict, approved_hashes: dict | None = None) -> str:
