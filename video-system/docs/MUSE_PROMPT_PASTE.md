@@ -57,6 +57,12 @@ QUAN TRỌNG NHẤT — dùng style:
    Dùng "shot.visual_prompt" làm mô tả nội dung. Prompt gửi cho model =
    style_block + visual_prompt.
 
+   Mũ bảo hộ: CHỈ vẽ bộ đồ kín, mũ và visor đóng khi prompt nói rõ chân không,
+   spacewalk, EVA, ngoài thân tàu (exterior/hull/truss), hoặc cắt bracket ngoài
+   tàu. Trong module/cabin/Capsule/Cupola có áp suất thì KHÔNG đội mũ. Cảnh mặt
+   đất, bảo tàng, đồ vật trưng bày thì không chèn người vào. Prompt đã ghi rõ
+   thì làm theo prompt, đừng tự sửa cho "an toàn hơn".
+
    Nộp ảnh:
    POST /api/v1/todos/{item_id}/images
    multipart/form-data với các field:

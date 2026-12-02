@@ -64,6 +64,27 @@ nội dung, không chỉ sai hình.
 
 ---
 
+## C2. Mũ bảo hộ — đúng môi trường mới đúng ảnh
+
+Đây là lỗi tưởng nhỏ mà làm video sụp ngay: người ở chân không mà mặt trần,
+hoặc người trong cabin kín mà lại đội mũ.
+
+| Môi trường | Mũ | Căn cứ trong `visual_prompt` / lời thoại |
+|---|---|---|
+| Chân không, spacewalk, EVA, ngoài thân tàu (hull / truss / exterior), cắt bracket ngoài tàu | **BẮT BUỘC** — bộ đồ kín, mũ và visor đóng | `vacuum`, `spacewalk`, `EVA`, `exterior`, `hull`, `truss`, `airlock`, `cut through a bracket` |
+| Một người trên quỹ đạo, một người trên mặt đất | **Chỉ người trên quỹ đạo** có mũ | `one on green ground, one in orbit` |
+| Trong module / cabin / Capsule / Cupola / hành lang, trạm có áp suất | **KHÔNG được đội mũ** | `module interior`, `cabin`, `capsule`, `cupola`, `corridor`, `inside the station` |
+| Mặt đất, bảo tàng, đồ vật trưng bày (găng tay trong tủ, huy hiệu, dụng cụ) | **Không có người**, không nói đến mũ | `museum case`, `on a stand`, `two stacks of coins` |
+
+`in orbit` và `floating` **không** tự động có nghĩa là EVA: người ở trong trạm
+cũng đang quỹ đạo và cũng lơ lửng. Chỉ coi là EVA khi có thêm từ chân không /
+ngoài thân tàu ở trên.
+
+Mã trả bài: `IDENTITY_DRIFT` nếu sai người, `COSTUME_WRONG` nếu sai bộ đồ/mũ,
+`WRONG_SUBJECT` nếu ảnh đưa người vào shot đồ vật.
+
+---
+
 ## D. Cách kiểm style — chỗ hay sai nhất
 
 Không nhớ style từ tài liệu cũ. **Copy nguyên văn `style_block` từ payload**, đối

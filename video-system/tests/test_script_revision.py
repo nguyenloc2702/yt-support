@@ -709,6 +709,20 @@ def test_shot_direction_glove_in_museum_is_not_a_person():
     assert "figure" not in p, p
 
 
+def test_shot_direction_strips_broken_placeholder_fragment():
+    """Rác 'exploded view of very , subject small in frame' phải bị bỏ."""
+    from backend.app import service_shot_direction as sd
+
+    rows = [{"index": 7, "narration": "The station is one hundred metres across.",
+             "visual_prompt": "close detail shot. exploded view of very , subject small in frame. "
+                              "Earth's limb at sunrise, the station a bright speck crossing. "
+                              "Camera: slow drift left.",
+             "shot_type": "scene", "on_screen_text": ""}]
+    p = sd.rebuild_prompts(rows)[0]["visual_prompt"].lower()
+    assert "of very" not in p
+    assert "earth's limb at sunrise" in p
+
+
 def test_shot_direction_strips_legacy_half_figure_template():
     """Prompt cũ chứa cụm 'figure half in frame' phải được làm sạch khi rebuild."""
     from backend.app import service_shot_direction as sd

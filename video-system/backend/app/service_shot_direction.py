@@ -155,6 +155,9 @@ def _extract_subject(prompt: str) -> str:
     # shot bình nhiên liệu, số tiền, bóng đêm cũng có một cái vai người vô nghĩa.
     p = re.sub(r"a figure half in frame\s*—\s*shoulders and hands only\s*—\s*",
                "", p, flags=re.I)
+    # Rác từ bản prompt cũ: "exploded view of very , subject small in frame."
+    p = re.sub(r"(?:exploded view of\s*)?very\s*,\s*subject small in frame\.?",
+               "", p, flags=re.I)
     return p.strip(" .")
 
 
