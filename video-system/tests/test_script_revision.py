@@ -709,6 +709,23 @@ def test_shot_direction_glove_in_museum_is_not_a_person():
     assert "figure" not in p, p
 
 
+def test_shot_direction_rebuild_is_idempotent():
+    """Apply rebuild hai lần không được nhân đôi prefix mũ / cutaway."""
+    from backend.app import service_shot_direction as sd
+
+    def _rows(prompt: str):
+        return [{"index": i + 1,
+                 "narration": "Two cosmonauts cut through a bracket in a vacuum.",
+                 "visual_prompt": prompt if i == 1 else "medium shot. a hatch wheel. Camera: static.",
+                 "shot_type": "scene", "on_screen_text": ""} for i in range(2)]
+
+    first = sd.rebuild_prompts(_rows("medium shot. the Russian segment exterior. "
+                                     "Camera: static."))[1]["visual_prompt"]
+    again = sd.rebuild_prompts(_rows(first))[1]["visual_prompt"]
+    assert again == first, (first, again)
+    assert first.lower().count("helmet and visor clearly closed") == 1
+
+
 def test_shot_direction_strips_broken_placeholder_fragment():
     """Rác 'exploded view of very , subject small in frame' phải bị bỏ."""
     from backend.app import service_shot_direction as sd

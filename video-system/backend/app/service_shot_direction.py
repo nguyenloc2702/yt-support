@@ -158,6 +158,21 @@ def _extract_subject(prompt: str) -> str:
     # Rác từ bản prompt cũ: "exploded view of very , subject small in frame."
     p = re.sub(r"(?:exploded view of\s*)?very\s*,\s*subject small in frame\.?",
                "", p, flags=re.I)
+    # Idempotent: rebuild chạy lại lần 2 không được nhân đôi prefix/clause
+    # do chính compiler này sinh ra ở lần trước.
+    p = re.sub(r"a suited figure visible chest-up, helmet and visor clearly closed\s*—\s*",
+               "", p, flags=re.I)
+    p = re.sub(r"a person visible chest-up, face readable\s*—\s*", "", p, flags=re.I)
+    p = re.sub(r"The (?:figure in orbit wears|human figure wears|person is inside)"
+               r"[^.]*\.?", "", p, flags=re.I)
+    # Bỏ mọi tiền tố cắt ngang ở đầu để is_cutaway chỉ thêm đúng một cái.
+    for _ in range(4):
+        stripped = re.sub(
+            r"^(?:cutaway view of|cross-section of|exploded view of|see-through view of)\s*",
+            "", p, flags=re.I)
+        if stripped == p:
+            break
+        p = stripped
     return p.strip(" .")
 
 

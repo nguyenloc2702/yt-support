@@ -2730,6 +2730,11 @@ async def post_rebuild_direction(item_id: str, request: Request):
                     conn.execute(
                         "DELETE FROM keyframe_reviews WHERE item_id=? AND shot_index=?",
                         (item_id, idx))
+                    # keyframe_url trong API đọc từ todo_images, không đọc
+                    # shots.keyframe_asset_id — không xóa ở đây thì ảnh cũ vẫn hiện.
+                    conn.execute(
+                        "DELETE FROM todo_images WHERE item_id=? AND kind='keyframe' "
+                        "AND shot_index=?", (item_id, idx))
                     conn.execute(
                         "UPDATE shots SET keyframe_status=NULL, keyframe_round=0, "
                         "keyframe_hash=NULL, keyframe_asset_id=NULL, "
