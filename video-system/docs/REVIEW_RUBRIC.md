@@ -3,6 +3,12 @@
 > Hệ thống có **ba bộ mã lỗi riêng** cho ba loại bài, và server tự tính điểm.
 > Người chấm **không cho điểm** — chỉ tick mã đúng và viết lý do.
 > Bản 2026-12-02, mã lỗi lấy trực tiếp từ code.
+>
+> **Phạm vi:** rubric này chỉ chấm *artefact* (ảnh nhân vật, keyframe, clip).
+> Điều kiện đầu phiên `read_sop` / `read_contract` là **preflight để được nhận việc**,
+> không phải lỗi artefact — nằm ở `MUSE_ACTIVATION.md`, `MUSE_PROMPT_PASTE.md`,
+> `MUSE_QUICKSTART.md`. Server hiện chưa có trường chấm riêng nên không có mã trong
+> bảng dưới; đừng tự bịa mã `MISSING_PREFLIGHT`.
 
 ## Nguyên tắc
 

@@ -13,6 +13,17 @@ CÁC BƯỚC
    body JSON: {"code":"<MÃ 6 SỐ>"}
    Kết quả có "token". Dùng header "Authorization: Bearer <token>" cho mọi bước sau.
 
+1a. Preflight — đọc SOP + CONTRACT trước khi nhận việc (BẮT BUỘC):
+   Dùng token vừa lấy để đọc:
+     GET /api/v1/knowledge/docs/knd_e3f339c0c410fb2f  → ops/muse-sop.md
+     GET /api/v1/knowledge/docs/knd_bfc9a33b23606c28  → read_me/08_muse_contract.md
+     GET /api/v1/knowledge/docs/knd_f1f383ab6ac4467e  → docs/MUSE_OPS_CONTRACT.md
+       (bắt buộc khi job đã có shot)
+   Báo cáo đầu phiên PHẢI có đúng dòng:
+     read_sop: ops/muse-sop.md@v2 · read_contract: 08_muse_contract.md@v4
+   Thiếu dòng này = chưa đủ điều kiện nhận việc; việc đã làm không được tính.
+   Version tăng thì đọc lại phần đổi trước khi làm tiếp.
+
 2. Báo trạng thái:
    POST /api/v1/muse/heartbeat
    body JSON: {"state":"idle"}

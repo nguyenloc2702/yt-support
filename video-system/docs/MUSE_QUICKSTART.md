@@ -14,6 +14,26 @@ export H="Authorization: Bearer <token>"
 
 Token dùng cho mọi lệnh. Không có vai — mỗi muse làm cả ba: vẽ ảnh, gen clip, duyệt.
 
+## 1a. Preflight — đọc SOP + CONTRACT trước khi nhận việc
+
+Bắt buộc, trước cả heartbeat/work/next. Đọc bằng token vừa lấy:
+
+```bash
+GET /api/v1/knowledge/docs/knd_e3f339c0c410fb2f   # ops/muse-sop.md
+GET /api/v1/knowledge/docs/knd_bfc9a33b23606c28   # read_me/08_muse_contract.md
+GET /api/v1/knowledge/docs/knd_f1f383ab6ac4467e   # docs/MUSE_OPS_CONTRACT.md (khi job đã có shot)
+```
+
+Báo cáo đầu phiên phải có dòng:
+
+```text
+read_sop: ops/muse-sop.md@v2 · read_contract: 08_muse_contract.md@v4
+```
+
+Thiếu dòng = chưa đủ điều kiện nhận việc; việc làm không được tính. Đây là `Luật 0`
+trong `KNOWLEDGE_AGENT_CONTRACT.md`, server trả đầy đủ qua
+`GET /api/v1/knowledge/contract` → `must_read_first`.
+
 ## 2. Vòng lặp (không cần biết job nào)
 
 ```bash

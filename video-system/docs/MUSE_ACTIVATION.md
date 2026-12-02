@@ -16,11 +16,12 @@ Mỗi lần được gọi:
 
 ```
 1. đăng nhập (nếu chưa có token)
-2. báo trạng thái (heartbeat)
-3. xin MỘT việc (work/next)
-4. làm đúng việc đó
-5. nộp kết quả
-6. báo cáo ngắn, kết thúc
+2. đọc SOP + CONTRACT (preflight), khai dòng read_sop/read_contract
+3. báo trạng thái (heartbeat)
+4. xin MỘT việc (work/next)
+5. làm đúng việc đó
+6. nộp kết quả
+7. báo cáo ngắn, kết thúc
 ```
 
 Không có việc (`no_work`) thì **báo "không có việc" và kết thúc**. Việc gọi lại là
@@ -41,6 +42,26 @@ curl -s -X POST -H "Content-Type: application/json" \
 
 Dùng `token` ở header `Authorization: Bearer <token>` cho các bước sau.
 Gặp `401` thì đăng nhập lại một lần; vẫn lỗi thì báo và dừng.
+
+## Bước 1a — Preflight: đọc SOP + CONTRACT (bắt buộc)
+
+Trước khi heartbeat hay `work/next`, đọc bằng token vừa lấy:
+
+```bash
+GET /api/v1/knowledge/docs/knd_e3f339c0c410fb2f   # ops/muse-sop.md
+GET /api/v1/knowledge/docs/knd_bfc9a33b23606c28   # read_me/08_muse_contract.md
+GET /api/v1/knowledge/docs/knd_f1f383ab6ac4467e   # docs/MUSE_OPS_CONTRACT.md (bắt buộc khi job đã có shot)
+```
+
+Báo cáo đầu phiên phải có đúng dòng:
+
+```text
+read_sop: ops/muse-sop.md@v2 · read_contract: 08_muse_contract.md@v4
+```
+
+Thiếu dòng này = **chưa đủ điều kiện nhận việc**; việc đã làm không được tính.
+Nếu version tăng so với lần trước, đọc lại phần thay đổi rồi mới làm tiếp.
+Đây là `Luật 0` trong `KNOWLEDGE_AGENT_CONTRACT.md`, không phải khuyến nghị.
 
 ## Bước 2 — báo trạng thái
 
