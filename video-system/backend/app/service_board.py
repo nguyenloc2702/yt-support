@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 
 from . import new_id, now, service_flags
 from .service_items import ItemService
 from . import service_cast as cast
+from . import service_keyframe as keyframe_gate
 from . import service_script_claim as script_claim
 from .store import Store
 
@@ -27,6 +29,132 @@ DEFECT_TABLE: dict[str, tuple[float, bool, str]] = {
 
 # Khoảng nghỉ gợi ý cho vòng lặp reviewer khi mode=review hết việc.
 REVIEW_RETRY_AFTER_SEC = 30
+
+# -- C-7 (phạm vi thu hẹp): tier rủi ro, CHỈ để xếp thứ tự chấm ----------------
+#
+# Owner chốt 2026-11-27: cờ xanh luôn cần **2 phiếu pass từ 2 danh tính khác
+# nhau**, tier không được hạ số phiếu ở bất kỳ mức nào. Vì thế tier không còn là
+# công cụ giảm tải — nó chỉ trả lời "chấm shot nào trước". Hệ quả thiết kế:
+#
+# - Tier là **read-only, suy ra**, không có cột DB, không có endpoint sửa. Cho
+#   sửa thì agent sẽ hạ tier để né bị soi.
+# - Không đụng `_board_status`: xanh vẫn là ">= 2 pass, 0 fail".
+#
+# Suy camera_move: prompt thật (`service_shot_direction`) ghi rõ "static",
+# "slow push-in", "slow pull-out", "handheld drift"... nên đọc chữ trong prompt
+# là nguồn chính xác nhất. Prompt không nói gì về máy quay thì lấy rotation
+# `index mod 5` của spec §6.1. Không suy được cả hai ⇒ None ⇒ tier **B**, tuyệt
+# đối không đoán A.
+
+# Rotation của spec §6.1: index mod 5 -> hướng máy quay.
+CAMERA_ROTATION = ("push-in", "drift-left", "STATIC", "drift-right", "pull-out")
+
+TIER_RANK = {"A": 0, "B": 1, "C": 2}
+
+_MOVING_RE = re.compile(
+    r"\b(push[- ]?in|pull[- ]?out|push[- ]?out|pull[- ]?in|zoom(?:ing)?|dolly|"
+    r"truck(?:ing)?|pan(?:ning)?|tilt(?:ing)?|orbit(?:ing)?|tracking|track|"
+    r"crane|handheld|drift(?:ing)?|rack focus|whip)\b",
+    re.I,
+)
+_STATIC_RE = re.compile(
+    r"\b(static|locked[- ]off|fixed camera|no camera movement|still frame)\b", re.I
+)
+_PERSON_RE = re.compile(
+    r"\b(man|men|woman|women|person|people|human|astronaut|cosmonaut|cosmonauts|"
+    r"commander|engineer|pilot|scientist|technician|face|faces|hand|hands|"
+    r"arm|arms|finger|fingers|silhouette|crew)\b",
+    re.I,
+)
+_GLASS_RE = re.compile(
+    r"\b(reflect|reflects|reflection|reflections|reflective|glass|mirror|visor|"
+    r"window|windowpane)\b",
+    re.I,
+)
+_TEXT_RE = re.compile(
+    r"\b(text|letters?|words?|numbers?|digits?|label|labels|readout|readable|"
+    r"signage|sign|inscription|gauge|dial|caption|ticker)\b",
+    re.I,
+)
+_MECHANICAL_RE = re.compile(
+    r"\b(panel|panels|module|modules|truss|solar array|antenna|radiator|"
+    r"engine|engines|thruster|thrusters|bolt|bolts|pipe|pipes|valve|valves|"
+    r"gear|gears|piston|turbine|cable|cables|hatch|airlock|docking port|grid|"
+    r"strut|beam|bracket|hose|nozzle|tank)\b",
+    re.I,
+)
+_DIGIT_RE = re.compile(r"\d")
+
+
+def camera_move_for(shot: dict) -> str | None:
+    """Hướng máy quay của shot (read-only, suy ra — không phải field lưu trữ).
+
+    Trả `"STATIC"`, một nhãn chuyển động (vd `"push-in"`, `"drift"`), hoặc
+    `None` khi không suy được gì (thiếu cả prompt lẫn index).
+    """
+    prompt = str(shot.get("visual_prompt") or "")
+    if _STATIC_RE.search(prompt):
+        return "STATIC"
+    moving = _MOVING_RE.search(prompt)
+    if moving:
+        return re.sub(r"\s+", "-", moving.group(1).lower())
+    try:
+        idx = int(shot.get("index_num"))
+    except (TypeError, ValueError):
+        return None
+    return CAMERA_ROTATION[idx % 5]
+
+
+def derive_tier(shot: dict) -> str:
+    """Tier A/B/C — mức rủi ro lỗi nặng, CHỈ dùng để xếp thứ tự chấm.
+
+    | Tier | Điều kiện |
+    |---|---|
+    | A | có mặt người / kính phản chiếu / chữ hoặc số trên hình, hoặc máy quay động |
+    | B | STATIC, không mặt người, có chi tiết máy móc (hoặc không suy được gì) |
+    | C | STATIC, vật thể đơn, không chữ, < 3s |
+
+    Lý do xếp A trước: theo bảng 4.2, lỗi nặng (mặt phản chiếu, sai hướng camera,
+    subject ra khung) tập trung ở tier A. 385 shot không chấm cùng lúc, nên chấm
+    A trước là cách duy nhất để rủi ro giảm sớm.
+    """
+    prompt = str(shot.get("visual_prompt") or "")
+    move = camera_move_for(shot)
+    if move is None:
+        return "B"  # không suy được thì mặc định B — không đoán A
+    if move != "STATIC":
+        return "A"
+    if (
+        _PERSON_RE.search(prompt)
+        or _GLASS_RE.search(prompt)
+        or _TEXT_RE.search(prompt)
+        or _DIGIT_RE.search(prompt)
+    ):
+        return "A"
+    if _MECHANICAL_RE.search(prompt):
+        return "B"
+    try:
+        dur = float(shot.get("audio_end_sec") or 0.0) - float(
+            shot.get("audio_start_sec") or 0.0
+        )
+    except (TypeError, ValueError):
+        dur = 0.0
+    if 0.0 < dur < 3.0:
+        return "C"
+    return "B"
+
+
+def review_sort_key(shot: dict) -> tuple[int, int, int]:
+    """Khoá xếp hàng chờ chấm: priority tay > tier rủi ro > index.
+
+    Priority đứng trước tier vì đó là ý chí của người điều phối; tier chỉ phá
+    hoà giữa các shot cùng priority (mặc định 0).
+    """
+    return (
+        -int(shot.get("priority") or 0),
+        TIER_RANK[derive_tier(shot)],
+        int(shot["index_num"]),
+    )
 
 
 def review_claim_lease_sec() -> float:
@@ -292,6 +420,9 @@ class BoardService:
             "index": shot["index_num"],
             "index_num": shot["index_num"],
             "priority": int(shot.get("priority") or 0),
+            # C-7: cả hai đều SUY RA, read-only — client không được gửi lên.
+            "tier": derive_tier(shot),
+            "camera_move": camera_move_for(shot),
             "status": bs,
             "pipeline_status": shot["status"],
             "grandfathered": bool(shot.get("grandfathered")),
@@ -400,7 +531,9 @@ class BoardService:
           1. version đã có 1 pass — thêm đúng 1 lượt là xanh, mỗi lượt review
              sinh giá trị cao nhất;
           2. version chưa ai chấm — cần đủ 2 lượt.
-        Trong mỗi nhóm giữ thứ tự index_num ASC của danh sách vào.
+        Trong mỗi nhóm: priority tay (lớn trước) -> tier A/B/C -> index_num ASC.
+        Tier đứng sau priority vì owner đã chốt tier không được hạ số phiếu, nó
+        chỉ là khoá phá hoà để shot rủi ro cao được soi trước.
         """
         tier_close: list[dict] = []
         tier_open: list[dict] = []
@@ -424,6 +557,11 @@ class BoardService:
             if lease_until and float(lease_until) > t_now and s.get("review_claimed_by") != caller:
                 continue
             (tier_close if passes == 1 else tier_open).append(s)
+        # Tier chỉ phá hoà TRONG từng nhóm: trộn rồi sort sẽ làm shot 0 phiếu
+        # tier A nhảy lên trước shot 1 phiếu tier C, phá đúng cái luật "1 phiếu
+        # trước" ở trên. Vì vậy sort riêng rồi mới nối.
+        tier_close.sort(key=review_sort_key)
+        tier_open.sort(key=review_sort_key)
         return tier_close + tier_open
 
     def next_shot(
@@ -562,7 +700,10 @@ class BoardService:
                     # clip. Trước đây server không kiểm, nên muse có thể gen
                     # thẳng từ prompt — tiền gen tiêu trước khi ai nhìn ảnh.
                     kf = self._keyframe_status(s, cast_hashes)
-                    if kf == "approved":
+                    gate_closed = self._keyframe_gate_closed(item_id, s)
+                    if kf == "approved" or (kf == "pending_review" and gate_closed):
+                        # Đủ phiếu rồi thì coi như đã duyệt, dù cột status chưa
+                        # kịp đổi — nếu không, shot đã xong vẫn chiếm hàng chấm.
                         buckets["empty_ready"].append(s)
                     elif kf == "pending_review":
                         # Không giao lại chính ảnh mình vừa vẽ: chấm sẽ ăn 403
@@ -580,7 +721,13 @@ class BoardService:
         # nho truoc. Khong doi thu tu cac nhom (red_regen van truoc empty_ready)
         # — priority chi pha trong nhom, de khong the dung no de nhay coc
         # cong script hay luat 2 phieu.
+        #
+        # `waiting_review` KHONG sort lai o day: `_review_bucket` da xep theo
+        # (1 phieu truoc -> priority -> tier -> index). Sort lai bang khoa tren
+        # se xoa mat ca luat "1 phieu truoc" lan thu tu tier (C-7).
         for _key, _items in buckets.items():
+            if _key == "waiting_review":
+                continue
             _items.sort(key=lambda s: (-int(s.get("priority") or 0),
                                        int(s["index_num"])))
 
@@ -841,6 +988,27 @@ class BoardService:
         # Có ảnh nhưng chưa có trạng thái (dữ liệu cũ) ⇒ coi như đã duyệt để
         # 21 job đang chạy không bị chặn giữa đường bởi cổng mới.
         return "approved" if shot.get("keyframe_asset_id") else "missing"
+
+    def _keyframe_gate_closed(self, item_id: str, shot: dict) -> bool:
+        """Cổng đã đủ phiếu thì KHÔNG được giao review nữa.
+
+        Bug 2026-12-02: shot 1 và 13 có 1 approve (đủ `approvals_needed()`),
+        `gate_closed=true`, nhưng cột `keyframe_status` vẫn là `pending_review`
+        nên Board cứ xếp chúng vào `keyframe_review` mãi — muse nhận cùng một
+        việc, bấm duyệt thì ăn 409, không bao giờ tới shot khác.
+        """
+        status = (shot.get("keyframe_status") or "").strip().lower()
+        if status in {"approved", "rejected"}:
+            return True
+        idx = shot.get("index_num") or shot.get("index")
+        if idx is None:
+            return False
+        row = self.store.query_one(
+            "SELECT COUNT(DISTINCT reviewer) AS c FROM keyframe_reviews "
+            "WHERE item_id=? AND shot_index=? AND keyframe_round=? "
+            "AND verdict='approve' AND stale=0",
+            (item_id, int(idx), int(shot.get("keyframe_round") or 1)))
+        return int((row or {}).get("c") or 0) >= keyframe_gate.approvals_needed()
 
     def _try_keyframe_claim(self, shot: dict, caller: str) -> float | None:
         """CAS giữ chỗ việc VẼ / DUYỆT keyframe."""
@@ -1418,10 +1586,15 @@ class BoardService:
         }
 
     def board_summary(self, item_id: str) -> dict[str, Any]:
-        """Header counts for C-6: green vs grandfathered vs red."""
+        """Header counts for C-6: green vs grandfathered vs red.
+
+        `by_tier` (C-7): đếm shot theo tier rủi ro để người điều phối biết còn
+        bao nhiêu việc nặng, không phải quét cả 385 thẻ.
+        """
         self._require_item(item_id)
         shots = self.store.query(
-            "SELECT board_status, video_hash, grandfathered FROM shots "
+            "SELECT board_status, video_hash, grandfathered, index_num, "
+            "visual_prompt, priority, audio_start_sec, audio_end_sec FROM shots "
             "WHERE item_id=? AND status != 'superseded'",
             (item_id,),
         )
@@ -1430,7 +1603,9 @@ class BoardService:
         red = 0
         generated = 0
         empty = 0
+        by_tier = {"A": 0, "B": 0, "C": 0}
         for s in shots:
+            by_tier[derive_tier(s)] += 1
             bs = self._board_status(s)
             gf = bool(s.get("grandfathered"))
             if bs == "green":
@@ -1459,6 +1634,7 @@ class BoardService:
             "generated": generated,
             "empty": empty,
             "outside_board": outside_board,
+            "by_tier": by_tier,
             "header_text": f"Xanh {green} · Cũ (chưa chấm) {grandfathered} · Đỏ {red}"
                            + (f" · Ngoài board {outside_board}" if outside_board else ""),
         }

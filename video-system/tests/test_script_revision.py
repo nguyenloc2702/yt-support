@@ -776,6 +776,30 @@ def test_direction_rebuild_can_reset_stale_keyframes(
     assert row["keyframe_hash"] is None
 
 
+def test_board_treats_closed_keyframe_gate_as_done_not_review(
+        client, ingest, make_item_fn, import_payload_factory, wav_file, store_fixture):
+    """Đủ 1 approve thì cổng đóng — không được giao review mãi (bug shot 1/13)."""
+    from backend.app.service_board import BoardService
+    from backend.app.service_items import ItemService
+
+    item = make_item_fn("kf-gate-closed")
+    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
+    payload["audio"]["file_path"] = str(wav_file(8.0))
+    assert client.post(f"/api/v1/items/{item}/shots/import",
+                       headers=ingest, json=payload).status_code == 201
+    store_fixture.execute(
+        "UPDATE shots SET keyframe_status='pending_review', keyframe_round=1, "
+        "keyframe_hash='h' WHERE item_id=?", (item,))
+    store_fixture.execute(
+        "INSERT INTO keyframe_reviews (id, item_id, shot_index, keyframe_round, "
+        "keyframe_hash, reviewer, verdict, created_at) VALUES (?,?,?,?,?,?,?,?)",
+        (f"kf-{item}", item, 1, 1, "h", "muse-other", "approve", 1.0))
+    board = BoardService(store_fixture, ItemService(store_fixture))
+    shot = {"index_num": 1, "keyframe_status": "pending_review",
+            "keyframe_round": 1, "keyframe_asset_id": "a"}
+    assert board._keyframe_gate_closed(item, shot) is True
+
+
 def test_character_sheet_payload_names_the_character(client, ingest, admin,
                                                      make_item_fn,
                                                      import_payload_factory,
