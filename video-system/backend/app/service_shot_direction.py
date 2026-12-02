@@ -65,6 +65,42 @@ _NUM_WORD_RE = re.compile(
     r"trillion|and|a)\s*){2,})"
     r"(" + "|".join(_UNITS) + r")\b", re.I)
 
+# Người chỉ được đưa vào khung khi lờithoại/chủ thể CÓ người thật. Ép cổng 15%
+# vào shot nói về bình nhiên liệu hay bóng đêm đường phố là tạo ảnh vô lý.
+# Không dùng đại từ (he/she/they/them) — "two stacks of them", "they call it"
+# là những chỗ từng bị hiểu nhầm là có người.
+_PERSON_RE = re.compile(
+    r"\b(astronauts?|cosmonauts?|crew|peoples?|persons?|men|man|women|woman|"
+    r"twins?|children|child|someone|engineers?|commanders?|figures?|humans?|"
+    r"bodies|body)\b", re.I)
+# Bàn tay/găng chỉ coi là có người khi KHÔNG phải đồ vật trưng bày.
+_HAND_RE = re.compile(r"\b(hands?|gloves?|fingertip)\b", re.I)
+_OBJECT_RE = re.compile(r"\b(museum|case|stand|exhibit|display|coin|coins|photo|"
+                        r"drawing|statue)\b", re.I)
+
+# CHỈ những môi trường này mới bắt buộc mũ kín.
+# - vacuum / spacewalk / EVA: chân không.
+# - exterior / hull / truss / airlock: ngoài thân tàu.
+# - "outside the station/hull/module", "cut through a bracket": thoát ra ngoài.
+# Không đưa "orbit", "floating", "drifting" vào đây: người ĐANG TRONG trạm cũng
+# "in orbit" và cũng "floating" trong trọng lực vi mô — đội mũ trong cabin là sai.
+_EVA_RE = re.compile(
+    r"\b(vacuum|spacewalks?|eva|exterior|hull|truss|airlock|"
+    r"outside the (?:station|hull|module|spacecraft|vehicle|ship)|"
+    r"on the outside|cut through a bracket)\b", re.I)
+# Trường hợp "một người ở trên quỹ đạo, một người trên mặt đất" thì chỉ người
+# trên quỹ đạo cần mũ — tách riêng để chèn mô tả đúng chỗ.
+_ORBIT_FIGURE_RE = re.compile(
+    r"\b(astronauts?|cosmonauts?|crew|people|persons?|twins?|figures?|humans?)\b"
+    r"[^.]{0,70}\bin orbit\b|\bin orbit\b[^.]{0,70}\b"
+    r"(astronauts?|cosmonauts?|crew|people|persons?|twins?|figures?|humans?)\b", re.I)
+# Đã mô tả mũ/visor thì không chèn lại.
+_SUIT_RE = re.compile(r"\b(helmet|visor|faceplate|eva suit|pressurized)\b", re.I)
+# Ngược lại: trong cabin có áp suất thì cấm đội mũ — ghi rõ để muse không
+# "bảo đảm an toàn" bằng cách chèn mũ vào ảnh nội thất.
+_CABIN_RE = re.compile(r"\b(module|cabin|capsule|cupola|corridor|interior|"
+                       r"inside the station|pressurized)\b", re.I)
+
 
 def _words_to_int(phrase: str) -> int | None:
     """Đổi 'four hundred and twenty' → 420. Trả None nếu không chắc."""
@@ -111,10 +147,55 @@ def _extract_subject(prompt: str) -> str:
     # bỏ cỡ cảnh
     p = re.sub(r"(extreme close-up macro|close detail shot|insert shot|medium shot|"
                r"wide establishing shot|wide shot|close-up)[.:]?\s*", "", p, flags=re.I)
-    # bỏ camera
-    p = re.sub(r"camera:[^.]*\.?\s*$", "", p, flags=re.I)
-    p = re.sub(r"^(chapter|mood):[^.]*\.\s*", "", p, flags=re.I)
+    # bỏ camera/mood/chapter ở BẤT KỲ đâu — compiler cũ từng nhét "Mood:..."
+    # vào giữa chủ thể, rebuild mà không dọn thì ra "Mood: x. Mood: x."
+    p = re.sub(r"\b(camera|mood|chapter):[^.]*\.?", "", p, flags=re.I)
+    p = re.sub(r"\s{2,}", " ", p)
+    # bỏ cụm "người lộ nửa người" do bản compiler cũ chèn — chính nó làm
+    # shot bình nhiên liệu, số tiền, bóng đêm cũng có một cái vai người vô nghĩa.
+    p = re.sub(r"a figure half in frame\s*—\s*shoulders and hands only\s*—\s*",
+               "", p, flags=re.I)
     return p.strip(" .")
+
+
+def _has_person(narration: str, subject: str) -> bool:
+    """Chỉ đưa người vào khung khi có người thật trong lời hoặc chủ thể."""
+    text = (narration or "") + " " + (subject or "")
+    if _PERSON_RE.search(text):
+        return True
+    # "A glove. A patch. A tool." trong tủ bảo tàng là đồ vật, không phải người.
+    return bool(_HAND_RE.search(text) and not _OBJECT_RE.search(text))
+
+
+def _needs_eva(narration: str, subject: str) -> bool:
+    """Có người + chân không/ngoài thân tàu MỚI bắt buộc mũ kín."""
+    text = (narration or "") + " " + (subject or "")
+    return bool(_EVA_RE.search(text)) or bool(_ORBIT_FIGURE_RE.search(text))
+
+
+def _suit_clause(narration: str, subject: str) -> str:
+    """Chèn mô tả bộ đồ kín đúng chỗ; cabin có áp suất thì KHÔNG chèn."""
+    if not _needs_eva(narration, subject) or not _has_person(narration, subject):
+        return ""
+    if _SUIT_RE.search(subject or ""):
+        return ""
+    if _ORBIT_FIGURE_RE.search((narration or "") + " " + (subject or "")):
+        return (" The figure in orbit wears a sealed EVA suit with helmet and "
+                "visor fully closed; the figure on the ground does not.")
+    return (" The human figure wears a sealed EVA suit with the helmet and "
+            "visor fully closed; no bare face in vacuum.")
+
+
+def _cabin_clause(narration: str, subject: str) -> str:
+    """Trong cabin có áp suất: nói rõ KHÔNG đội mũ để muse khỏi đoán sai."""
+    text = (narration or "") + " " + (subject or "")
+    if _needs_eva(text, "") or not _has_person(text, ""):
+        return ""
+    if not _CABIN_RE.search(text):
+        return ""
+    if _SUIT_RE.search(text):
+        return ""
+    return " The person is inside a pressurized cabin and is not wearing a helmet."
 
 
 def _subject_from_narration(narration: str) -> str:
@@ -187,10 +268,26 @@ def rebuild_prompts(shots: list[dict], chapters: int = 5) -> list[dict]:
         elif is_cutaway:
             subject = f"{CUTAWAY_PREFIX[i % len(CUTAWAY_PREFIX)]} {subject}"
             size = "close detail shot"
-        elif is_person:
-            subject = f"a figure half in frame — shoulders and hands only — {subject}"
+        elif is_person and _has_person(s.get("narration") or "", subject):
+            # Có người thật thì mới đặt người vào khung, và phải đúng môi trường.
+            narr_now = s.get("narration") or ""
+            if (_needs_eva(narr_now, subject)
+                    and not _ORBIT_FIGURE_RE.search(narr_now + " " + subject)):
+                subject = (f"a suited figure visible chest-up, helmet and visor "
+                           f"clearly closed — {subject}")
+            else:
+                # Trường hợp một người trên quỹ đạo / một người trên mặt đất:
+                # để _suit_clause ghi rõ chỉ người trên quỹ đạo mới có mũ.
+                subject = f"a person visible chest-up, face readable — {subject}"
             size = "medium shot"
 
+        narr = s.get("narration") or ""
+        suit = _suit_clause(narr, subject)
+        if suit:
+            subject = subject.rstrip(" .") + ". " + suit.strip()
+        cabin = _cabin_clause(narr, subject)
+        if cabin:
+            subject = subject.rstrip(" .") + ". " + cabin.strip()
         prompt = (f"{palette}. {size}. {subject}. "
                   f"Mood: {mood}. Camera: {cam}.")
         out.append({

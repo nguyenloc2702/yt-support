@@ -577,7 +577,7 @@ def test_shot_direction_meets_standard_quotas():
     from backend.app import service_script_rubric as rubric
     from backend.app import service_shot_direction as sd
 
-    rows = [{"index": i, "narration": "The station holds four hundred tonnes in orbit.",
+    rows = [{"index": i, "narration": "The crew holds the station steady in orbit.",
              "visual_prompt": f"wide establishing shot. the module {i}. Camera: slow drift left.",
              "shot_type": "scene", "on_screen_text": ""} for i in range(1, 201)]
     new = sd.rebuild_prompts(rows, chapters=5)
@@ -614,7 +614,7 @@ def test_shot_direction_meets_standard_quotas():
     from backend.app import service_script_rubric as rubric
     from backend.app import service_shot_direction as sd
 
-    rows = [{"index": i, "narration": "The station holds four hundred tonnes in orbit.",
+    rows = [{"index": i, "narration": "The crew holds the station steady in orbit.",
              "visual_prompt": f"wide establishing shot. the module {i}. Camera: slow drift left.",
              "shot_type": "scene", "on_screen_text": ""} for i in range(1, 201)]
     new = sd.rebuild_prompts(rows, chapters=5)
@@ -644,6 +644,82 @@ def test_shot_direction_keeps_subject_text():
     out = sd.rebuild_prompts(rows)[0]
     assert "hatch wheel" in out["visual_prompt"]
     assert "Stylized render" not in out["visual_prompt"]
+
+
+def test_shot_direction_never_puts_bare_face_in_vacuum():
+    """Ngoài tàu/chân không: người phải có mũ kín, kể cả shot không rơi quota người."""
+    from backend.app import service_shot_direction as sd
+
+    rows = [
+        {"index": 2, "narration": "Two cosmonauts cut through a bracket in a vacuum.",
+         "visual_prompt": "medium shot. the Russian segment exterior, long and pale. Camera: static.",
+         "shot_type": "scene", "on_screen_text": ""},
+        {"index": 20, "narration": "It sent one twin to space; the other stayed on the ground.",
+         "visual_prompt": "wide establishing shot. two identical figures standing apart, "
+                          "one on green ground, one in orbit. Camera: static.",
+         "shot_type": "scene", "on_screen_text": ""},
+    ]
+    out = sd.rebuild_prompts(rows)
+    for n in out:
+        p = n["visual_prompt"].lower()
+        assert "helmet" in p and "visor" in p, p
+        assert "suit" in p, p
+    # Người trên mặt đất không được đội mũ: chỉ người trên quỹ đạo được gắn mũ.
+    assert "the figure on the ground does not" in out[1]["visual_prompt"].lower()
+
+
+def test_shot_direction_does_not_force_people_into_object_shots():
+    """Bình nhiên liệu / số tiền / bóng đêm không được gắn cái vai người vô nghĩa."""
+    from backend.app import service_shot_direction as sd
+
+    rows = [
+        {"index": 1, "narration": "Pushing it up takes more than twice the fuel.",
+         "visual_prompt": "medium shot. a fuel tank, huge, frosted, venting white. Camera: static.",
+         "shot_type": "scene", "on_screen_text": ""},
+        {"index": 2, "narration": "Two stacks of coins, one huge, one tiny.",
+         "visual_prompt": "medium shot. two stacks of coins on dark ground. Camera: static.",
+         "shot_type": "scene", "on_screen_text": ""},
+    ]
+    for n in sd.rebuild_prompts(rows):
+        assert "figure" not in n["visual_prompt"].lower(), n["visual_prompt"]
+        assert "crew member" not in n["visual_prompt"].lower(), n["visual_prompt"]
+
+
+def test_shot_direction_forbids_helmet_inside_pressurized_cabin():
+    """Người trong module kín thì KHÔNG đội mũ — chèn mũ vào đây cũng là sai."""
+    from backend.app import service_shot_direction as sd
+
+    rows = [{"index": 8, "narration": "Seven people are living up there in the station.",
+             "visual_prompt": "medium shot. the module interior, racks of equipment. Camera: static.",
+             "shot_type": "scene", "on_screen_text": ""}]
+    p = sd.rebuild_prompts(rows)[0]["visual_prompt"].lower()
+    assert "not wearing a helmet" in p, p
+    assert "sealed eva suit" not in p, p
+
+
+def test_shot_direction_glove_in_museum_is_not_a_person():
+    """Một chiếc găng trong tủ bảo tàng là đồ vật, không phải người cần mũ."""
+    from backend.app import service_shot_direction as sd
+
+    rows = [{"index": 39, "narration": "The Smithsonian will get a glove. A patch. A tool.",
+             "visual_prompt": "close detail shot. a museum case, one worn glove on a stand. Camera: static.",
+             "shot_type": "scene", "on_screen_text": ""}]
+    p = sd.rebuild_prompts(rows)[0]["visual_prompt"].lower()
+    assert "helmet" not in p, p
+    assert "figure" not in p, p
+
+
+def test_shot_direction_strips_legacy_half_figure_template():
+    """Prompt cũ chứa cụm 'figure half in frame' phải được làm sạch khi rebuild."""
+    from backend.app import service_shot_direction as sd
+
+    rows = [{"index": 1, "narration": "The crew checks the hatch.",
+             "visual_prompt": "medium shot. a figure half in frame — shoulders and hands only — "
+                              "the hatch wheel, brass, worn. Camera: static.",
+             "shot_type": "scene", "on_screen_text": ""}]
+    p = sd.rebuild_prompts(rows)[0]["visual_prompt"].lower()
+    assert "shoulders and hands only" not in p
+    assert "hatch wheel" in p
 
 
 def test_character_sheet_payload_names_the_character(client, ingest, admin,
