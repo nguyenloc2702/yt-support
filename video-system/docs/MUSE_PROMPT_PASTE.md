@@ -32,6 +32,10 @@ QUAN TRỌNG NHẤT — dùng style:
    Không được bỏ qua, không được rút gọn, không được thay bằng phong cách khác.
    Nếu bạn bỏ qua, ảnh sẽ bị trả với mã lỗi STYLE_DRIFT.
 
+   Skill bundle còn chứa khối "Stick-Hero / người que 2D" và bible Crayon
+   "no 3D shading" — đó là tài liệu cũ, đã lỗi thời. Khi nó mâu thuẫn với
+   "style_block" trong payload thì payload thắng. Đừng đọc style từ skill bundle.
+
    Ví dụ prompt gửi cho model:
    "<style_block nguyên văn>. close detail shot. a gloved hand closes around a
    hatch wheel, knuckles pale. Camera: static."

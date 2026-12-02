@@ -1,21 +1,35 @@
-# style_lock_v3.yaml — STUB. BẮT BUỘC paste khối style v3 VERBATIM (đã verified
-# byte-identical) vào đây trước khi bật BẤT KỲ generation thật nào.
-# KHÔNG BAO GIỜ gõ lại từ trí nhớ. KHÔNG diễn giải. Paste nguyên văn.
+# style_lock_v3.yaml
+#
+# ĐỌC KỸ: file này có HAI PHẦN KHÁC NHAU, đừng lẫn.
+#   (1) style_block        = ĐỊNH NGHĨA PHONG CÁCH. Chỉ đọc phần này để biết vẽ gì.
+#   (2) banned_terms ...   = DANH SÁCH TỪ CẤM (bộ lọc chuỗi). KHÔNG phải phong cách.
+#
+# Vì sao phải ghi rõ: ngày 2026-12-02 một muse đọc chữ "crayon" trong mục (2)
+# rồi kết luận phong cách là "stick figure 2D", và trả bài một ảnh 3D đúng chuẩn.
+# Chữ "crayon"/"hand-drawn"/"watercolor" ở đây nghĩa là "đừng vẽ như vậy".
+#
+# Lịch sử phong cách:
+#   2026-10-25  bible: Clean Flat Vector Cartoon
+#   2026-11-26  owner chốt cho video ISS: hoạt họa 3D   ← ĐANG ÁP DỤNG
+#   2026-12-02  style_block điền từ 385/385 prompt job ISS v6 (đã render, đã đăng)
 version: 3
 status: VERIFIED_FROM_PRODUCTION_PROMPTS_2026-12-02
+# ---- PHẦN (2): BỘ LỌC CHUỖI — KHÔNG phải mô tả phong cách ----
 # Cụm chứa từ bị cấm nhưng KHÔNG phải vi phạm — tên thương hiệu/kênh.
 # "Crayon Capital" chứa "crayon" nên nếu không miễn trừ thì mọi prompt đều bị
 # bắt lỗi (đo 2026-12-01: 3019 shot bị bắt oan).
 brand_safe_phrases:
   - "crayon capital"
+# Các từ dưới đây bị CẤM trong prompt. Chúng KHÔNG mô tả phong cách của mình.
 banned_terms:
   - "soft gradient"
   - "rounded cheerful"
   - "crayon"
   - "hand-drawn"
   - "watercolor"
-# Khối style THẬT: trích nguyên văn từ 385/385 prompt của job ISS v6 (bản đã
-# render và đăng). Đây là định nghĩa style duy nhất còn tồn tại — stub trước đó
-# không có nội dung, nên muse vẽ ra hoạt hình 2D trong khi chuẩn là 3D render.
+# ---- PHẦN (1): ĐỊNH NGHĨA PHONG CÁCH — chỉ đọc phần này khi vẽ ----
+# Trích nguyên văn từ 385/385 prompt của job ISS v6 (bản đã render và đăng).
+# Câu "NOT 2D illustration, NOT anime, NOT stick figure" là ràng buộc, không
+# phải gợi ý — ảnh 2D/người que là SAI.
 style_block: |
   Stylized 3D animated film still, feature-quality render, soft rounded forms, matte surfaces, subsurface skin shading, volumetric lighting, shallow depth of field, cinematic wide 16:9, rich cinematic colour grade, NOT photorealistic, NOT live action, NOT 2D illustration, NOT anime, NOT stick figure, no text, no letters, no numbers, no watermark.

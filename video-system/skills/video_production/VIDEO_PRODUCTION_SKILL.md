@@ -3,6 +3,18 @@
 > ⚠️ **Chuẩn hiện hành (2026-11-29):** Macro-Shot **12–18 giây**/cảnh · master **−14 LUFS** (TP −1.0 dBTP) · bed **−34 LUFS**, duck **−20 dB**, SFX **−15 dB** · đúng **1 chuyển động camera chậm**/shot (slow push-in / orbital pan / tilt).
 > Các số **4.0–7.0s** và **−18/−20 LUFS** còn trong tài liệu này là **số đo của kênh tham chiếu Crayon Capital**, KHÔNG phải chuẩn sản xuất của mình. Nguồn chuẩn: `config/audio_config.yaml`, `config/render_spec.yaml`, `skills/shot_generation/SKILL.md` v3.
 
+> ## 🛑 ƯU TIÊN PHONG CÁCH — ĐỌC TRƯỚC (2026-12-02)
+>
+> **Chỉ `style_block` trong payload của việc được giao là phong cách hiện hành.**
+> Mọi "Master Style Prompt" sáp màu / 2D trong file này là **tài liệu tham chiếu cũ**.
+> Nếu payload và file này mâu thuẫn, **payload thắng**.
+>
+> Style hiện hành:
+>
+> ```text
+> Stylized 3D animated film still, feature-quality render, soft rounded forms, matte surfaces, subsurface skin shading, volumetric lighting, shallow depth of field, cinematic wide 16:9, rich cinematic colour grade, NOT photorealistic, NOT live action, NOT 2D illustration, NOT anime, NOT stick figure, no text, no letters, no numbers, no watermark.
+> ```
+
 ## Kỹ năng sản xuất video AI cuốn hút (Dựa trên thuật toán UNIVERSAL_VIDEO_ALGORITHM v1.0)
 
 > **Tên skill:** `video_production_expert`

@@ -57,6 +57,20 @@ curl -s -H "$H" https://vidfac.gacdero.vn/api/v1/work/next
 
 `reason` trong kết quả quyết định bạn làm gì ở bước 4.
 
+### Style — quy tắc số 1, đọc trước khi vẽ bất cứ thứ gì
+
+Payload của mọi việc vẽ (`needs_character_sheet`, `needs_keyframe`) có trường
+`style_block`. **Prompt gửi cho model sinh ảnh phải bắt đầu bằng nguyên văn
+`style_block`**, rồi mới nối mô tả nội dung (`brief` hoặc `visual_prompt`).
+
+Không rút gọn, không diễn giải lại, không thay bằng phong cách từ tài liệu khác.
+Cảnh báo: skill bundle trong repo vẫn còn khối "Stick-Hero / người que 2D" và
+bible Crayon "no 3D shading" — **đều đã lỗi thời**. Nếu tài liệu mâu thuẫn với
+`style_block` trong payload thì **payload thắng**, không cần báo cãi.
+
+Trả bài sai style phải dùng mã `STYLE_DRIFT` (ảnh nhân vật) hoặc `STYLE`
+(keyframe), và phải trích nguyên văn vế trong `style_block` bị vi phạm.
+
 ## Bước 4 — làm đúng một việc
 
 | `reason` | Việc phải làm | Endpoint |

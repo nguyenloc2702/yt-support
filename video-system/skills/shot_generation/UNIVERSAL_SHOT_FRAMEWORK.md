@@ -3,6 +3,21 @@
 > ⚠️ **Chuẩn hiện hành (2026-11-29):** Macro-Shot **12–18 giây**/cảnh · master **−14 LUFS** (TP −1.0 dBTP) · bed **−34 LUFS**, duck **−20 dB**, SFX **−15 dB** · đúng **1 chuyển động camera chậm**/shot (slow push-in / orbital pan / tilt).
 > Các số **4.0–7.0s** và **−18/−20 LUFS** còn trong tài liệu này là **số đo của kênh tham chiếu Crayon Capital**, KHÔNG phải chuẩn sản xuất của mình. Nguồn chuẩn: `config/audio_config.yaml`, `config/render_spec.yaml`, `skills/shot_generation/SKILL.md` v3.
 
+> ## 🛑 ƯU TIÊN PHONG CÁCH — ĐỌC TRƯỚC (2026-12-02)
+>
+> **Chỉ `style_block` trong payload của việc được giao là phong cách hiện hành.**
+> Mục "TIÊU CHÍ ĐÃ CHỐT" và các đoạn "người que / Crayon Capital" bên dưới
+> mô tả phong cách năm 2026-11-03, **đã bị thay thế**. Không dùng để vẽ.
+> Nếu payload và file này mâu thuẫn, **payload thắng**.
+>
+> Style hiện hành:
+>
+> ```text
+> Stylized 3D animated film still, feature-quality render, soft rounded forms, matte surfaces, subsurface skin shading, volumetric lighting, shallow depth of field, cinematic wide 16:9, rich cinematic colour grade, NOT photorealistic, NOT live action, NOT 2D illustration, NOT anime, NOT stick figure, no text, no letters, no numbers, no watermark.
+> ```
+>
+> File này chỉ dùng để học **4 loại shot, sườn 14 ô, nhịp 30-40-30**.
+
 ## (UNIVERSAL SHOT FRAMEWORK v2)
 
 > **Tài liệu cốt lõi trong bộ Skill:** [`skills/shot_generation/`](SKILL.md) *(Tên gốc: `suon-chung-gen-anh-shot-video.md` - Bản v2)*  

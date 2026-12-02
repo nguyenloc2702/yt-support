@@ -1,10 +1,29 @@
 ---
 name: shot-generation-expert
 description: >-
-  Kỹ năng và khuôn mẫu chuẩn v3 (Stick-Hero in Epic Cinematic World) để thiết kế prompt, tạo keyframe ảnh và gen Macro-Shot 12–18 giây.
-  Kết hợp nhân vật người que giữ 2–3 nét đặc trưng (kiểu tóc, áo khoác, kính) có rim-light và bóng đổ trong đại cảnh 3D tả thực hoành tráng,
-  1 màu nhấn nổi bật, chuyển động camera chậm mượt theo nhịp 30-40-30.
+  Khuôn mẫu thiết kế prompt, keyframe ảnh và Macro-Shot 12–18 giây.
+  PHONG CÁCH HÌNH ẢNH lấy duy nhất từ style_block trong payload việc được giao
+  (hiện hành: hoạt họa 3D). Các mô tả Stick-Hero / người que trong file này
+  là tài liệu lịch sử, đã lỗi thời từ 2026-11-26, không được áp dụng.
+  Giữ lại giá trị ở phần chia shot, nhịp camera 30-40-30 và cấu trúc khung.
 ---
+
+> ## 🛑 ƯU TIÊN PHONG CÁCH — ĐỌC TRƯỚC KHI DÙNG FILE NÀY (2026-12-02)
+>
+> **Chỉ `style_block` trong payload của việc được giao là phong cách hiện hành.**
+> File này viết từ 2026-11-18 và có khối `STYLE LOCKED` mô tả người que 2D.
+> **Khối đó đã lỗi thời. Không copy nó vào prompt nữa.**
+> Nếu payload và file này mâu thuẫn, **payload thắng** — dù file này tự xưng "chuẩn v3".
+>
+> Style hiện hành (copy nguyên văn từ payload, không gõ lại):
+>
+> ```text
+> Stylized 3D animated film still, feature-quality render, soft rounded forms, matte surfaces, subsurface skin shading, volumetric lighting, shallow depth of field, cinematic wide 16:9, rich cinematic colour grade, NOT photorealistic, NOT live action, NOT 2D illustration, NOT anime, NOT stick figure, no text, no letters, no numbers, no watermark.
+> ```
+>
+> Phần còn lại của file chỉ dùng để học **chia shot / nhịp camera / cấu trúc khung**.
+> Mọi chi tiết về **người que, da đào, mặt trắng, nét vector phẳng** trong file này
+> đều là tham chiếu lịch sử, **không được áp dụng khi vẽ**.
 
 # SHOT GENERATION EXPERT SKILL (v3 — Hybrid Stick-Hero in Epic World)
 ## Kỹ năng thiết kế Prompt, Keyframe & Macro-Shot Video Chuẩn StickSto (v3)
@@ -85,31 +104,18 @@ Lời thoại + timecode
 
 ---
 
-## 📋 Khối Style Lock chuẩn v3 — Hybrid Stick-Hero in Epic World
+## 📋 Khối Style Lock hiện hành — 3D animated film still (2026-12-02)
+
+> Khối cũ "Hybrid Stick-Hero" đã bị thay thế bởi chủ chốt 2026-11-26.
+> **Luôn lấy `style_block` từ payload việc được giao.** Khối dưới đây chỉ là bản
+> sao lưu đề phòng payload thiếu; nếu khác payload thì payload thắng.
 
 ```text
 STYLE LOCKED:
-Hybrid cinematic editorial illustration (Stick-Hero in Epic Cinematic World).
-Environment: ultra-detailed, atmospheric semi-realistic 3D / cinema-grade environment
-with dramatic volumetric lighting, realistic textures (wet steel, ocean swells,
-deep space curvature, brushed metal, glowing glass), shallow depth of field,
-and rich mood lighting.
-One focal accent colour per shot (crimson red, glowing amber, or electric cyan)
-to anchor the viewer's eye cleanly against the atmospheric backdrop.
-Characters: clean minimalist 2D stick-figure characters (smooth peach-skin round
-head with bold dark outline, small expressive dot eyes, curved eyebrows,
-thin single-line stick arms and legs, small plain blob hands) keeping ONLY 2-3
-signature recognizable traits per key figure (distinctive hairstyle, jacket/suit
-colour, or glasses). Crowd characters use plain white round heads with minimal traits.
-Integration law: characters MUST receive subtle ambient rim-lighting on hair/edges
-and cast soft grounded shadows/reflections onto the floor so they feel naturally
-inside the epic cinematic world (never flat pasted stickers).
-Macro-Shot pacing: group 2-4 sentences into 12-18s macro-scenes with ONE slow
-continuous cinematic camera movement (slow push-in, gentle orbital pan, or tilt).
-Aspect ratio: 16:9, unless the format requires 9:16.
-Negative: NO flat empty 2D white-void backgrounds, NO childish crayon/doodle texture,
-NO distorted hands with fingers, NO photorealistic human anatomy on stick characters,
-NO garbled or unreadable text, NO cluttered HUD chaos, NO crowded bottom 20% subtitle zone.
+Stylized 3D animated film still, feature-quality render, soft rounded forms, matte surfaces, subsurface skin shading, volumetric lighting, shallow depth of field, cinematic wide 16:9, rich cinematic colour grade, NOT photorealistic, NOT live action, NOT 2D illustration, NOT anime, NOT stick figure, no text, no letters, no numbers, no watermark.
+Macro-Shot pacing: group 2-4 sentences into 12-18s macro-scenes with ONE slow continuous cinematic camera movement.
+Characters are fully modelled 3D figures with real volume, consistent costume and readable faces — NEVER flat 2D cut-outs or stick figures.
+No garbled text, no watermark, no cluttered bottom 20% subtitle zone.
 ```
 
 ---
@@ -126,8 +132,7 @@ in [BỐI CẢNH, DÃY VẬT LẶP LẠI PHÍA SAU], [THỜI GIAN / KHÔNG KHÍ]
 [CỠ CẢNH], [GÓC MÁY], [BỐ CỤC: MẮT NHÌN ĐÂU TRƯỚC, ĐÂU SAU],
 [ÁNH SÁNG], [MÀU SẮC, MÀU NHẤN ĐỎ LÀ GÌ], [2–3 CHI TIẾT PHỤ].
 Sharp, clean lines, one clear focal point, no clutter.
-Negative: photorealistic, 3D render, blurry, realistic hands, detailed shirt with folds,
-crowd with peach skin tone, changed hairstyle, tiny unreadable text, crowded background.
+Negative: 2D illustration, flat vector, stick figure, anime, crayon, watercolor, blurry, distorted hands, changed costume, tiny unreadable text, watermark, crowded background.
 ```
 
 ### 2. Shot Trích Dẫn / Bong Bóng Suy Nghĩ (Quote / Thought Bubble)

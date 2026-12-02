@@ -3,6 +3,20 @@ name: video-production-expert
 description: Kỹ năng sản xuất video hoạt họa giải thích, tiểu sử và phân tích kinh doanh có độ cuốn hút cao (High-Retention Explainer Videos) dựa trên thuật toán UNIVERSAL_VIDEO_ALGORITHM v1.0.
 ---
 
+> ## 🛑 ƯU TIÊN PHONG CÁCH — ĐỌC TRƯỚC (2026-12-02)
+>
+> **Chỉ `style_block` trong payload của việc được giao là phong cách hiện hành.**
+> Rule 11 bên dưới còn nói "người que StickSto" — **đã lỗi thời, bỏ qua**.
+> Nếu payload và file này mâu thuẫn, **payload thắng**.
+>
+> Style hiện hành:
+>
+> ```text
+> Stylized 3D animated film still, feature-quality render, soft rounded forms, matte surfaces, subsurface skin shading, volumetric lighting, shallow depth of field, cinematic wide 16:9, rich cinematic colour grade, NOT photorealistic, NOT live action, NOT 2D illustration, NOT anime, NOT stick figure, no text, no letters, no numbers, no watermark.
+> ```
+>
+> File này chỉ còn giá trị ở phần **nhịp kịch bản / hook / open loop / âm thanh**.
+
 # VIDEO PRODUCTION EXPERT SKILL
 ## Kỹ năng sản xuất video AI cuốn hút cho BẤT KỲ chủ đề
 
@@ -38,7 +52,7 @@ description: Kỹ năng sản xuất video hoạt họa giải thích, tiểu s�
 8. **Bối cảnh đại cảnh hoành tráng:** Đại cảnh 3D/tả thực có ánh sáng khối (`volumetric lighting`), vật liệu thật và chiều sâu trường ảnh; giữ vùng 20% đáy khung thoáng sạch cho phụ đề.
 9. **Âm thanh chuẩn phát hành:** master **-14 LUFS** (true peak -1.0 dBTP); bed BGM **-34 LUFS** (~20 dB dưới voice), duck **-20 dB** khi có thoại; SFX `level_db = -15`, mật độ 6–12 lần/phút. Nguồn: `config/audio_config.yaml`.
 10. **Callback bắt buộc:** Câu kết thúc video phải quay lại trả lời hoặc giải tỏa câu hỏi ở phần Hook mở đầu.
-11. **Ảnh tham khảo làm mỏ neo đại cảnh & Nhân vật que Stick-Hero (v3 Hybrid Mold):** Khai thác 10-20 ảnh tư liệu thực tế đi kèm kịch bản (`reference_images`). Dùng chi tiết thật trong ảnh (dáng tàu sân bay, tên lửa, chảo Starlink, trụ sở, sàn giao dịch) để dựng **đại cảnh 3D/tả thực hoành tráng**, còn nhân vật dẫn chuyện và đám đông giữ dạng **người que tối giản StickSto** (chỉ giữ 2–3 nét nhận diện: kiểu tóc, áo khoác, kính) có *rim-light* và bóng đổ hòa nhập vào bối cảnh.
+11. **Ảnh tham khảo làm mỏ neo đại cảnh & Nhân vật 3D (cập nhật 2026-12-02):** Khai thác 10-20 ảnh tư liệu thực tế đi kèm kịch bản (`reference_images`). Dùng chi tiết thật trong ảnh (dáng tàu sân bay, tên lửa, chảo Starlink, trụ sở, sàn giao dịch) để dựng **đại cảnh 3D/tả thực hoành tráng**. Nhân vật dẫn chuyện và đám đông là **nhân vật 3D có khối, mặt đọc được, trang phục nhất quán**, vẽ theo đúng `style_block` trong payload. **Không dùng người que StickSto** — bản v3 Hybrid Mold đã lỗi thời.
 
 ---
 

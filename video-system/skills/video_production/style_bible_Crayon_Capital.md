@@ -4,7 +4,25 @@
 > Chuẩn sản xuất hiện hành (2026-11-29): Macro-Shot **12–18 giây**/cảnh · master **−14 LUFS** (TP −1.0) · bed **−34 LUFS**, duck **−20 dB**, SFX **−15 dB**. Nguồn: `config/audio_config.yaml`, `config/render_spec.yaml`.
 
 
-> **CẬP NHẬT 2026-10-25:** Phong cách HÌNH đã chuyển sang **Clean Flat Vector Cartoon** (kiểu kênh Tradeoff / ảnh ASML do chủ duyệt) — xem `STYLE_PREFIX` trong `services/prompt_sanitizer.py` và judge mới trong `services/style_checker.py`. Các số đo NHỊP/THỜI LƯỢNG/WPM trong tài liệu này vẫn là chuẩn áp dụng.
+> ## 🛑 PHẦN HÌNH ẢNH ĐÃ LỖI THỜI — ĐỌC KỸ (2026-12-02)
+>
+> **Chỉ `style_block` trong payload của việc được giao là phong cách hiện hành.**
+> Cả hai bản phong cách trong file này — crayon 2D (2026-10-25) lẫn Flat Vector —
+> **đều đã bị thay thế**. Chủ chốt 2026-11-26: hoạt họa 3D.
+> Dòng "CẬP NHẬT 2026-10-25" ngay dưới đây **không còn đúng nữa**.
+>
+> Style hiện hành:
+>
+> ```text
+> Stylized 3D animated film still, feature-quality render, soft rounded forms, matte surfaces, subsurface skin shading, volumetric lighting, shallow depth of field, cinematic wide 16:9, rich cinematic colour grade, NOT photorealistic, NOT live action, NOT 2D illustration, NOT anime, NOT stick figure, no text, no letters, no numbers, no watermark.
+> ```
+>
+> **Chỉ dùng file này để đọc các số đo NHỊP / THỜI LƯỢNG / WPM.**
+> Mục 3 VISUAL DNA, Master Style Prompt và Negative Prompt ở dưới
+> là **số đo của kênh tham chiếu**, KHÔNG phải lệnh vẽ. Chúng ta từng trả nhầm
+> một ảnh 3D đúng chuẩn vì đọc nhầm đoạn này (2026-12-02).
+
+> **CẬP NHẬT 2026-10-25 (đã lỗi thời, giữ lại để truy vết):** Phong cách HÌNH đã chuyển sang **Clean Flat Vector Cartoon** (kiểu kênh Tradeoff / ảnh ASML do chủ duyệt) — xem `STYLE_PREFIX` trong `services/prompt_sanitizer.py` và judge mới trong `services/style_checker.py`. Các số đo NHỊP/THỜI LƯỢNG/WPM trong tài liệu này vẫn là chuẩn áp dụng.
 
 > **Mục đích:** Bộ quy tắc đo đạc định lượng thực tế từ video `npoPedEq3hs` để tái tạo các video hoạt họa giải thích kinh doanh/tiểu sử sau này.
 > **Trạng thái:** ✅ Đã hoàn thành đo đạc thực nghiệm (Evidence-Backed).
