@@ -2693,10 +2693,14 @@ async def post_rebuild_direction(item_id: str, request: Request):
         payload = {}
     apply = bool(payload.get("apply"))
     chapters = int(payload.get("chapters") or 5)
+    # Đổi prompt mà giữ ảnh cũ thì muse tiếp tục gen clip từ ảnh sai. Cho phép
+    # reset có chủ đích khi sửa cả batch (body: {"reset_keyframes": true}).
+    reset_keyframes = bool(payload.get("reset_keyframes"))
 
     rows = [dict(r) for r in store.query(
-        "SELECT index_num, narration, visual_prompt, shot_type, on_screen_text "
-        "FROM shots WHERE item_id=? AND status != 'superseded' ORDER BY index_num",
+        "SELECT index_num, narration, visual_prompt, shot_type, on_screen_text, "
+        "keyframe_status, keyframe_asset_id FROM shots "
+        "WHERE item_id=? AND status != 'superseded' ORDER BY index_num",
         (item_id,))]
     if not rows:
         raise ApiError(422, "Job chưa có shot nào.", "no_shots")
@@ -2708,17 +2712,35 @@ async def post_rebuild_direction(item_id: str, request: Request):
 
     if apply:
         t = now()
+        invalidated = 0
         with store.transaction() as conn:
-            for n in new:
+            for i, n in enumerate(new):
+                idx = int(n["index"])
+                before = (rows[i].get("visual_prompt") or "").strip()
+                changed = before != (n["visual_prompt"] or "").strip()
+                had_keyframe = bool(
+                    rows[i].get("keyframe_status") or rows[i].get("keyframe_asset_id"))
                 conn.execute(
                     "UPDATE shots SET visual_prompt=?, shot_type=?, on_screen_text=?, "
                     "updated_at=? WHERE item_id=? AND index_num=? AND status != 'superseded'",
                     (n["visual_prompt"], n["shot_type"], n["on_screen_text"] or None,
-                     t, item_id, int(n["index"])))
+                     t, item_id, idx))
+                if had_keyframe and (changed or reset_keyframes):
+                    invalidated += 1
+                    conn.execute(
+                        "DELETE FROM keyframe_reviews WHERE item_id=? AND shot_index=?",
+                        (item_id, idx))
+                    conn.execute(
+                        "UPDATE shots SET keyframe_status=NULL, keyframe_round=0, "
+                        "keyframe_hash=NULL, keyframe_asset_id=NULL, "
+                        "keyframe_reject_count=0, updated_at=? "
+                        "WHERE item_id=? AND index_num=?",
+                        (t, item_id, idx))
         after = [{"index": n["index"], "narration": rows[i].get("narration"),
                   "visual_prompt": n["visual_prompt"], "shot_type": n["shot_type"],
                   "on_screen_text": n["on_screen_text"]} for i, n in enumerate(new)]
         return {"applied": True, "shots": len(new),
+                "keyframes_invalidated": invalidated,
                 "score": script_rubric.score_visual(after),
                 "sample": preview[:3]}
 

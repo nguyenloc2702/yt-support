@@ -736,6 +736,29 @@ def test_shot_direction_strips_legacy_half_figure_template():
     assert "hatch wheel" in p
 
 
+def test_direction_rebuild_can_reset_stale_keyframes(
+        client, ingest, make_item_fn, import_payload_factory, wav_file, store_fixture):
+    """Đổi prompt cả batch mà giữ ảnh cũ thì muse vẫn gen clip từ ảnh sai."""
+    item = make_item_fn("dir-reset-kf")
+    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
+    payload["audio"]["file_path"] = str(wav_file(8.0))
+    assert client.post(f"/api/v1/items/{item}/shots/import",
+                       headers=ingest, json=payload).status_code == 201
+    store_fixture.execute(
+        "UPDATE shots SET keyframe_status='approved', keyframe_round=1, "
+        "keyframe_hash='oldhash' WHERE item_id=?", (item,))
+    r = client.post(f"/api/v1/todos/{item}/shots/direction/rebuild",
+                    headers=ingest,
+                    json={"apply": True, "reset_keyframes": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["keyframes_invalidated"] == 1
+    row = store_fixture.query(
+        "SELECT keyframe_status, keyframe_round, keyframe_hash FROM shots "
+        "WHERE item_id=?", (item,))[0]
+    assert row["keyframe_status"] is None
+    assert row["keyframe_hash"] is None
+
+
 def test_character_sheet_payload_names_the_character(client, ingest, admin,
                                                      make_item_fn,
                                                      import_payload_factory,
