@@ -184,9 +184,9 @@ def _suit_clause(narration: str, subject: str) -> str:
         return ""
     if _ORBIT_FIGURE_RE.search((narration or "") + " " + (subject or "")):
         return (" The figure in orbit wears a sealed EVA suit with helmet and "
-                "visor fully closed; the figure on the ground does not.")
+                "visor fully closed; the figure on the ground does not")
     return (" The human figure wears a sealed EVA suit with the helmet and "
-            "visor fully closed; no bare face in vacuum.")
+            "visor fully closed; no bare face in vacuum")
 
 
 def _cabin_clause(narration: str, subject: str) -> str:
@@ -198,7 +198,7 @@ def _cabin_clause(narration: str, subject: str) -> str:
         return ""
     if _SUIT_RE.search(text):
         return ""
-    return " The person is inside a pressurized cabin and is not wearing a helmet."
+    return " The person is inside a pressurized cabin and is not wearing a helmet"
 
 
 def _subject_from_narration(narration: str) -> str:
