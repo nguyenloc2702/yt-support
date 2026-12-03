@@ -16,15 +16,28 @@
 GET /api/v1/knowledge/docs/knd_e3f339c0c410fb2f   # ops/muse-sop.md
 GET /api/v1/knowledge/docs/knd_bfc9a33b23606c28   # read_me/08_muse_contract.md
 GET /api/v1/knowledge/docs/knd_f1f383ab6ac4467e   # docs/MUSE_OPS_CONTRACT.md (bắt buộc khi job đã có shot)
+GET /api/v1/knowledge/docs?q=QUALITY_GATE_V2        # docs/QUALITY_GATE_V2.md
+GET /api/v1/knowledge/docs?q=RUBRIC_100             # docs/RUBRIC_100.md
 ```
 
 3. Báo cáo đầu phiên phải có **đúng dòng**:
 
 ```text
 read_sop: ops/muse-sop.md@v2 · read_contract: 08_muse_contract.md@v4
+gate: QUALITY_GATE_V2 · rubric: RUBRIC_100@v1
 ```
 
-Thiếu dòng này = chưa đủ điều kiện nhận việc; việc đã làm không được tính.
+4. Xác nhận với server (bắt buộc):
+
+```http
+POST /api/v1/muse/preflight
+{"read_sop":"ops/muse-sop.md@v2","read_contract":"08_muse_contract.md@v4","gate":"QUALITY_GATE_V2","rubric":"RUBRIC_100@v1"}
+```
+
+Thiếu xác nhận này:
+- `work/next` trả `reason=preflight_required`, không giao việc.
+- Upload keyframe/video/character sheet bị chặn `428 preflight_required`.
+
 Version tăng thì đọc lại phần đổi trước khi làm tiếp.
 
 ---

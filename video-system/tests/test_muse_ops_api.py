@@ -38,6 +38,8 @@ def muse_identity(store_fixture, monkeypatch):
     monkeypatch.setenv("VIDEO_API_KEYS",
                        f"{os.environ.get('VIDEO_API_KEYS', '')},{name}:ingest")
     monkeypatch.setitem(auth.keys, name, "ingest")
+    from backend.app import service_preflight as pf
+    pf.ack(store_fixture, name, dict(pf.REQUIRED))
     return name
 
 

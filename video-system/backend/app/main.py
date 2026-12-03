@@ -39,6 +39,7 @@ from . import service_script_revision as script_rev
 from . import service_script_rubric as script_rubric
 from . import service_keyframe as keyframe_gate
 from . import service_work_dispatch as work_dispatch
+from . import service_preflight as preflight
 from . import service_rate_limit as ratelimit
 from .service_rate_limit import RateLimitError
 from .service_script_gate import ScriptGateError, script_summary as gate_script_summary
@@ -1072,6 +1073,7 @@ async def submit_todo_image(item_id: str, request: Request):
          - `kind`, `seq_num`, `shot_index`, `name`, `prompt_used`, `covered_shot_indexes`, `note`
     """
     auth.require(request, "ingest")
+    _require_preflight(request)
     uploader, _ = auth.identity_for(request)
     ctype = (request.headers.get("content-type") or "").lower()
     try:
@@ -1259,6 +1261,7 @@ async def submit_todo_video(item_id: str, request: Request):
          - `note` (optional string)
     """
     auth.require(request, "ingest")
+    _require_preflight(request)
     caller, _ = auth.identity_for(request)
     _rate_guard(caller, "upload")
     ctype = (request.headers.get("content-type") or "").lower()
@@ -1583,6 +1586,17 @@ def _is_board_privileged(caller: str, scope: str) -> bool:
     return scope in {"manager", "admin"} or caller == "owner"
 
 
+def _require_preflight(request: Request) -> None:
+    """Chan upload khi identity chua ack dung version guide."""
+    caller, scope = auth.identity_for(request)
+    if scope == "admin":
+        return
+    try:
+        preflight.require(store, caller)
+    except preflight.PreflightError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
 @app.get("/api/v1/todos/{item_id}/shots/next")
 def get_next_board_shot(item_id: str, mode: str | None = None, request: Request = None):
     auth.require(request, "read")
@@ -1616,6 +1630,7 @@ def get_single_board_shot(
 @app.post("/api/v1/todos/{item_id}/shots/{shot_index}/reviews")
 async def post_shot_review(item_id: str, shot_index: int, request: Request):
     auth.require(request, "ingest")
+    _require_preflight(request)
     caller, _ = auth.identity_for(request)
     try:
         payload = await request.json()
@@ -2017,6 +2032,7 @@ async def post_character_sheet(item_id: str, name: str, request: Request):
     nào giao ảnh, và `character_sheets.reference_asset_id` mãi rỗng.
     """
     auth.require(request, "ingest")
+    _require_preflight(request)
     caller, _ = auth.identity_for(request)
     ctype = (request.headers.get("content-type") or "").lower()
     if "multipart/form-data" not in ctype:
@@ -2049,6 +2065,7 @@ async def post_character_sheet(item_id: str, name: str, request: Request):
 async def post_character_review(item_id: str, name: str, request: Request):
     """Duyệt ảnh nhân vật: 2 phiếu khác người là chốt."""
     auth.require(request, "ingest")
+    _require_preflight(request)
     caller, _ = auth.identity_for(request)
     try:
         payload = await request.json()
@@ -2129,6 +2146,7 @@ def get_shot_keyframe(item_id: str, shot_index: int, request: Request = None):
 async def post_keyframe_review(item_id: str, shot_index: int, request: Request):
     """Nộp phiếu duyệt keyframe: 2 approve khác người là chốt, 1 reject huỷ vòng."""
     auth.require(request, "ingest")
+    _require_preflight(request)
     caller, _ = auth.identity_for(request)
     try:
         payload = await request.json()
@@ -2204,6 +2222,31 @@ def get_script_pending(request: Request = None, limit: int = 100):
     return {"total": len(out), "shots": out}
 
 
+@app.get("/api/v1/muse/preflight")
+def get_muse_preflight(request: Request = None):
+    """Trạng thái preflight của identity hiện tại."""
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    return preflight.status(store, caller)
+
+
+@app.post("/api/v1/muse/preflight")
+async def post_muse_preflight(request: Request):
+    """Xác nhận đã đọc SOP/contract/gate/rubric đúng version."""
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    try:
+        return preflight.ack(store, caller, body)
+    except preflight.PreflightError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
 @app.get("/api/v1/work/next")
 def get_work_next(request: Request = None):
     """Muse xin việc ở BẤT KỲ job nào — không cần biết item_id.
@@ -2213,6 +2256,17 @@ def get_work_next(request: Request = None):
     """
     auth.require(request, "ingest")
     caller, scope = auth.identity_for(request)
+    # Server-side gate: khong co ack dung version thi khong tra viec.
+    if scope != "admin":
+        st = preflight.status(store, caller)
+        if not st.get("ok"):
+            return {
+                "shot": None,
+                "reason": "preflight_required",
+                "item_id": None,
+                "claim_lease_until": None,
+                "preflight": st,
+            }
     return work_dispatch.next_work(
         store, board, caller, privileged=_is_board_privileged(caller, scope))
 
@@ -2327,6 +2381,7 @@ async def post_script_review(item_id: str, shot_index: int, request: Request):
     thiếu là 422 và KHÔNG ghi gì.
     """
     auth.require(request, "ingest")
+    _require_preflight(request)
     caller, _ = auth.identity_for(request)
     try:
         payload = await request.json()

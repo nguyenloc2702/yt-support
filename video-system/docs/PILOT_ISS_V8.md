@@ -20,6 +20,22 @@ read_sop: ops/muse-sop.md@v2 · read_contract: 08_muse_contract.md@v4
 gate: QUALITY_GATE_V2 · pass >= 95/100 · 3 blind judges · min
 ```
 
+Sau khi đọc, **phải xác nhận với server**:
+
+```http
+POST /api/v1/muse/preflight
+{
+  "read_sop": "ops/muse-sop.md@v2",
+  "read_contract": "08_muse_contract.md@v4",
+  "gate": "QUALITY_GATE_V2",
+  "rubric": "RUBRIC_100@v1"
+}
+```
+
+Thiếu xác nhận này:
+- `GET /api/v1/work/next` trả `reason=preflight_required`, không giao việc.
+- Upload keyframe/video/character sheet bị chặn `428 preflight_required`.
+
 ---
 
 ## 1. Việc phải làm
