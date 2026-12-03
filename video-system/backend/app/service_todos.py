@@ -1499,10 +1499,38 @@ class TodoService:
         )
         if not row:
             raise KeyError(f"image {kind} #{seq_num} not found")
+        shot_index = row.get("shot_index")
+        if kind == "keyframe" and shot_index is None:
+            shot_index = int(seq_num)
         self.store.execute(
             "DELETE FROM todo_images WHERE item_id=? AND kind=? AND seq_num=?",
             (item_id, kind, int(seq_num)),
         )
+        # Xoa anh phai tra shot ve "chua co keyframe". Neu chi xoa hang trong
+        # todo_images thi shots.keyframe_status / keyframe_asset_id van con, nen
+        # Board coi nhu da co anh va khong bao gio giao lai viec ve.
+        if kind == "keyframe" and shot_index is not None:
+            remaining = self.store.query_one(
+                "SELECT 1 FROM todo_images WHERE item_id=? AND kind='keyframe' "
+                "AND (shot_index=? OR seq_num=?) LIMIT 1",
+                (item_id, int(shot_index), int(shot_index)),
+            )
+            if not remaining:
+                t = now()
+                self.store.execute(
+                    "UPDATE keyframe_reviews SET stale=1 "
+                    "WHERE item_id=? AND shot_index=? AND stale=0",
+                    (item_id, int(shot_index)),
+                )
+                self.store.execute(
+                    "UPDATE shots SET keyframe_asset_id=NULL, keyframe_hash=NULL, "
+                    "keyframe_status=NULL, keyframe_round=0, "
+                    "keyframe_reject_count=0, keyframe_uploaded_by=NULL, "
+                    "keyframe_character_hashes=NULL, keyframe_claimed_by=NULL, "
+                    "keyframe_claim_lease_until=NULL, updated_at=? "
+                    "WHERE item_id=? AND index_num=? AND status != 'superseded'",
+                    (t, item_id, int(shot_index)),
+                )
         images = self.list_images(item_id)
         self.store.execute(
             "UPDATE items SET uploaded_images_count=?, updated_at=? WHERE id=?",
@@ -1907,6 +1935,7 @@ class TodoService:
         if not cov:
             cov = [int(seq_num)]
 
+        deleted_hash = (row.get("sha256") or "").strip()
         t = now()
         self.store.execute(
             "DELETE FROM todo_videos WHERE item_id=? AND seq_num=?",
@@ -1938,6 +1967,14 @@ class TodoService:
 
         with self.store.transaction() as conn:
             for ix in cov:
+                # Phieu cu gan voi video vua xoa khong con gia tri. Danh dau stale
+                # de khong chan viec cham lai clip moi.
+                if deleted_hash:
+                    conn.execute(
+                        "UPDATE shot_reviews SET stale=1 "
+                        "WHERE item_id=? AND shot_index=? AND video_hash=? AND stale=0",
+                        (item_id, int(ix), deleted_hash),
+                    )
                 if ix in rem_shot_video_map:
                     rv, r_cov = rem_shot_video_map[ix]
                     r_dur = float(rv.get("duration_sec") or 0.0)
@@ -1949,13 +1986,28 @@ class TodoService:
                     else:
                         s_dur = round(r_dur / len(r_cov), 3)
                     conn.execute(
-                        "UPDATE shots SET agent_checked=1, generated_duration_sec=?, updated_at=? "
+                        "UPDATE shots SET agent_checked=1, generated_duration_sec=?, "
+                        "video_hash=?, video_asset_id=?, board_status='generated', "
+                        "claimed_by=NULL, claim_lease_until=NULL, "
+                        "review_claimed_by=NULL, review_claim_lease_until=NULL, "
+                        "updated_at=? "
                         "WHERE item_id=? AND index_num=? AND status != 'superseded'",
-                        (s_dur, t, item_id, int(ix)),
+                        (
+                            s_dur, rv.get("sha256"), rv.get("video_asset_id"),
+                            t, item_id, int(ix),
+                        ),
                     )
                 else:
+                    # Khong con clip nao phu shot nay: tra ve dung trang thai
+                    # "chua co video" de Board giao lai viec gen. Chi xoa hang
+                    # todo_videos ma de video_hash lai thi shot bi ket vinh vien.
                     conn.execute(
-                        "UPDATE shots SET agent_checked=0, generated_duration_sec=0.0, updated_at=? "
+                        "UPDATE shots SET agent_checked=0, generated_duration_sec=0.0, "
+                        "video_hash=NULL, video_asset_id=NULL, board_status=NULL, "
+                        "uploaded_by=NULL, declared_generator=NULL, grandfathered=0, "
+                        "claimed_by=NULL, claim_lease_until=NULL, "
+                        "review_claimed_by=NULL, review_claim_lease_until=NULL, "
+                        "updated_at=? "
                         "WHERE item_id=? AND index_num=? AND status != 'superseded'",
                         (t, item_id, int(ix)),
                     )
