@@ -1489,6 +1489,26 @@ def delete_todo_video(item_id: str, seq_num: int, request: Request = None):
         raise HTTPException(404, f"video #{seq_num} not found in item {item_id}")
 
 
+@app.post("/api/v1/todos/{item_id}/board/repair-orphans")
+async def repair_orphan_board_state(item_id: str, request: Request):
+    """Mot lan: tra cac shot co video_hash/keyframe cu nhung artefact da bi xoa.
+
+    `dry_run=true` (mac dinh) chi bao cao; gui `{"dry_run": false}` moi ghi.
+    """
+    auth.require(request, "manager")
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    try:
+        return todos.repair_orphan_board_state(
+            item_id, dry_run=bool(payload.get("dry_run", True)))
+    except KeyError:
+        raise HTTPException(404, "todo item not found")
+
+
 # -- Shot Checklist & Per-Shot Duration Tracking for Agent -------------------
 
 @app.get("/api/v1/todos/{item_id}/shot-checklist")

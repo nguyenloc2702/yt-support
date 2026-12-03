@@ -2024,6 +2024,123 @@ class TodoService:
             "shot_checklist": checklist,
         }
 
+    def repair_orphan_board_state(
+        self, item_id: str, dry_run: bool = False
+    ) -> dict[str, Any]:
+        """Tra cac shot co trang thai board nhung artefact da bi xoa tay.
+
+        Dung cho du lieu cu: truoc ban va 2026-12-03, `delete_image` /
+        `delete_video` chi xoa hang todo_* ma khong reset shots. Ham nay quet
+        nguoc tu shots -> todo_images/todo_videos va tra cac orphan ve hang cho.
+        Mac dinh chi bao cao; `dry_run=false` moi ghi.
+        """
+        item = self.items.get(item_id)
+        if not item or item["status"] == "deleted":
+            raise KeyError(item_id)
+
+        shots = self.store.query(
+            "SELECT * FROM shots WHERE item_id=? AND status != 'superseded' "
+            "ORDER BY index_num ASC",
+            (item_id,),
+        )
+        videos = self.list_videos(item_id)
+        covered_hashes: dict[int, set[str]] = {}
+        for v in videos:
+            cov = [int(x) for x in (v.get("covered_shot_indexes") or [])]
+            if not cov:
+                cov = [int(v["seq_num"])]
+            h = (v.get("sha256") or "").strip()
+            if not h:
+                continue
+            for ix in cov:
+                covered_hashes.setdefault(ix, set()).add(h)
+
+        video_orphans: list[dict[str, Any]] = []
+        keyframe_orphans: list[dict[str, Any]] = []
+        for s in shots:
+            ix = int(s["index_num"])
+            vh = (s.get("video_hash") or "").strip()
+            if vh and vh not in covered_hashes.get(ix, set()):
+                video_orphans.append({"index": ix, "hash_prefix": vh[:12]})
+            kh = (s.get("keyframe_hash") or "").strip()
+            has_kf = bool(s.get("keyframe_asset_id") or kh
+                          or s.get("keyframe_status"))
+            if not has_kf:
+                continue
+            row = self.store.query_one(
+                "SELECT 1 FROM todo_images WHERE item_id=? AND kind='keyframe' "
+                "AND (shot_index=? OR seq_num=?) LIMIT 1",
+                (item_id, ix, ix),
+            )
+            if not row:
+                keyframe_orphans.append({"index": ix, "hash_prefix": kh[:12]})
+
+        if dry_run or not (video_orphans or keyframe_orphans):
+            return {
+                "item_id": item_id,
+                "dry_run": dry_run,
+                "video_orphans": video_orphans,
+                "keyframe_orphans": keyframe_orphans,
+                "reset_videos": 0,
+                "reset_keyframes": 0,
+            }
+
+        t = now()
+        with self.store.transaction() as conn:
+            for o in video_orphans:
+                ix = int(o["index"])
+                vh = next(
+                    (s.get("video_hash") for s in shots
+                     if int(s["index_num"]) == ix), "")
+                conn.execute(
+                    "UPDATE shot_reviews SET stale=1 "
+                    "WHERE item_id=? AND shot_index=? AND video_hash=? AND stale=0",
+                    (item_id, ix, vh),
+                )
+                conn.execute(
+                    "UPDATE shots SET agent_checked=0, generated_duration_sec=0.0, "
+                    "video_hash=NULL, video_asset_id=NULL, board_status=NULL, "
+                    "uploaded_by=NULL, declared_generator=NULL, grandfathered=0, "
+                    "claimed_by=NULL, claim_lease_until=NULL, "
+                    "review_claimed_by=NULL, review_claim_lease_until=NULL, "
+                    "updated_at=? "
+                    "WHERE item_id=? AND index_num=? AND status != 'superseded'",
+                    (t, item_id, ix),
+                )
+            for o in keyframe_orphans:
+                ix = int(o["index"])
+                conn.execute(
+                    "UPDATE keyframe_reviews SET stale=1 "
+                    "WHERE item_id=? AND shot_index=? AND stale=0",
+                    (item_id, ix),
+                )
+                conn.execute(
+                    "UPDATE shots SET keyframe_asset_id=NULL, keyframe_hash=NULL, "
+                    "keyframe_status=NULL, keyframe_round=0, "
+                    "keyframe_reject_count=0, keyframe_uploaded_by=NULL, "
+                    "keyframe_character_hashes=NULL, keyframe_claimed_by=NULL, "
+                    "keyframe_claim_lease_until=NULL, updated_at=? "
+                    "WHERE item_id=? AND index_num=? AND status != 'superseded'",
+                    (t, item_id, ix),
+                )
+
+        self._sync_item_video_totals(item_id)
+        self.items.event(
+            item_id, None, "todo.board_orphans_repaired", "repair",
+            {
+                "video_orphans": [o["index"] for o in video_orphans],
+                "keyframe_orphans": [o["index"] for o in keyframe_orphans],
+            },
+        )
+        return {
+            "item_id": item_id,
+            "dry_run": False,
+            "video_orphans": video_orphans,
+            "keyframe_orphans": keyframe_orphans,
+            "reset_videos": len(video_orphans),
+            "reset_keyframes": len(keyframe_orphans),
+        }
+
     def get_shot_checklist(self, item_id: str) -> dict[str, Any]:
         """Return per-shot checklist status, generated durations, deltas, and remaining seconds for Agent."""
         todo_pkg = self.get_todo(item_id)

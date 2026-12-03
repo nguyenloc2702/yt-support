@@ -132,3 +132,39 @@ def test_delete_video_resets_shot_and_reviews(tmp_path):
     review = store.query_one("SELECT stale FROM shot_reviews WHERE id='rv_old'")
     assert review["stale"] == 1
     assert todos.get_shot_checklist(item_id)["missing_shot_indexes"] == [1]
+
+
+def test_repair_orphans_dry_run_then_reset(tmp_path):
+    store, _items, todos = _env(tmp_path)
+    item_id = _item(store)
+    _shot(
+        store, item_id, index_num=1,
+        video_hash="v" * 64, video_asset_id="ast_v",
+        board_status="generated", agent_checked=1,
+    )
+    _shot(
+        store, item_id, index_num=2,
+        keyframe_status="approved", keyframe_asset_id="ast_kf",
+        keyframe_hash="k" * 64, keyframe_round=1,
+    )
+
+    dry = todos.repair_orphan_board_state(item_id, dry_run=True)
+    assert dry["reset_videos"] == 0
+    assert dry["reset_keyframes"] == 0
+    assert [o["index"] for o in dry["video_orphans"]] == [1]
+    assert [o["index"] for o in dry["keyframe_orphans"]] == [2]
+    assert store.query_one(
+        "SELECT video_hash FROM shots WHERE item_id=? AND index_num=1",
+        (item_id,))["video_hash"] == "v" * 64
+
+    done = todos.repair_orphan_board_state(item_id, dry_run=False)
+    assert done["reset_videos"] == 1
+    assert done["reset_keyframes"] == 1
+    s1 = store.query_one(
+        "SELECT * FROM shots WHERE item_id=? AND index_num=1", (item_id,))
+    s2 = store.query_one(
+        "SELECT * FROM shots WHERE item_id=? AND index_num=2", (item_id,))
+    assert s1["video_hash"] is None
+    assert s1["board_status"] is None
+    assert s2["keyframe_status"] is None
+    assert s2["keyframe_asset_id"] is None
