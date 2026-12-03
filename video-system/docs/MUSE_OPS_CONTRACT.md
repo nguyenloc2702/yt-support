@@ -223,16 +223,19 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 
 
 ```bash
-# Thứ tự server trả (2026-11-30):
-#   red_regen → script_pending → waiting_review → keyframe_review
-#   → needs_keyframe → empty_ready → missing_info
-# Server TỰ GIỮ CHỖ mọi loại việc — trả kèm claim_lease_until.
+# Thứ tự server trả (cập nhật 2026-12-04):
+#   preflight_required → blind_gate → red_regen → script_pending
+#   → waiting_review → keyframe_review → needs_keyframe → empty_ready → missing_info
+# Server TỰ GIỮ CHỖ mọi loại việc gen/chấm cũ — trả kèm claim_lease_until.
+# Việc chấm mù 95 KHÔNG có lease: mỗi muse chấm 1 phiếu, server lấy min(3).
 # Không cần biết item_id: gọi /api/v1/work/next là nhận việc ở bất kỳ job nào.
 curl -s -H "$H" "https://vidfac.gacdero.vn/api/v1/work/next"
 ```
 
 | `reason` | Nghĩa | Làm gì |
 |---|---|---|
+| `preflight_required` | chưa ACK guide | **dừng**, gọi `POST /api/v1/muse/preflight` với đúng 4 version rồi hỏi lại. Mọi việc khác bị chặn |
+| `blind_gate` | có artefact cần chấm mù 95 (rule mới 2026-12-04) | **ƯU TIÊN CAO NHẤT**. Đọc `blind_gate.instruction`, tải `blind_gate.artifact_url`, chấm 5 chiều/100 điểm theo `RUBRIC_100.md`, POST `blind_gate.score_endpoint`. Không đọc prompt/visual_prompt, không tự chấm artefact của mình (server chặn). Xem `docs/BLIND_GATE_API.md` |
 | `red_regen` | shot bạn gen bị chấm đỏ | đọc `regen_brief` của phiếu fail, sửa đúng 4 mục, gen lại |
 | `needs_keyframe` | shot chưa có ảnh keyframe (hoặc ảnh vừa bị trả) | **vẽ ảnh** rồi upload `kind=keyframe` — xem §5b |
 | `keyframe_review` | có ảnh đang chờ duyệt, không phải ảnh bạn vẽ | duyệt 1 phiếu là chốt — xem §5b |
