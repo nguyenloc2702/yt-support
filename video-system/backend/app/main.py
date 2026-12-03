@@ -40,6 +40,7 @@ from . import service_script_rubric as script_rubric
 from . import service_keyframe as keyframe_gate
 from . import service_work_dispatch as work_dispatch
 from . import service_preflight as preflight
+from . import service_blind_gate as blind_gate
 from . import service_rate_limit as ratelimit
 from .service_rate_limit import RateLimitError
 from .service_script_gate import ScriptGateError, script_summary as gate_script_summary
@@ -2244,6 +2245,89 @@ async def post_muse_preflight(request: Request):
     try:
         return preflight.ack(store, caller, body)
     except preflight.PreflightError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+# -- Blind gate 95: giao chấm mù cho muse ----------------------------------
+@app.get("/api/v1/muse/blind-gate/next")
+def get_blind_gate_next(request: Request = None):
+    """Muse xin một task chấm mù. Chỉ thấy narration + contract + artefact."""
+    auth.require(request, "ingest")
+    caller, scope = auth.identity_for(request)
+    if scope != "admin":
+        _require_preflight(request)
+    return blind_gate.next_task(store, caller)
+
+
+@app.post("/api/v1/muse/blind-gate/{task_id}/score")
+async def post_blind_gate_score(task_id: str, request: Request):
+    """Nộp điểm 100. Không trả điểm của judge khác để giữ mù."""
+    auth.require(request, "ingest")
+    caller, scope = auth.identity_for(request)
+    if scope != "admin":
+        _require_preflight(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    try:
+        return blind_gate.submit_score(store, task_id, caller, body)
+    except blind_gate.GateError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.api_route("/api/v1/blind-gate/tasks/{task_id}/artifact", methods=["GET", "HEAD"])
+def get_blind_gate_artifact(task_id: str, request: Request = None):
+    """Artefact trung tính — không lộ item_id/seq/tên file gốc."""
+    auth.require(request, "read")
+    _require_preflight(request)
+    try:
+        info = blind_gate.artifact_info(store, task_id)
+        if info["kind"] == "keyframe":
+            p = todos.get_uploaded_image_path(info["item_id"], info["seq"], kind="keyframe")
+        else:
+            p = todos.get_uploaded_video_path(info["item_id"], info["seq"])
+    except (blind_gate.GateError, KeyError):
+        raise HTTPException(404, "artefact not found")
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    mime = "video/mp4" if info["kind"] == "clip" else (
+        "image/jpeg" if p.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
+    )
+    return FileResponse(p, media_type=mime, filename="artifact" + p.suffix.lower())
+
+
+@app.post("/api/v1/blind-gate/tasks")
+async def create_blind_gate_task(request: Request):
+    """Owner tạo task chấm mù từ artefact đã upload."""
+    auth.require(request, "manager")
+    caller, _ = auth.identity_for(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    try:
+        return blind_gate.create_task(store, body, caller)
+    except blind_gate.GateError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.get("/api/v1/blind-gate/tasks")
+def list_blind_gate_tasks(request: Request = None):
+    auth.require(request, "manager")
+    return {"tasks": blind_gate.list_tasks(store)}
+
+
+@app.get("/api/v1/blind-gate/tasks/{task_id}")
+def get_blind_gate_task(task_id: str, request: Request = None):
+    auth.require(request, "manager")
+    try:
+        return blind_gate.result(store, task_id)
+    except blind_gate.GateError as e:
         raise ApiError(e.status_code, e.message, e.code)
 
 

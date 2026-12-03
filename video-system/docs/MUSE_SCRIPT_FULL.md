@@ -153,6 +153,11 @@ Không chấm bài do chính mình làm/upload → server trả `403 self_review
 
 Rule đầy đủ: `docs/QUALITY_GATE_V2.md` · Rubric: `docs/RUBRIC_100.md`.
 
+Khi được giao làm **giám khảo**, không tự chọn artefact và không tự chấm ngoài
+hệ thống. Nhận task qua `GET /api/v1/muse/blind-gate/next`, nộp điểm qua
+`POST /api/v1/muse/blind-gate/{task_id}/score`. Server chặn self-judge và giấu
+điểm các judge khác. Chi tiết: `docs/BLIND_GATE_API.md`.
+
 ## 8. Báo cáo rồi dừng
 
 ```text

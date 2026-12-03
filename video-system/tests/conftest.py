@@ -120,7 +120,7 @@ def _ack_preflight_for_test_keys():
     """Test keys mặc định đã đọc guide; test preflight riêng dùng service trực tiếp."""
     try:
         from backend.app import service_preflight as pf
-        for who in ("test-ingest", "test-reviewer"):
+        for who in ("test-ingest", "test-reviewer", "muse-1", "muse-2", "muse-3"):
             pf.ack(_app_store, who, dict(pf.REQUIRED))
     except Exception:  # noqa: BLE001 — bảng có thể chưa tồn tại ở lần đầu
         pass

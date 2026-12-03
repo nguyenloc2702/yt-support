@@ -176,3 +176,20 @@ uploaded: <yes/no> · http: <status>
 - Gate không đủ 3 giám khảo → không upload.
 
 Không tự hạ chuẩn. Không tự chấm bài mình làm.
+
+---
+
+## 7. Giao chấm cho muse qua server (không dùng lời nói)
+
+Xem `docs/BLIND_GATE_API.md`. Tóm tắt:
+
+1. Owner tạo task: `POST /api/v1/blind-gate/tasks` kèm `item_id`, `artifact_kind`,
+   `artifact_seq`, `generator`, `narration`, `must_show`, `must_not_show`.
+2. Muse (đã preflight) gọi `GET /api/v1/muse/blind-gate/next` — chỉ nhận narration
+   + contract + URL artefact trung tính, **không** thấy prompt hay người upload.
+3. Muse tải artefact từ `artifact_url`, chấm 100 điểm rồi gọi
+   `POST /api/v1/muse/blind-gate/{task_id}/score`.
+4. Server chặn self-judge, lấy **min(3)**, hard-fail = 0, lệch > 10 thì gọi thêm 2 judge.
+   Owner đọc `GET /api/v1/blind-gate/tasks/{task_id}` để biết pass/fail.
+
+Không dùng review 10 điểm cũ (`score=10, verdict=pass`) để coi là đã qua gate.

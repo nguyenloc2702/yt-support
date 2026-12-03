@@ -1,0 +1,308 @@
+"""Blind scoring queue — giao chấm mù 95 cho muse, không cho self-judge.
+
+Luồng:
+  owner tạo task từ artefact (item_id/seq/kind) + narration + must_show/must_not_show
+  → muse gọi `GET /api/v1/muse/blind-gate/next` nhận payload MÙ
+  → muse chấm `POST /api/v1/muse/blind-gate/{task_id}/score`
+  → server lấy min(3 judge), hard-fail = 0, lệch > 10 thì gọi thêm 2 judge.
+
+Muse chỉ thấy: task_id, narration, must_show/must_not_show, on_screen_text,
+duration, kind và URL artefact trung tính. Không thấy prompt, filename, model,
+người upload, item_id, seq, hay điểm của judge khác.
+"""
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from typing import Any
+
+RUBRIC = "RUBRIC_100@v1"
+PASS_THRESHOLD = 95
+DEFAULT_JUDGES = 3
+EXTRA_JUDGES = 2
+DISAGREEMENT_LIMIT = 10
+MAX_JUDGES = DEFAULT_JUDGES + EXTRA_JUDGES
+
+DIMENSIONS = {
+    "fidelity": 30,
+    "specificity": 20,
+    "continuity": 20,
+    "readability": 15,
+    "craft": 15,
+}
+
+_DDL = """
+CREATE TABLE IF NOT EXISTS blind_gate_tasks (
+  task_id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL,
+  artifact_kind TEXT NOT NULL,
+  artifact_seq INTEGER NOT NULL,
+  generator TEXT,
+  narration TEXT NOT NULL,
+  must_show_json TEXT NOT NULL,
+  must_not_show_json TEXT NOT NULL,
+  on_screen_text TEXT,
+  duration_sec REAL,
+  rubric TEXT NOT NULL,
+  need_judges INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  final_score INTEGER,
+  final_verdict TEXT,
+  created_by TEXT,
+  created_at REAL NOT NULL
+)
+"""
+_DDL_SCORES = """
+CREATE TABLE IF NOT EXISTS blind_gate_scores (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  judge TEXT NOT NULL,
+  fidelity INTEGER NOT NULL,
+  specificity INTEGER NOT NULL,
+  continuity INTEGER NOT NULL,
+  readability INTEGER NOT NULL,
+  craft INTEGER NOT NULL,
+  hard_fail INTEGER NOT NULL,
+  hard_fail_reason TEXT,
+  total INTEGER NOT NULL,
+  verdict TEXT NOT NULL,
+  evidence TEXT NOT NULL,
+  created_at REAL NOT NULL,
+  UNIQUE(task_id, judge)
+)
+"""
+
+
+class GateError(Exception):
+    def __init__(self, status_code: int, message: str, code: str = "blind_gate_error"):
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+        self.code = code
+
+
+def _ensure(store) -> None:
+    store.execute(_DDL)
+    store.execute(_DDL_SCORES)
+
+
+def _loads(value: str | None) -> list[str]:
+    try:
+        data = json.loads(value or "[]")
+    except (TypeError, ValueError):
+        return []
+    return data if isinstance(data, list) else []
+
+
+def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
+    _ensure(store)
+    item_id = str(body.get("item_id") or "").strip()
+    kind = str(body.get("artifact_kind") or "").strip()
+    narration = str(body.get("narration") or "").strip()
+    if not item_id or kind not in {"keyframe", "clip"}:
+        raise GateError(422, "Cần item_id và artifact_kind = keyframe|clip", "invalid_task")
+    if not narration:
+        raise GateError(422, "Cần narration — không được gửi prompt", "invalid_task")
+    try:
+        seq = int(body.get("artifact_seq"))
+    except (TypeError, ValueError):
+        raise GateError(422, "Cần artifact_seq", "invalid_task")
+    must_show = body.get("must_show") or []
+    must_not_show = body.get("must_not_show") or []
+    if not isinstance(must_show, list) or not isinstance(must_not_show, list):
+        raise GateError(422, "must_show/must_not_show phải là list", "invalid_task")
+    task_id = "bgt_" + uuid.uuid4().hex[:12]
+    now = time.time()
+    store.execute(
+        "INSERT INTO blind_gate_tasks (task_id,item_id,artifact_kind,artifact_seq,generator,"
+        "narration,must_show_json,must_not_show_json,on_screen_text,duration_sec,rubric,"
+        "need_judges,status,final_score,final_verdict,created_by,created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            task_id, item_id, kind, seq,
+            str(body.get("generator") or "").strip() or None,
+            narration,
+            json.dumps(must_show, ensure_ascii=False),
+            json.dumps(must_not_show, ensure_ascii=False),
+            str(body.get("on_screen_text") or "").strip() or None,
+            float(body.get("duration_sec") or 0) or None,
+            RUBRIC, DEFAULT_JUDGES, "open", None, None, creator, now,
+        ),
+    )
+    return result(store, task_id)
+
+
+def _blind_payload(row: dict[str, Any]) -> dict[str, Any]:
+    """Chỉ trả field được phép thấy — không item_id/seq/generator/score."""
+    return {
+        "task_id": row["task_id"],
+        "kind": row["artifact_kind"],
+        "narration": row["narration"],
+        "must_show": _loads(row["must_show_json"]),
+        "must_not_show": _loads(row["must_not_show_json"]),
+        "on_screen_text": row["on_screen_text"],
+        "duration_sec": row["duration_sec"],
+        "rubric": row["rubric"],
+        "artifact_url": f"/api/v1/blind-gate/tasks/{row['task_id']}/artifact",
+        "score_endpoint": f"/api/v1/muse/blind-gate/{row['task_id']}/score",
+    }
+
+
+def next_task(store, judge: str) -> dict[str, Any]:
+    _ensure(store)
+    rows = store.query("SELECT * FROM blind_gate_tasks WHERE status='open' ORDER BY created_at")
+    for row in rows:
+        if row.get("generator") == judge:
+            continue
+        done = store.query_one(
+            "SELECT 1 FROM blind_gate_scores WHERE task_id=? AND judge=?",
+            (row["task_id"], judge),
+        )
+        if done:
+            continue
+        return {"task": _blind_payload(row), "reason": None}
+    return {"task": None, "reason": "no_judge_task"}
+
+
+def artifact_info(store, task_id: str) -> dict[str, Any]:
+    _ensure(store)
+    row = store.query_one("SELECT * FROM blind_gate_tasks WHERE task_id=?", (task_id,))
+    if not row:
+        raise GateError(404, "Không tìm thấy task", "task_not_found")
+    return {
+        "item_id": row["item_id"],
+        "kind": row["artifact_kind"],
+        "seq": row["artifact_seq"],
+    }
+
+
+def _recompute(store, task_id: str) -> None:
+    row = store.query_one("SELECT * FROM blind_gate_tasks WHERE task_id=?", (task_id,))
+    if not row or row["status"] != "open":
+        return
+    scores = store.query(
+        "SELECT total FROM blind_gate_scores WHERE task_id=?", (task_id,)
+    )
+    need = int(row["need_judges"])
+    if len(scores) < need:
+        return
+    totals = [int(s["total"]) for s in scores]
+    spread = max(totals) - min(totals)
+    if spread > DISAGREEMENT_LIMIT and need < MAX_JUDGES:
+        store.execute(
+            "UPDATE blind_gate_tasks SET need_judges=? WHERE task_id=? AND status='open'",
+            (MAX_JUDGES, task_id),
+        )
+        return
+    final = min(totals)
+    verdict = "pass" if final >= PASS_THRESHOLD and spread <= DISAGREEMENT_LIMIT else "fail"
+    status = "passed" if verdict == "pass" else "failed"
+    store.execute(
+        "UPDATE blind_gate_tasks SET status=?, final_score=?, final_verdict=? "
+        "WHERE task_id=? AND status='open'",
+        (status, final, verdict, task_id),
+    )
+
+
+def submit_score(store, task_id: str, judge: str, body: dict[str, Any]) -> dict[str, Any]:
+    _ensure(store)
+    row = store.query_one("SELECT * FROM blind_gate_tasks WHERE task_id=?", (task_id,))
+    if not row:
+        raise GateError(404, "Không tìm thấy task", "task_not_found")
+    if row["status"] != "open":
+        raise GateError(409, "Task đã đóng", "task_closed")
+    if row.get("generator") == judge:
+        raise GateError(403, "Không được chấm artefact do chính mình tạo", "self_judge_forbidden")
+    exists = store.query_one(
+        "SELECT 1 FROM blind_gate_scores WHERE task_id=? AND judge=?", (task_id, judge)
+    )
+    if exists:
+        raise GateError(409, "Judge này đã chấm task", "already_scored")
+
+    dims: dict[str, int] = {}
+    for key, cap in DIMENSIONS.items():
+        raw = body.get(key)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise GateError(422, f"Thiếu điểm {key}", "invalid_score")
+        value = int(raw)
+        if value < 0 or value > cap:
+            raise GateError(422, f"{key} phải nằm trong 0..{cap}", "invalid_score")
+        dims[key] = value
+
+    evidence = str(body.get("evidence") or "").strip()
+    if len(evidence) < 5:
+        raise GateError(422, "Cần evidence cụ thể (cái nhìn thấy vs cụm từ trong thoại)", "invalid_score")
+
+    hard_fail = bool(body.get("hard_fail"))
+    reason = str(body.get("hard_fail_reason") or "").strip()
+    if hard_fail and not reason:
+        raise GateError(422, "Hard fail phải kèm hard_fail_reason", "invalid_score")
+    if hard_fail:
+        dims = {k: 0 for k in DIMENSIONS}
+
+    total = sum(dims.values())
+    verdict = "pass" if total >= PASS_THRESHOLD else ("weak" if total >= 80 else "fail")
+    if hard_fail:
+        verdict = "fail"
+
+    store.execute(
+        "INSERT INTO blind_gate_scores (id,task_id,judge,fidelity,specificity,continuity,"
+        "readability,craft,hard_fail,hard_fail_reason,total,verdict,evidence,created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            "bgs_" + uuid.uuid4().hex[:12], task_id, judge,
+            dims["fidelity"], dims["specificity"], dims["continuity"],
+            dims["readability"], dims["craft"],
+            1 if hard_fail else 0, reason or None, total, verdict, evidence, time.time(),
+        ),
+    )
+    _recompute(store, task_id)
+    task = store.query_one("SELECT * FROM blind_gate_tasks WHERE task_id=?", (task_id,))
+    count = store.query_one(
+        "SELECT COUNT(*) AS n FROM blind_gate_scores WHERE task_id=?", (task_id,)
+    )["n"]
+    # Không trả điểm judge khác cho judge hiện tại — giữ mù.
+    return {
+        "ok": True,
+        "task_id": task_id,
+        "received": {"total": total, "verdict": verdict},
+        "judges_submitted": count,
+        "need_judges": task["need_judges"],
+        "status": task["status"],
+    }
+
+
+def result(store, task_id: str) -> dict[str, Any]:
+    _ensure(store)
+    row = store.query_one("SELECT * FROM blind_gate_tasks WHERE task_id=?", (task_id,))
+    if not row:
+        raise GateError(404, "Không tìm thấy task", "task_not_found")
+    scores = store.query(
+        "SELECT judge,fidelity,specificity,continuity,readability,craft,hard_fail,"
+        "hard_fail_reason,total,verdict,evidence,created_at "
+        "FROM blind_gate_scores WHERE task_id=? ORDER BY created_at",
+        (task_id,),
+    )
+    return {
+        "task_id": task_id,
+        "item_id": row["item_id"],
+        "artifact_kind": row["artifact_kind"],
+        "artifact_seq": row["artifact_seq"],
+        "generator": row["generator"],
+        "narration": row["narration"],
+        "must_show": _loads(row["must_show_json"]),
+        "must_not_show": _loads(row["must_not_show_json"]),
+        "rubric": row["rubric"],
+        "status": row["status"],
+        "need_judges": row["need_judges"],
+        "final_score": row["final_score"],
+        "final_verdict": row["final_verdict"],
+        "scores": scores,
+    }
+
+
+def list_tasks(store) -> list[dict[str, Any]]:
+    _ensure(store)
+    rows = store.query("SELECT task_id FROM blind_gate_tasks ORDER BY created_at DESC")
+    return [result(store, r["task_id"]) for r in rows]
