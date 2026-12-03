@@ -1,0 +1,38 @@
+version: 2
+status: ACTIVE_2026-12-04
+pass_threshold: 95          # 95/100 = 9.5/10
+scale: 100
+hard_fail_wins: true
+
+judges:
+  count: 3
+  aggregation: min          # ca 3 phai >= 95
+  disagreement_threshold: 10
+  extra_judges_on_disagreement: 2
+
+calibration:
+  samples: 10
+  max_abs_diff_per_sample: 5
+  max_single_diff: 10
+
+weights:
+  narrative_fidelity: 30
+  specificity: 20
+  continuity: 20
+  readability: 15
+  craft_physics: 15
+
+keyframe:
+  candidates_per_shot: 3
+  max_rounds: 3
+
+clip:
+  candidates_per_shot: 3
+  max_rounds: 3
+
+forbidden_judge_inputs:
+  - visual_prompt
+  - prompt_used
+  - filename
+  - model
+  - other_judge_scores

@@ -124,7 +124,23 @@ Không chấm bài do chính mình làm/upload → server trả `403 self_review
 
 ---
 
-## 7. Báo cáo rồi dừng
+## 7. Quality Gate V2 — trước khi nộp keyframe/clip
+
+Áp dụng cho mọi artefact sản xuất:
+
+1. Sinh **3 candidate** cho mỗi shot/clip, khác camera hoặc cách diễn đạt.
+2. Không tự chấm bài mình làm.
+3. Đưa candidate vào gate mù: giám khảo chỉ thấy `narration`, `must_show`,
+   `must_not_show` và ảnh/clip. Không thấy prompt, filename, model, điểm cũ.
+4. **Pass = min(3 giám khảo) ≥ 95/100.** Một phiếu dưới 95 là trượt.
+5. Hard fail = 0: thiếu `must_show`, có `must_not_show`, mâu thuẫn trực tiếp,
+   chữ/watermark, sai nhân vật.
+6. Không candidate nào đạt → ghi lỗi theo chiều yếu, sinh vòng 2. Tối đa 3 vòng.
+7. Chỉ upload candidate đã pass gate. Không hạ chuẩn để cho xong.
+
+Rule đầy đủ: `docs/QUALITY_GATE_V2.md` · Rubric: `docs/RUBRIC_100.md`.
+
+## 8. Báo cáo rồi dừng
 
 ```text
 read_sop: ops/muse-sop.md@v2 · read_contract: 08_muse_contract.md@v4
