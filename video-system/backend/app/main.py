@@ -2351,6 +2351,24 @@ def get_work_next(request: Request = None):
                 "claim_lease_until": None,
                 "preflight": st,
             }
+    # Việc chấm mù được ưu tiên: muse đã gọi work/next là phải thấy task chấm
+    # ngay, không cần nhớ endpoint riêng. Không có task thì mới xin việc gen.
+    judge = blind_gate.next_task(store, caller)
+    if judge.get("task"):
+        return {
+            "shot": None,
+            "reason": "blind_gate",
+            "item_id": None,
+            "claim_lease_until": None,
+            "blind_gate": {
+                **judge["task"],
+                "instruction": (
+                    "Tải artifact_url, chấm theo RUBRIC_100@v1 (5 chiều / 100 điểm), "
+                    "rồi POST score_endpoint. Không đọc prompt hay visual_prompt."
+                ),
+                "docs": "docs/BLIND_GATE_API.md",
+            },
+        }
     return work_dispatch.next_work(
         store, board, caller, privileged=_is_board_privileged(caller, scope))
 

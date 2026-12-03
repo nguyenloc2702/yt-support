@@ -19,6 +19,19 @@ Muse **không** được chấm artefact do chính mình tạo (`generator`).
 
 ## 2. Muse nhận task
 
+Muse vẫn gọi **chỗ quen thuộc** mỗi phiên:
+
+```http
+GET /api/v1/work/next
+Authorization: Bearer <muse_token>
+```
+
+Khi còn task chấm mù, server trả `reason="blind_gate"` kèm `blind_gate`
+(payload bên dưới). Vẫn phải **preflight ACK** như mọi việc khác; rule mới không
+bị bỏ qua chỉ vì gọi endpoint cũ. Hết task thì `work/next` mới xin việc gen.
+
+Endpoint trực tiếp vẫn dùng được:
+
 ```http
 GET /api/v1/muse/blind-gate/next
 Authorization: Bearer <muse_token>
