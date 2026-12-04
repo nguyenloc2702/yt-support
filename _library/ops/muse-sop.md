@@ -95,6 +95,12 @@ Nếu trả `reason="blind_gate"` + `blind_gate:{...}` → **đây là việc ư
 Chi tiết: `GET /api/v1/knowledge/docs/knd_f22d3a61da94a6e0` (`BLIND_GATE_API.md`).
 Review 10 điểm kiểu cũ (`score=10, verdict=pass`) **không** được coi là đã qua gate 95.
 
+Sau khi hết task chấm, `work/next` có thể trả `reason="needs_thumbnail"`: upload
+ảnh **16:9** theo `thumbnail.prompt_hint` qua `thumbnail.upload_endpoint` với
+`kind=thumbnail`. Thiếu thumbnail là `confirm-assemble` trả 422
+`thumbnail_missing` và publish YouTube cũng bị chặn — không được bỏ qua,
+không tự gắn `allow_missing_thumbnail=true` khi là muse.
+
 ### Cửa A — Board inbox (việc theo từng shot)
 
 ```http

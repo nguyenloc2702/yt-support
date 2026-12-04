@@ -236,6 +236,7 @@ curl -s -H "$H" "https://vidfac.gacdero.vn/api/v1/work/next"
 |---|---|---|
 | `preflight_required` | chưa ACK guide | **dừng**, gọi `POST /api/v1/muse/preflight` với đúng 4 version rồi hỏi lại. Mọi việc khác bị chặn |
 | `blind_gate` | có artefact cần chấm mù 95 (rule mới 2026-12-04) | **ƯU TIÊN CAO NHẤT**. Đọc `blind_gate.instruction`, tải `blind_gate.artifact_url`, chấm 5 chiều/100 điểm theo `RUBRIC_100.md`, POST `blind_gate.score_endpoint`. Không đọc prompt/visual_prompt, không tự chấm artefact của mình (server chặn). Xem `docs/BLIND_GATE_API.md` |
+| `needs_thumbnail` | job đã hết việc shot nhưng **chưa có ảnh thumbnail** | **bắt buộc**: upload ảnh 16:9 theo `thumbnail.prompt_hint` lên `thumbnail.upload_endpoint` với `kind=thumbnail`. Thiếu là `confirm-assemble` 422 và YouTube publish cũng chặn |
 | `red_regen` | shot bạn gen bị chấm đỏ | đọc `regen_brief` của phiếu fail, sửa đúng 4 mục, gen lại |
 | `needs_keyframe` | shot chưa có ảnh keyframe (hoặc ảnh vừa bị trả) | **vẽ ảnh** rồi upload `kind=keyframe` — xem §5b |
 | `keyframe_review` | có ảnh đang chờ duyệt, không phải ảnh bạn vẽ | duyệt 1 phiếu là chốt — xem §5b |

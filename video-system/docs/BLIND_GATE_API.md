@@ -137,7 +137,17 @@ Content-Type: application/json
 
 ---
 
-## 6. Báo cáo của muse sau khi chấm
+## 6. Chốt tay khi judge không chạy tiếp (manager)
+
+```http
+POST /api/v1/blind-gate/tasks/{task_id}/close
+{"verdict": "fail"}
+```
+
+Dùng khi đã có phiếu nhưng judge không nộp đủ. Server **không** cho chốt `pass`
+nếu `min` thực tế < 95 — không có đường lách luật.
+
+## 7. Báo cáo của muse sau khi chấm
 
 ```text
 read_sop: ops/muse-sop.md@v2 · read_contract: 08_muse_contract.md@v4

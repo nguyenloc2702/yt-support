@@ -2316,6 +2316,22 @@ async def create_blind_gate_task(request: Request):
         raise ApiError(e.status_code, e.message, e.code)
 
 
+@app.post("/api/v1/blind-gate/tasks/{task_id}/close")
+async def close_blind_gate_task(task_id: str, request: Request):
+    auth.require(request, "manager")
+    caller, _ = auth.identity_for(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    try:
+        return blind_gate.close_task(store, task_id, str(body.get("verdict") or "fail"), caller)
+    except blind_gate.GateError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
 @app.get("/api/v1/blind-gate/tasks")
 def list_blind_gate_tasks(request: Request = None):
     auth.require(request, "manager")
@@ -2369,8 +2385,39 @@ def get_work_next(request: Request = None):
                 "docs": "docs/BLIND_GATE_API.md",
             },
         }
-    return work_dispatch.next_work(
+    dispatched = work_dispatch.next_work(
         store, board, caller, privileged=_is_board_privileged(caller, scope))
+    if dispatched.get("shot"):
+        return dispatched
+    # Hết việc gen/chấm mới phát việc thumbnail — điều kiện cứng để assemble/publish.
+    # Dispatcher cũ không phát việc này, nên phát ở đây: vẫn work/next, vẫn qua preflight.
+    active_item = prod_queue.active_item(store)
+    if active_item and not todos.list_images(active_item, kind="thumbnail"):
+        item_row = store.query_one("SELECT title FROM items WHERE id=?", (active_item,)) or {}
+        first_shot = store.query_one(
+            "SELECT narration FROM shots WHERE item_id=? ORDER BY index_num LIMIT 1",
+            (active_item,)) or {}
+        hook = (first_shot.get("narration") or "")[:140]
+        return {
+            "shot": None,
+            "reason": "needs_thumbnail",
+            "item_id": active_item,
+            "claim_lease_until": None,
+            "thumbnail": {
+                "kind": "thumbnail",
+                "upload_endpoint": f"/api/v1/todos/{active_item}/images",
+                "required": True,
+                "blocks": ["assemble", "youtube_publish"],
+                "prompt_hint": (
+                    f"16:9 YouTube Thumbnail (1280x720): high-contrast focal visual for "
+                    f"'{item_row.get('title') or active_item}', hook concept: '{hook}', "
+                    "bold minimal 2-3 word text overlay, Crayon Capital editorial contrast."
+                ),
+                "note": "Upload multipart: file, kind=thumbnail. Không phải keyframe; "
+                        "không gắn shot_index. Thiếu ảnh này thì confirm-assemble trả 422.",
+            },
+        }
+    return dispatched
 
 
 @app.get("/api/v1/muse/alerts")

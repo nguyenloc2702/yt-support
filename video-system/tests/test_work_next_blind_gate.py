@@ -31,3 +31,23 @@ def test_work_next_surfaces_blind_gate_task(client, ingest, store_fixture):
     finally:
         store_fixture.execute("DELETE FROM blind_gate_scores WHERE task_id=?", (tid,))
         store_fixture.execute("DELETE FROM blind_gate_tasks WHERE task_id=?", (tid,))
+
+
+def test_work_next_offers_thumbnail_when_no_shot_work(
+        client, ingest, store_fixture, make_item_fn):
+    from backend.app import service_production_queue as q
+
+    item_id = make_item_fn("thumb-next")
+    q.set_enabled(store_fixture, item_id, True, "test", force=True)
+    try:
+        r = client.get("/api/v1/work/next", headers=ingest)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["reason"] == "needs_thumbnail"
+        assert body["item_id"] == item_id
+        t = body["thumbnail"]
+        assert t["kind"] == "thumbnail"
+        assert "assemble" in t["blocks"]
+        assert t["upload_endpoint"] == f"/api/v1/todos/{item_id}/images"
+    finally:
+        q.set_enabled(store_fixture, item_id, False, "test")

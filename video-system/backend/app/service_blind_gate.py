@@ -306,3 +306,30 @@ def list_tasks(store) -> list[dict[str, Any]]:
     _ensure(store)
     rows = store.query("SELECT task_id FROM blind_gate_tasks ORDER BY created_at DESC")
     return [result(store, r["task_id"]) for r in rows]
+
+
+def close_task(store, task_id: str, verdict: str, actor: str) -> dict[str, Any]:
+    """Owner chốt tay khi đã đủ phiếu nhưng judge không chạy tiếp.
+
+    Không cho phép đổi verdict pass nếu min thực tế < 95 — tránh owner lách luật.
+    """
+    _ensure(store)
+    if verdict not in {"pass", "fail"}:
+        raise GateError(422, "verdict phải là pass|fail", "invalid_verdict")
+    row = store.query_one("SELECT * FROM blind_gate_tasks WHERE task_id=?", (task_id,))
+    if not row:
+        raise GateError(404, "Không tìm thấy task", "task_not_found")
+    scores = store.query("SELECT total FROM blind_gate_scores WHERE task_id=?", (task_id,))
+    if not scores:
+        raise GateError(409, "Chưa có phiếu nào để chốt", "no_scores")
+    actual_min = min(int(s["total"]) for s in scores)
+    if verdict == "pass" and actual_min < PASS_THRESHOLD:
+        raise GateError(422, f"min thực tế {actual_min} < 95 — không thể chốt pass", "verdict_conflict")
+    final = actual_min if verdict == "pass" else (row["final_score"] if row["final_score"] is not None else actual_min)
+    store.execute(
+        "UPDATE blind_gate_tasks SET status=?, final_score=?, final_verdict=? WHERE task_id=?",
+        ("passed" if verdict == "pass" else "failed", final, verdict, task_id),
+    )
+    res = result(store, task_id)
+    res["closed_by"] = actor
+    return res
