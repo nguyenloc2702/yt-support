@@ -287,3 +287,91 @@ def test_every_ref_has_complete_provenance(tmp_path: Path, monkeypatch):
     assert ref["retrieved_at"] > 0
     assert len(ref["phash"]) == 16
     assert Path(ref["file_path"]).exists()
+
+
+# --------------------------------------------------------------------------- #
+# 9. Query phải bám subject thật, không bám style lock
+# --------------------------------------------------------------------------- #
+def test_query_ignores_style_lock_words():
+    shots = [{
+        "index": 1,
+        "shot_type": "scene",
+        "narration": "A Dragon capsule approaches the International Space Station.",
+        "visual_prompt": (
+            "Stylized 3D animated film still, soft rounded forms, cinematic 16:9, "
+            "NOT photorealistic, no text, no letters, no numbers. A Dragon capsule "
+            "approaches the International Space Station."
+        ),
+    }]
+    query = build_groups(shots)[0]["query"]
+    assert "Dragon" in query
+    assert "International" in query
+    assert "Stylized" not in query
+    assert "Cinematic" not in query
+
+
+def test_explicit_reference_query_wins():
+    shots = [{
+        "index": 1,
+        "shot_type": "scene",
+        "reference_query": "SpaceX Crew Dragon capsule NASA photo",
+        "narration": "A ship goes up empty.",
+        "visual_prompt": "Stylized 3D, no text.",
+    }]
+    assert build_groups(shots)[0]["query"] == "SpaceX Crew Dragon capsule NASA photo"
+
+
+def test_query_prefers_narration_over_prompt():
+    shots = [{
+        "index": 1,
+        "shot_type": "scene",
+        "narration": "The town of Esperance fined NASA four hundred dollars.",
+        "visual_prompt": "Stylized 3D animated film still, cinematic, no text. A dusty street.",
+    }]
+    query = build_groups(shots)[0]["query"]
+    assert "Esperance" in query
+    assert "NASA" in query
+
+
+# --------------------------------------------------------------------------- #
+# 9. Query phải bám subject thật, không bám style lock
+# --------------------------------------------------------------------------- #
+def test_query_ignores_style_lock_words():
+    shots = [{
+        "index": 1,
+        "shot_type": "scene",
+        "narration": "A Dragon capsule approaches the International Space Station.",
+        "visual_prompt": (
+            "Stylized 3D animated film still, soft rounded forms, cinematic 16:9, "
+            "NOT photorealistic, no text, no letters, no numbers. A Dragon capsule "
+            "approaches the International Space Station."
+        ),
+    }]
+    query = build_groups(shots)[0]["query"]
+    assert "Dragon" in query
+    assert "International" in query
+    assert "Stylized" not in query
+    assert "Cinematic" not in query
+
+
+def test_explicit_reference_query_wins():
+    shots = [{
+        "index": 1,
+        "shot_type": "scene",
+        "reference_query": "SpaceX Crew Dragon capsule NASA photo",
+        "narration": "A ship goes up empty.",
+        "visual_prompt": "Stylized 3D, no text.",
+    }]
+    assert build_groups(shots)[0]["query"] == "SpaceX Crew Dragon capsule NASA photo"
+
+
+def test_query_prefers_narration_over_prompt():
+    shots = [{
+        "index": 1,
+        "shot_type": "scene",
+        "narration": "The town of Esperance fined NASA four hundred dollars.",
+        "visual_prompt": "Stylized 3D animated film still, cinematic, no text. A dusty street.",
+    }]
+    query = build_groups(shots)[0]["query"]
+    assert "Esperance" in query
+    assert "NASA" in query

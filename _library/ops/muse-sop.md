@@ -37,6 +37,40 @@ Nếu tài liệu đã đổi so với lần đọc trước (`version` tăng) �
 
 ---
 
+## 0b. LUẬT THỰC TẾ — đọc trước khi vẽ bất cứ thứ gì
+
+**Bạn đang vẽ một thứ có thật. Nếu bạn chưa nhìn thấy nó, đừng vẽ nó.**
+
+Một capsule đẹp mà sai là một lời nói dối. Người xem có thể không biết tên bộ phận,
+nhưng họ cảm thấy sai ngay: nón sai, trunk sai, cửa sổ sai, tỷ lệ sai. Đừng để
+một chi tiết bịa làm hỏng cả cảnh.
+
+Trước khi gen keyframe:
+
+1. **Mở reference image của shot.** Nhìn 10 giây. Ghi ra 3 chi tiết nhìn thấy:
+   silhouette, số cửa sổ, có solar panel hay không, hatch nằm đâu.
+2. **Nếu reference không đúng thứ đang nói — DỪNG.** Báo thiếu reference.
+   Không tự bịa. Không lấy ảnh gần giống rồi vẽ thành thứ khác.
+3. **Prompt phải khoá vào reference:** `match the reference: <3 chi tiết>`.
+   Không thêm bộ phận không có trong reference.
+4. **Nếu reference mâu thuẫn narration — narration thắng**, nhưng phải tìm
+   reference khác. Không lấy cái sai rồi vẽ theo.
+5. **Không có reference = không có keyframe. Không có keyframe = không có clip.**
+
+Tự kiểm trước khi upload:
+
+```text
+[ ] Người trong ngành nhìn 2 giây có nói đúng tên thứ này không?
+[ ] Silhouette có khớp reference không?
+[ ] Số cửa sổ / solar panel / hatch có đúng không?
+[ ] Có bộ phận nào mình tự thêm không?
+[ ] Có chi tiết nào mình không chắc mà vẫn vẽ không?
+```
+
+Nếu bất kỳ câu nào là "không" hoặc "không chắc" → chưa upload.
+
+---
+
 ## 1. Danh tính — bạn gọi API bằng gì
 
 Hai cách, chọn một:

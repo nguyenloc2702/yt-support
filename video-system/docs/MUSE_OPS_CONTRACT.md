@@ -20,6 +20,38 @@
 
 ---
 
+## 0b. LUẬT THỰC TẾ — thứ phải thuộc trước cả 3 câu trên
+
+**Bạn đang vẽ một thứ có thật. Nếu bạn chưa nhìn thấy nó, đừng vẽ nó.**
+
+Một capsule đẹp mà sai là một lời nói dối. Người xem không cần biết tên bộ phận —
+họ cảm thấy sai ngay. Đừng để một chi tiết bịa giết cả cảnh.
+
+Trước khi gen keyframe:
+
+1. **Mở reference image của shot.** Nhìn 10 giây. Ghi ra 3 chi tiết: silhouette,
+   số cửa sổ, có solar panel hay không, hatch ở đâu.
+2. **Reference không đúng thứ đang nói → DỪNG.** Báo thiếu reference. Không tự bịa.
+3. **Prompt khoá vào reference:** `match the reference: <3 chi tiết>`. Không thêm
+   bộ phận không có trong reference.
+4. **Narration thắng reference** nếu mâu thuẫn — nhưng phải tìm reference khác,
+   không lấy cái sai rồi vẽ theo.
+5. **Không reference = không keyframe. Không keyframe = không clip.**
+
+Tự kiểm:
+
+```text
+[ ] Người trong ngành nhìn 2 giây có gọi đúng tên thứ này không?
+[ ] Silhouette có khớp reference không?
+[ ] Số cửa sổ / solar panel / hatch có đúng không?
+[ ] Có bộ phận nào mình tự thêm không?
+[ ] Có chi tiết nào mình không chắc mà vẫn vẽ không?
+```
+
+Sai bất kỳ câu nào → chưa upload. Làm lại, đừng xin hạ chuẩn.
+
+---
+
 ## 1. Cái gì đang chạy, cái gì chưa — đọc trước khi bấm
 
 Đây là bảng quan trọng nhất của hợp đồng. Cột ✅ là **đang chạy trên prod hôm nay**. Cột ❌ là **đã thiết kế nhưng chưa có code** — đừng đi tìm, đừng hỏi "sao không thấy nút".

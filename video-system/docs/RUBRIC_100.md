@@ -96,6 +96,21 @@ Chỉ hard-fail theo `must_show` / `must_not_show` đã ghi. Không tự thêm y
 ngoài contract. Ví dụ: headphones không bắt buộc nếu `must_show` không ghi;
 “Dragon” phải có silhouette Dragon nếu contract ghi rõ.
 
+## Reference gate — nếu shot có ảnh thật
+
+Khi shot có `kind=reference`, giám khảo nhận thêm ảnh reference. Candidate phải:
+
+- Khớp **silhouette** và tỷ lệ với reference.
+- Không thêm bộ phận không có trong reference (cửa sổ, solar panel, hatch, cánh).
+- Không đổi chất liệu/vật thể (panel kim loại thành bình gas, capsule thành tên lửa).
+
+Sai silhouette hoặc thêm bộ phận bịa → **hard fail 0**, kể cả ảnh đẹp.
+
+Không có reference mà shot cần vật thể có thật → **không được chấm pass**; trả
+`missing_reference`.
+
+---
+
 ## Hard fail — 0 điểm ngay
 
 - Thiếu bất kỳ `must_show`.

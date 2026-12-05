@@ -45,10 +45,15 @@ Mỗi lần gọi: `GET /api/v1/work/next` → `reason=needs_keyframe`.
 Với mỗi shot:
 
 1. **Không dùng `visual_prompt` trong payload** làm nguồn sáng tác. Dùng contract dưới đây.
-2. Sinh **3 candidate** ảnh, khác camera hoặc cách diễn đạt.
-3. Đưa 3 candidate vào gate mù.
-4. Chỉ upload candidate đạt **min(3 giám khảo) ≥ 95**.
-5. Không candidate nào đạt → không upload, báo lỗi theo chiều yếu.
+2. **Bắt buộc mở reference ảnh thật của shot trước khi vẽ.** Job đã có
+   `kind=reference` cho từng shot (NASA/Wikimedia). Nếu reference không đúng
+   thứ đang nói → **dừng, báo thiếu**, không tự bịa.
+3. Prompt phải khoá vào reference: `match the reference: <3 chi tiết>`.
+   Không thêm cửa sổ, solar panel, hatch, cánh, ống không có trong reference.
+4. Sinh **3 candidate** ảnh, khác camera hoặc cách diễn đạt.
+5. Đưa 3 candidate vào gate mù, kèm reference để giám khảo đối chiếu.
+6. Chỉ upload candidate đạt **min(3 giám khảo) ≥ 95**.
+7. Không candidate nào đạt → không upload, báo lỗi theo chiều yếu.
 
 ---
 
@@ -71,6 +76,11 @@ Với mỗi shot:
 
 **on_screen_text:** none
 
+**Reference bắt buộc** (job `itm_9e5397e9b4b8`, `kind=reference`):
+`seq 101` Crew Dragon capsule · `seq 102` Dragon in orbit with trunk · `seq 103`
+Dragon approaching ISS. Phải khớp silhouette, số cửa sổ, trunk; **không tự thêm
+solar panel cánh lớn nếu reference không có**.
+
 ---
 
 ### Shot 2 — “Esperance fined NASA four hundred dollars”
@@ -91,6 +101,10 @@ Với mỗi shot:
 
 **on_screen_text:** `$400` (overlay sau, không render trong ảnh)
 
+**Reference bắt buộc**: `seq 201` mảnh Skylab thật (panel/wreckage) · `seq 202`
+O2 tank fragment · `seq 203` đường phố Esperance. Mảnh vỡ phải là **panel/tank
+kim loại cháy**, không phải động cơ/bình gas tự bịa.
+
 ---
 
 ### Shot 3 — “A radio DJ collected the money and paid it himself”
@@ -110,6 +124,9 @@ Với mỗi shot:
 - Chữ, số, nhãn, watermark.
 
 **on_screen_text:** `$400` (overlay sau, không render trong ảnh)
+
+**Reference bắt buộc**: `seq 301` DJ thật tại mic · `seq 302` booth/mixer thật.
+Giữ đúng tỷ lệ người, tay, mic; không tự thêm thiết bị lạ.
 
 ---
 

@@ -1089,6 +1089,9 @@ async def submit_todo_image(item_id: str, request: Request):
             seq_num = int(seq_raw) if seq_raw not in (None, "") else None
             shot_raw = form.get("shot_index")
             shot_index = int(shot_raw) if shot_raw not in (None, "") else None
+            if kind == "keyframe":
+                _require_reference_for_shot(
+                    item_id, shot_index, form.get("reference_ids"))
             name = str(form.get("name") or "") or None
             prompt_used = str(form.get("prompt_used") or "") or None
             char_raw = form.get("character_ids")
@@ -1132,6 +1135,8 @@ async def submit_todo_image(item_id: str, request: Request):
             body = TodoImageSubmitJson(**payload)
             char_hashes = {}
             if body.kind == "keyframe":
+                _require_reference_for_shot(
+                    item_id, body.shot_index, body.reference_ids)
                 char_hashes = _check_keyframe_characters(
                     item_id, body.shot_index, body.character_ids)
             res = await run_in_threadpool(
@@ -1596,6 +1601,41 @@ def _require_preflight(request: Request) -> None:
         preflight.require(store, caller)
     except preflight.PreflightError as e:
         raise ApiError(e.status_code, e.message, e.code)
+
+
+def _require_reference_for_shot(item_id: str, shot_index: int | None,
+                                raw_ids) -> None:
+    """Shot có ảnh thật thì keyframe phải khai đã dùng ảnh nào.
+
+    Không kiểm tra nội dung ảnh ở đây (đó là việc của gate mù), nhưng chặn
+    chuyện vẽ tay không mở reference. `raw_ids` nhận list[int] hoặc chuỗi
+    "101,102".
+    """
+    if shot_index is None:
+        return
+    try:
+        refs = todos.list_images(item_id, kind="reference")
+    except Exception:
+        return
+    valid = {
+        int(r["seq_num"]) for r in refs
+        if r.get("shot_index") is not None and int(r["shot_index"]) == int(shot_index)
+    }
+    if not valid:
+        return
+    if isinstance(raw_ids, str):
+        ids = [int(x) for x in raw_ids.replace("[", "").replace("]", "").split(",") if x.strip()]
+    elif isinstance(raw_ids, (list, tuple)):
+        ids = [int(x) for x in raw_ids]
+    else:
+        ids = []
+    if not ids or not set(ids).issubset(valid):
+        raise ApiError(
+            422,
+            "Shot này có ảnh reference thật. Gửi `reference_ids` = các seq_num "
+            f"đã dùng để vẽ (hợp lệ: {sorted(valid)}). Không vẽ tay không mở reference.",
+            "reference_required",
+        )
 
 
 @app.get("/api/v1/todos/{item_id}/shots/next")

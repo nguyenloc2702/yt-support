@@ -369,18 +369,43 @@ def _token_set(text: str) -> set[str]:
     return {t for t in re.findall(r"[a-z0-9]+", text.lower()) if t not in STOP_WORDS and len(t) > 2}
 
 
+_STYLE_NOISE = re.compile(
+    r"(stylized|cinematic|feature-quality|soft rounded|matte surfaces|subsurface|"
+    r"volumetric|depth of field|colour grade|photorealistic|live action|2d illustration|"
+    r"anime|stick figure|no text|no letters|no numbers|no watermark|not )",
+    re.IGNORECASE,
+)
+
+
+def _clean_prompt(prompt: str) -> str:
+    """Bỏ style lock trước khi lấy từ khoá tìm ảnh thật.
+
+    Trước đây query lấy cả "One Stylized Camera International" từ style prefix,
+    nên search ra ảnh Dubai/deerstone chẳng liên quan. Style không bao giờ là
+    subject.
+    """
+    text = _STYLE_NOISE.sub(" ", str(prompt or ""))
+    text = re.sub(r"\s+", " ", text)
+    return text.strip(" ,.;:-")
+
+
 def _query_from_shots(group: list[dict[str, Any]]) -> str:
-    combined = " ".join(
-        f"{s.get('narration') or ''} {s.get('visual_prompt') or ''}" for s in group
-    )
-    # Prefer capitalised proper nouns / entities, in order, de-duplicated.
+    # Ưu tiên reference_query do shot contract khai; sau đó narration (thứ đang
+    # được kể), cuối cùng mới tới visual_prompt đã bỏ style.
+    explicit = " ".join(str(s.get("reference_query") or "").strip() for s in group).strip()
+    if explicit:
+        return re.sub(r"\s+", " ", explicit)[:120]
+
+    narration = " ".join(str(s.get("narration") or "").strip() for s in group).strip()
+    source = narration or _clean_prompt(" ".join(str(s.get("visual_prompt") or "") for s in group))
+
     entities: list[str] = []
-    for word in re.findall(r"\b[A-Z][A-Za-z0-9-]{2,}\b", combined):
+    for word in re.findall(r"\b[A-Z][A-Za-z0-9-]{2,}\b", source):
         if word.lower() not in STOP_WORDS and word not in entities:
             entities.append(word)
     terms: list[str] = entities[:4]
     if len(terms) < 4:
-        for token in re.findall(r"[a-z0-9]{3,}", combined.lower()):
+        for token in re.findall(r"[a-z0-9]{3,}", source.lower()):
             if token in STOP_WORDS:
                 continue
             capital = token.capitalize()
