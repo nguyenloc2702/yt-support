@@ -1151,6 +1151,8 @@ async def submit_todo_image(item_id: str, request: Request):
                     item_id, shot_index, form.get("reference_ids"))
             name = str(form.get("name") or "") or None
             prompt_used = str(form.get("prompt_used") or "") or None
+            if kind == "keyframe":
+                _require_prompt_matches_contract(item_id, shot_index, prompt_used)
             char_raw = form.get("character_ids")
             declared_chars: list[str] | None = None
             if char_raw not in (None, ""):
@@ -1206,6 +1208,8 @@ async def submit_todo_image(item_id: str, request: Request):
             if body.kind == "keyframe":
                 _require_reference_for_shot(
                     item_id, body.shot_index, body.reference_ids)
+                _require_prompt_matches_contract(
+                    item_id, body.shot_index, body.prompt_used)
                 char_hashes = _check_keyframe_characters(
                     item_id, body.shot_index, body.character_ids)
             res = await run_in_threadpool(
@@ -1323,6 +1327,46 @@ def _parse_optional_bool(val) -> bool | None:
     if s in {"false", "0", "no"}:
         return False
     return None
+
+
+def _require_prompt_matches_contract(item_id: str, shot_index: int | None,
+                                     prompt_used: str | None) -> None:
+    """Ảnh phải được vẽ bằng ĐÚNG lệnh đang lưu, không phải một bản rút gọn.
+
+    Su co 2026-12-05 (lan hai): muse-08 nộp keyframe kèm `prompt_used` 692 ký tự
+    trong khi lệnh của bản ghi là 1.059 ký tự. `adoptable` từ chối ghi đè — đúng,
+    vì bản rút gọn làm lệnh yếu đi — nhưng ảnh VẪN được nhận. Kết quả: ảnh vẽ
+    thiếu 4 mệnh đề, rồi bị chấm bằng thang 8 mệnh đề. Judge hard-fail vì
+    "silhouette ogive, taller than wide" — điều bản rút gọn không hề nói.
+
+    Từ chối ở cửa. Một artefact không được vẽ bằng lệnh của bản ghi thì không
+    được chấm bằng lệnh của bản ghi.
+    """
+    if shot_index is None:
+        return
+    ct = contract.build(store, item_id, int(shot_index))
+    if not ct["shot_exists"] or not ct["reference_ids"]:
+        # Job không có ảnh thật: giữ luồng cũ, không bắt khai prompt.
+        return
+    used = " ".join(str(prompt_used or "").split())
+    if not used:
+        raise ApiError(
+            422,
+            f"Shot {shot_index} có ảnh thật: bắt buộc gửi `prompt_used` — prompt "
+            "đã thực sự sinh ra ảnh. Không có nó thì không ai biết ảnh được vẽ "
+            "theo lệnh nào, và judge sẽ chấm nó bằng một lệnh khác.",
+            "prompt_used_required",
+        )
+    ok, why = contract.adoptable(store, item_id, int(shot_index), used)
+    if not ok:
+        detail = why[0]["detail"] if why else ""
+        raise ApiError(
+            422,
+            f"`prompt_used` không đạt hợp đồng của shot {shot_index}: {detail} "
+            "Vẽ lại bằng chính `visual_prompt` của shot (hoặc bản bao trùm nó), "
+            "rồi nộp kèm đúng prompt đó.",
+            "prompt_not_contract",
+        )
 
 
 def _require_approved_keyframe(item_id: str, shot_indexes: list[int]) -> None:

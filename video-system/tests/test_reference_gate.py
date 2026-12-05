@@ -437,3 +437,60 @@ def test_deleting_the_keyframe_drops_the_clip_that_depended_on_it(
     from backend.app.main import store as app_store
     left = app_store.query("SELECT seq_num FROM todo_videos WHERE item_id=?", (item_id,))
     assert left == [], left
+
+
+def test_keyframe_drawn_from_a_shortened_prompt_is_refused(
+        client, ingest, make_item_fn, import_payload_factory, wav_file):
+    """Ảnh vẽ bằng bản rút gọn thì không được chấm bằng lệnh đầy đủ.
+
+    Su co 2026-12-05 lần hai: muse-08 nộp `prompt_used` 692 ký tự trong khi lệnh
+    của bản ghi 1.059 ký tự. `adoptable` từ chối ghi đè (đúng), nhưng ảnh vẫn
+    được nhận — rồi bị chấm bằng thang 8 mệnh đề mà bản rút gọn không hề nêu.
+    """
+    from backend.app.main import store as app_store
+    item_id = make_item_fn("short-prompt-keyframe")
+    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
+    payload["audio"]["file_path"] = str(wav_file(8.0))
+    assert client.post(f"/api/v1/items/{item_id}/shots/import",
+                       headers=ingest, json=payload).status_code == 201
+
+    full = ("Stylized 3D animated film still, feature-quality render, soft rounded "
+            "forms, matte surfaces, subsurface skin shading, volumetric lighting, "
+            "shallow depth of field, cinematic wide 16:9, rich cinematic colour "
+            "grade, NOT photorealistic, NOT live action, NOT 2D illustration, NOT "
+            "anime, NOT stick figure, no text, no letters, no numbers, no watermark. "
+            "A capsule with a blunt truncated cone body and a flat circular docking "
+            "hatch on top, small round portholes low on the side. Match the reference "
+            "exactly.")
+    app_store.execute("UPDATE shots SET visual_prompt=? WHERE item_id=?",
+                      (full, item_id))
+    assert client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("ref.png", _png(), "image/png")},
+        data={"kind": "reference", "shot_index": "1", "seq_num": "101",
+              "note": "blunt truncated cone body; flat circular docking hatch on top; "
+                      "small round portholes low on the side"},
+    ).status_code == 201
+
+    # Bản rút gọn: thiếu hẳn phần lớn lệnh.
+    short = "Stylized 3D animated film still, a white capsule in orbit, cinematic."
+    bad = client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("kf.png", _png(), "image/png")},
+        data={"kind": "keyframe", "shot_index": "1", "seq_num": "1",
+              "reference_ids": "101", "prompt_used": short},
+    )
+    assert bad.status_code == 422, bad.text
+    assert bad.json()["code"] == "prompt_not_contract"
+
+    # Đúng lệnh thì nhận.
+    good = client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("kf2.png", _png(), "image/png")},
+        data={"kind": "keyframe", "shot_index": "1", "seq_num": "1",
+              "reference_ids": "101", "prompt_used": full},
+    )
+    assert good.status_code == 201, good.text

@@ -277,6 +277,11 @@ class BoardService:
         # dispatcher trả `no_work` và không ai làm lại.
         if bs in {"green", "generated"} and not shot.get("video_hash"):
             return "empty"
+        # 'pending' (do `_reject_keyframe` và cascade đặt) không nằm trong bất kỳ
+        # bucket nào của dispatcher ⇒ shot vô hình, muse gọi work/next nhận
+        # `no_work` trong khi vẫn còn 3 shot cần vẽ. Chuẩn hoá về 'empty'.
+        if bs not in {"green", "red", "generated", "empty"}:
+            return "empty"
         # "Xong" chỉ có nghĩa nếu artefact mà nó dựa vào còn tồn tại. Su co
         # 2026-12-05: keyframe shot 1/2 bị xoá, clip vẫn còn, `board_status`
         # vẫn 'green' — nên board báo xanh và không ai vẽ lại keyframe. Cổng
