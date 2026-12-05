@@ -574,6 +574,7 @@ def result(store, task_id: str) -> dict[str, Any]:
         "must_not_show": _loads(row["must_not_show_json"]),
         "reference_ids": _loads(row.get("reference_ids_json")),
         "rubric": row["rubric"],
+        "threshold": int(row.get("threshold") or PASS_THRESHOLD),
         "status": row["status"],
         "need_judges": row["need_judges"],
         "final_score": row["final_score"],
