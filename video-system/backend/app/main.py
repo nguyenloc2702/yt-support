@@ -1049,8 +1049,10 @@ def _adopt_used_prompt(item_id: str, shot_index: int | None,
             pass
         return {"adopted": False, "refused": why, "before_chars": len(before),
                 "after_chars": len(used)}
-    store.execute("UPDATE shots SET visual_prompt=?, updated_at=? WHERE id=?",
-                  (used, __import__("time").time(), row["id"]))
+    store.execute(
+        "UPDATE shots SET visual_prompt=?, keyframe_command_hash=?, updated_at=? "
+        "WHERE id=?",
+        (used, contract.command_hash(used), __import__("time").time(), row["id"]))
     try:
         items_event = todos.items.event
         items_event(item_id, None, "shot.prompt_adopted", actor,
