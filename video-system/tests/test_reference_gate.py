@@ -407,3 +407,33 @@ def test_new_keyframe_drops_the_clip_drawn_from_the_old_one(
     left = app_store.query(
         "SELECT covered_shot_indexes FROM todo_videos WHERE item_id=?", (item_id,))
     assert all("[1]" not in str(r["covered_shot_indexes"]) for r in left), left
+
+
+def test_deleting_the_keyframe_drops_the_clip_that_depended_on_it(
+        client, ingest, make_item_fn, import_payload_factory, wav_file, tmp_path):
+    """Xoá keyframe ⇒ clip hết căn cứ. Trước đây clip sống sót, board báo xanh."""
+    item_id = make_item_fn("delete-keyframe-drops-clip")
+    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
+    payload["audio"]["file_path"] = str(wav_file(8.0))
+    assert client.post(f"/api/v1/items/{item_id}/shots/import",
+                       headers=ingest, json=payload).status_code == 201
+
+    assert client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("kf.png", _png(), "image/png")},
+        data={"kind": "keyframe", "shot_index": "1", "seq_num": "1"},
+    ).status_code == 201
+    assert client.post(
+        f"/api/v1/todos/{item_id}/videos",
+        headers=ingest,
+        files={"file": ("c.mp4", _mp4(tmp_path), "video/mp4")},
+        data={"covered_shot_indexes": "[1]"},
+    ).status_code == 201
+
+    res = client.delete(f"/api/v1/todos/{item_id}/images/1?kind=keyframe", headers=ingest)
+    assert res.status_code == 200, res.text
+
+    from backend.app.main import store as app_store
+    left = app_store.query("SELECT seq_num FROM todo_videos WHERE item_id=?", (item_id,))
+    assert left == [], left

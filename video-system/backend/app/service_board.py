@@ -271,6 +271,12 @@ class BoardService:
             bs = str(bs)
         else:
             bs = "generated" if shot.get("video_hash") else "empty"
+        # "green" nghĩa là "có clip đã được duyệt". Không còn clip thì không
+        # thể xanh — cột `board_status` là bản ghi cũ và không tự cập nhật khi
+        # clip bị xoá. Su co 2026-12-05: xoá 3 clip xong board vẫn 'green', nên
+        # dispatcher trả `no_work` và không ai làm lại.
+        if bs in {"green", "generated"} and not shot.get("video_hash"):
+            return "empty"
         # "Xong" chỉ có nghĩa nếu artefact mà nó dựa vào còn tồn tại. Su co
         # 2026-12-05: keyframe shot 1/2 bị xoá, clip vẫn còn, `board_status`
         # vẫn 'green' — nên board báo xanh và không ai vẽ lại keyframe. Cổng

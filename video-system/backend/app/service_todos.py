@@ -1596,11 +1596,37 @@ class TodoService:
                     "UPDATE shots SET keyframe_asset_id=NULL, keyframe_hash=NULL, "
                     "keyframe_status=NULL, keyframe_round=0, "
                     "keyframe_reject_count=0, keyframe_uploaded_by=NULL, "
-                    "keyframe_character_hashes=NULL, keyframe_claimed_by=NULL, "
-                    "keyframe_claim_lease_until=NULL, updated_at=? "
+                    "keyframe_character_hashes=NULL, keyframe_command_hash=NULL, "
+                    "keyframe_claimed_by=NULL, keyframe_claim_lease_until=NULL, "
+                    "updated_at=? "
                     "WHERE item_id=? AND index_num=? AND status != 'superseded'",
                     (t, item_id, int(shot_index)),
                 )
+                # Xoá keyframe thì clip dựng trên nó cũng hết căn cứ. Không dọn
+                # thì clip sống sót, board báo xanh, và không ai vẽ lại keyframe
+                # — đúng cái đã xảy ra 2026-12-05.
+                for clip in self.store.query(
+                    "SELECT seq_num, covered_shot_indexes FROM todo_videos "
+                    "WHERE item_id=?", (item_id,)
+                ):
+                    try:
+                        cov = [int(x) for x in json.loads(
+                            clip.get("covered_shot_indexes") or "[]")]
+                    except (TypeError, ValueError):
+                        cov = []
+                    if cov != [int(shot_index)]:
+                        continue
+                    self.store.execute(
+                        "DELETE FROM todo_videos WHERE item_id=? AND seq_num=?",
+                        (item_id, int(clip["seq_num"])),
+                    )
+                    self.store.execute(
+                        "UPDATE shots SET video_hash=NULL, video_asset_id=NULL, "
+                        "board_status='pending', generated_duration_sec=NULL, "
+                        "updated_at=? WHERE item_id=? AND index_num=? "
+                        "AND status != 'superseded'",
+                        (t, item_id, int(shot_index)),
+                    )
         images = self.list_images(item_id)
         self.store.execute(
             "UPDATE items SET uploaded_images_count=?, updated_at=? WHERE id=?",
