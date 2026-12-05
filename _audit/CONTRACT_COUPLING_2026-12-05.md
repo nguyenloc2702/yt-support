@@ -147,3 +147,33 @@ Một artefact chỉ được coi là hợp lệ khi **tất cả** những đi�
 | clip | có keyframe đứng sau; keyframe đó không bị `rejected` và không `stale` |
 | board `green` | có `video_hash`, có keyframe, keyframe không stale |
 | thang chấm | mọi mục `must_show` đều được lệnh gen nhắc tới |
+
+## 9. Chấm lại 3 keyframe bằng thang chấm suy ra từ hợp đồng
+
+Ba task tạo bằng `POST /blind-gate/tasks` **không gửi `must_show`** — server tự
+suy ra 8 mục/shot từ ảnh thật ∩ lệnh gen. Kết quả:
+
+| Shot | 5 phiếu | min | Kết luận |
+|---|---|---|---|
+| 1 | 96 · **0 HF** · 87 · **0 HF** · 96 | **0** | trượt |
+| 2 | 83 · 92 · 97 · 96 · 97 | **83** | trượt |
+| 3 | 79 · 89 · 99 · 96 · 96 | **79** | trượt |
+
+Điểm quan trọng: lời chê của judge **trùng khớp từng chữ** với điều lệnh đã đòi.
+
+- shot 1, hard fail: *"its ogive silhouette is taller than wide — the opposite of
+  the truncated cone"* ↔ lệnh: `blunt TRUNCATED cone body … wider than tall`.
+- shot 3, hai phiếu yếu: *"the broadcast mic floats disconnected"* ↔ lệnh:
+  `broadcast microphone on a black boom arm at his side`.
+- shot 2, phiếu 83: *"the hatch is a black dish instead of a round hatch disc"* ↔
+  lệnh: `a round hatch disc set into the panel`.
+
+Đây là lần đầu lệnh và thang chấm nói **cùng một câu**. Ảnh vẫn trượt — nhưng
+trượt vì vẽ sai điều đã được yêu cầu, không vì bị chấm bằng một yêu cầu chưa
+từng đặt ra.
+
+Một yêu cầu ma còn sót đã truy ra và vá: judge `muse-05` hard-fail shot 1 vì
+*"not docked at ISS"*. Lệnh ghi `capsule alone in low Earth orbit` — đúng chủ ý.
+Nguyên nhân: mệnh đề `"Crew Dragon docked at ISS: blunt truncated cone"` được coi
+là "đã nêu" chỉ vì phần hình khối khớp. Tách ở `:` xong, nhãn bối cảnh thành mệnh
+đề riêng, không khớp thì vào `omitted_facts` và ra khỏi thang chấm.
