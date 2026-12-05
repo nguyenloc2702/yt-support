@@ -234,6 +234,34 @@ Báo **cụ thể**: shot nào, đọc sai thành gì, đúng phải là gì. Kh
 - **Bắt buộc 1 ảnh `kind=thumbnail`.** Thiếu thumbnail → assemble trả `ThumbnailMissingError`
   (chỉ bỏ qua được nếu gọi `confirm-assemble` với `allow_missing_thumbnail=true`, và đó là quyết định của owner, không phải của muse).
 
+#### `references` — ảnh thật, đọc TRƯỚC khi vẽ
+
+Mỗi shot trong `work/next` / `shots/next` có:
+
+```json
+{
+  "references": [
+    {"seq_num": 101, "label": "dragon crew view",
+     "url": "/api/v1/todos/itm_x/images/101?kind=reference",
+     "license": "public-domain", "author": "NASA", "source_url": "..."}
+  ],
+  "reference_required": true
+}
+```
+
+`reference_required: true` nghĩa là: **mở hết `url` trước khi gen**, ghi ra 3 chi
+tiết nhìn thấy, rồi upload keyframe kèm:
+
+| Field | Bắt buộc | Nghĩa |
+|---|---|---|
+| `reference_ids` | ✅ khi `reference_required` | `"101,102"` — seq_num ảnh thật đã dùng |
+
+Thiếu `reference_ids` → `422 reference_required`, keyframe không được nhận.
+Gửi seq không thuộc shot → `422`, cũng không nhận. Đây không phải thủ tục giấy tờ:
+judge sẽ mở đúng ảnh đó và so hình khối với bài của bạn.
+
+Tự thu thập reference mới thì khai luôn nguồn: `license`, `author`, `source_url`.
+
 ### Bước 6 — nộp clip
 
 `POST /api/v1/todos/{item_id}/videos` · `multipart/form-data`

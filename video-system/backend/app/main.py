@@ -1129,6 +1129,13 @@ async def submit_todo_image(item_id: str, request: Request):
                 covered_shot_indexes=covered,
                 note=note,
                 uploaded_by=uploader,
+                # Provenance cho ảnh thật: bắt buộc khi publish dùng ảnh của người
+                # khác. Muse tự thu thập reference thì phải khai nguồn ngay đây.
+                license=str(form.get("license") or "") or None,
+                license_url=str(form.get("license_url") or "") or None,
+                author=str(form.get("author") or "") or None,
+                source_url=str(form.get("source_url") or "") or None,
+                source_engine=str(form.get("source_engine") or "") or None,
             )
         else:
             payload = await request.json()
@@ -2438,7 +2445,9 @@ def get_work_next(request: Request = None):
                 **judge["task"],
                 "instruction": (
                     "Tải artifact_url, chấm theo RUBRIC_100@v1 (5 chiều / 100 điểm), "
-                    "rồi POST score_endpoint. Không đọc prompt hay visual_prompt."
+                    "rồi POST score_endpoint. Không đọc prompt hay visual_prompt. "
+                    "Nếu có reference_urls: MỞ HẾT ảnh thật trước khi cho điểm — "
+                    "sai silhouette so với vật thật là hard_fail, không phải điểm thấp."
                 ),
                 "docs": "docs/BLIND_GATE_API.md",
             },

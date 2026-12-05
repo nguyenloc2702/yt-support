@@ -414,6 +414,7 @@ class BoardService:
             if bs == "red"
             else None
         )
+        shot_refs = self._references_for_shot(shot["item_id"], shot["index_num"])
         return {
             "id": shot["id"],
             "item_id": shot["item_id"],
@@ -438,6 +439,10 @@ class BoardService:
             "visual_prompt": shot.get("visual_prompt"),
             "narration": shot.get("narration"),
             "expected_duration_sec": exp_dur,
+            # Ảnh thật của vật thể trong shot. Mở hết trước khi vẽ; upload keyframe
+            # phải kèm `reference_ids` = seq_num đã dùng, nếu không bị 422.
+            "references": shot_refs,
+            "reference_required": bool(shot_refs),
             "regen_brief": regen_brief,
             "scores_summary": scores_summary,
             "reviews": reviews,
@@ -445,6 +450,32 @@ class BoardService:
             "comments_visible": comments_info["comments_visible"],
             "comment_count": comments_info["comment_count"],
         }
+
+    def _references_for_shot(self, item_id: str, shot_index: int) -> list[dict[str, Any]]:
+        """Ảnh THẬT của shot, kèm credit — để muse mở trước khi vẽ.
+
+        Không có block này thì muse chỉ biết có reference khi bị upload trả 422,
+        tức là sau khi đã vẽ xong một thứ bịa. Trả upfront để nó nhìn trước.
+        """
+        rows = self.store.query(
+            "SELECT seq_num,name,filename,license,license_url,author,source_url FROM todo_images "
+            "WHERE item_id=? AND kind='reference' AND shot_index=? ORDER BY seq_num",
+            (item_id, int(shot_index)),
+        )
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            seq = int(r["seq_num"])
+            raw = str(r.get("name") or r.get("filename") or "")
+            label = raw.rsplit(".", 1)[0].replace("_", " ").strip()
+            out.append({
+                "seq_num": seq,
+                "label": label or f"reference {seq}",
+                "url": f"/api/v1/todos/{item_id}/images/{seq}?kind=reference",
+                "license": r.get("license"),
+                "author": r.get("author"),
+                "source_url": r.get("source_url"),
+            })
+        return out
 
     def get_shot(
         self,

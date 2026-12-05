@@ -53,3 +53,34 @@ def test_keyframe_without_reference_is_unaffected(client, ingest, make_item_fn):
         data={"kind": "keyframe", "shot_index": "1", "seq_num": "1"},
     )
     assert r.status_code == 201, r.text
+
+
+def test_shot_payload_hands_references_to_the_muse(
+        client, ingest, make_item_fn, import_payload_factory, wav_file):
+    """Muse phải thấy ảnh thật NGAY khi nhận việc, không phải sau khi bị 422."""
+    item_id = make_item_fn("ref-in-shot-payload")
+    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
+    payload["audio"]["file_path"] = str(wav_file(8.0))
+    imp = client.post(f"/api/v1/items/{item_id}/shots/import", headers=ingest, json=payload)
+    assert imp.status_code == 201, imp.text
+
+    client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("dragon_crew_view.png", _png((10, 20, 30)), "image/png")},
+        data={
+            "kind": "reference", "shot_index": "1", "seq_num": "101",
+            "license": "public-domain", "author": "NASA",
+        },
+    )
+    res = client.get(f"/api/v1/todos/{item_id}/shots/next", headers=ingest)
+    assert res.status_code == 200, res.text
+    shot = res.json()["shot"]
+    assert shot is not None
+    assert shot["reference_required"] is True
+    refs = shot["references"]
+    assert len(refs) == 1
+    assert refs[0]["seq_num"] == 101
+    assert refs[0]["label"] == "dragon crew view"
+    assert refs[0]["url"] == f"/api/v1/todos/{item_id}/images/101?kind=reference"
+    assert refs[0]["author"] == "NASA"
