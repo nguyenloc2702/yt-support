@@ -4,6 +4,11 @@
 > Nguyên nhân không phải prompt nào dở, mà là **cả 385 prompt giống nhau về cấu trúc**.
 > Cập nhật 2026-12-01.
 
+> **Chuẩn nhìn đã được owner chốt bằng hai clip mẫu** — xem `ops/muse-sop.md` §0c
+> (*How WiFi Actually Works* và *How Electricity Works*, Exploded Works). Sáu điều
+> phải copy, hai điều không được copy, và checklist tự kiểm nằm ở đó. Guide này chỉ
+> nói **cách viết prompt**; §0c nói **ảnh phải trông thế nào**.
+
 ## Vì sao video "nhìn ngu" — số đo thật
 
 Job ISS, 385 prompt:

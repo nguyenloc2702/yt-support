@@ -10,14 +10,14 @@ import time
 from typing import Any
 
 REQUIRED = {
-    "read_sop": "ops/muse-sop.md@v2",
+    "read_sop": "ops/muse-sop.md@v3",
     "read_contract": "08_muse_contract.md@v4",
     "gate": "QUALITY_GATE_V2",
     "rubric": "RUBRIC_100@v1",
 }
 
 REPORT_LINE = (
-    "read_sop: ops/muse-sop.md@v2 · read_contract: 08_muse_contract.md@v4"
+    "read_sop: ops/muse-sop.md@v3 · read_contract: 08_muse_contract.md@v4"
     " · gate: QUALITY_GATE_V2 · rubric: RUBRIC_100@v1"
 )
 
@@ -55,7 +55,7 @@ def required_payload() -> dict[str, Any]:
         "report_line": REPORT_LINE,
         "ack_endpoint": "/api/v1/muse/preflight",
         "docs": [
-            {"id": "knd_e3f339c0c410fb2f", "path": "ops/muse-sop.md", "version": "v2"},
+            {"id": "knd_e3f339c0c410fb2f", "path": "ops/muse-sop.md", "version": "v3"},
             {"id": "knd_bfc9a33b23606c28", "path": "08_muse_contract.md", "version": "v4"},
             {"path": "docs/QUALITY_GATE_V2.md", "version": "2"},
             {"path": "docs/RUBRIC_100.md", "version": "1"},
