@@ -363,3 +363,17 @@ def test_unknown_provenance_is_not_called_stale(store):
         "UPDATE shots SET keyframe_asset_id='ast_k1', keyframe_status='approved' "
         "WHERE item_id='itm_c' AND index_num=1")
     assert ct.keyframe_is_stale(store, "itm_c", 1) is False
+
+
+def test_context_label_does_not_drag_the_whole_fact_into_the_rubric(store):
+    """'Crew Dragon docked at ISS: blunt truncated cone' — phần nhãn bối cảnh
+    không được đi cùng phần hình khối, nếu không judge đòi cả ISS trong khi lệnh
+    ghi 'capsule alone in orbit'."""
+    _shot(store)
+    _ref(store, 1, "Crew Dragon docked at ISS: blunt truncated cone; "
+                   "flat circular docking hatch on top")
+    c = ct.build(store, "itm_c", 1)
+    joined = " ".join(c["must_show"]).lower()
+    assert "truncated cone" in joined
+    assert "docked at iss" not in joined
+    assert any("docked at iss" in f.lower() for f in c["omitted_facts"])

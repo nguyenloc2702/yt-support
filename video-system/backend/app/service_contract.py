@@ -172,7 +172,11 @@ def _split_facts(note: str) -> list[str]:
     if not text:
         return []
     chunks: list[str] = []
-    for piece in re.split(r"[;.]", text):
+    # ':' tách NHÃN BỐI CẢNH khỏi phần hình khối: "Crew Dragon docked at ISS:
+    # blunt truncated cone…". Không tách thì cả cụm thành một mệnh đề, phần hình
+    # khối khớp là đủ để cụm được coi là "đã nêu" — và judge đi đòi cả cái ISS
+    # trong khi lệnh ghi "capsule alone in orbit".
+    for piece in re.split(r"[;.:]", text):
         piece = piece.strip()
         if not piece:
             continue
