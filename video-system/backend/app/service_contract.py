@@ -369,6 +369,41 @@ def must_show_violations(command: str, must_show: list[str]) -> list[dict[str, A
 
 
 
+_NEGATORS = ("not", "no", "never", "without", "avoid", "avoiding", "instead of",
+             "free of", "rather than", "none")
+
+
+def banned_term_used(command: str, term: str) -> bool:
+    """Lệnh có THẬT SỰ đòi cụm bị cấm, hay chỉ đang cấm chính nó?
+
+    Su co 2026-12-05 (lan ba): 775 shot của 6 job bị chấm `banned_term_in_command`
+    vì lệnh ghi "Absolutely NOT flat vector cartoon/3D/crayon texture". Đó là câu
+    CẤM crayon — đúng ý style lock — nhưng phép kiểm cũ chỉ hỏi "chuỗi con có mặt
+    không", nên biến một câu đúng thành một lỗi chặn.
+
+    Luật: cắt lệnh thành mệnh đề. Một mệnh đề chứa cụm bị cấm mà KHÔNG có từ phủ
+    định đứng trước nó trong cùng mệnh đề thì mới là đòi. Có phủ định thì bỏ qua.
+    """
+    low_cmd = str(command or "").lower()
+    term_low = str(term or "").lower().strip()
+    if not term_low or term_low not in low_cmd:
+        return False
+    for piece in _NOT_SPLIT.split(low_cmd):
+        at = piece.find(term_low)
+        if at < 0:
+            continue
+        before = piece[:at]
+        # "not"/"no" phải đứng NGAY TRƯỚC cụm, hoặc mở đầu mệnh đề; "avoid"/
+        # "without" được phép cách xa hơn vì chúng chi phối cả mệnh đề.
+        tail_words = before.strip().split()
+        if not tail_words:
+            return True
+        near = " ".join(tail_words[-4:])
+        if not any(re.search(rf"\b{re.escape(n)}\b", near) for n in _NEGATORS):
+            return True
+    return False
+
+
 def not_clauses(command: str) -> list[str]:
     """Các điều lệnh CẤM — đọc từ chính lệnh, không viết tay lần hai.
 
@@ -447,9 +482,9 @@ def build(store, item_id: str, shot_index: int,
                     "Lệnh gen kết thúc giữa câu (không có dấu chấm) — "
                     f"160 ký tự cuối: …{command[-160:]}")
             for term in (STYLE_LOCK or {}).get("banned_terms") or []:
-                if term.lower() in command.lower():
+                if banned_term_used(command, term):
                     add("banned_term_in_command",
-                        f'Lệnh gen chứa cụm bị cấm: "{term}".')
+                        f'Lệnh gen đòi cụm bị cấm: "{term}".')
             if refs and "reference" not in command.lower():
                 add("reference_uncited",
                     "Shot có ảnh thật nhưng lệnh gen không nhắc tới ảnh tham chiếu.")

@@ -163,6 +163,36 @@ def test_references_without_facts_are_blocked(store):
 
 
 # --------------------------------------------------------------------------- #
+# cụm bị cấm: đòi thì chặn, cấm thì không
+# --------------------------------------------------------------------------- #
+
+def test_banned_term_asked_for_blocks_the_gate(store):
+    _shot(store, prompt=STYLE + BODY + " Soft crayon outlines on the hull.")
+    c = ct.build(store, "itm_c", 1)
+    assert "banned_term_in_command" in c["blocking_codes"]
+
+
+def test_banned_term_inside_a_negation_is_not_a_violation(store):
+    """775 shot thật ghi "Absolutely NOT flat vector cartoon/3D/crayon texture".
+
+    Đó là câu CẤM crayon — đúng ý style lock. Phép kiểm cũ chỉ hỏi "chuỗi con có
+    mặt không" nên biến câu đúng thành lỗi chặn, và 6 job bị xếp sai là hỏng.
+    """
+    _shot(store, prompt=STYLE + BODY +
+          " Absolutely NOT flat vector cartoon/3D/crayon texture.")
+    c = ct.build(store, "itm_c", 1)
+    assert "banned_term_in_command" not in c["blocking_codes"]
+
+
+def test_banned_term_negated_in_one_clause_but_asked_in_another(store):
+    """Một mệnh đề cấm không xoá được một mệnh đề khác đòi."""
+    _shot(store, prompt=STYLE + BODY +
+          " Not a crayon sketch. Render the watercolor wash across the sky.")
+    c = ct.build(store, "itm_c", 1)
+    assert "banned_term_in_command" in c["blocking_codes"]
+
+
+# --------------------------------------------------------------------------- #
 # cổng chấm từ chối thang chấm lệch lệnh
 # --------------------------------------------------------------------------- #
 
