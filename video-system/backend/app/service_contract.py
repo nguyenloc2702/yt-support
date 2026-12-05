@@ -1,0 +1,500 @@
+"""Hợp đồng sinh artefact — MỘT lệnh, MỘT thang chấm, MỘT nguồn.
+
+Vì sao có file này
+------------------
+Su co 2026-12-05: ba keyframe của pilot được vẽ lại theo lệnh mới, rồi bị chấm
+0 / 87 / 94. Không phải vì ảnh xấu. Vì **lệnh gen và thang chấm là hai văn bản
+độc lập do hai lần viết tay khác nhau**:
+
+  - `shots.visual_prompt` (lệnh)  : "The capsule is sealed: no open hatch"
+  - `must_show` (thang chấm)      : "two empty seats, no astronaut"
+  - ảnh ra                        : thân kín, không cửa sổ lớn
+  - judge                         : "không thấy hai ghế trống" → fidelity 0
+
+Judge chấm đúng thứ nó được giao. Lệnh chưa bao giờ đòi hai ghế trống. Hệ thống
+tự tạo ra một yêu cầu rồi tự trượt nó, và không ai thấy vì hai văn bản nằm ở hai
+bảng khác nhau.
+
+Nguyên tắc từ đây: mọi thứ RA LỆNH GEN (prompt, must_show, must_not_show,
+reference_ids) và mọi thứ SINH RA artefact (keyframe, clip, thumbnail) phải đọc
+từ cùng một bản ghi. Nếu lệnh không nhắc một điều mà thang chấm lại kiểm điều đó,
+`create_task` từ chối tạo task. Sai lệch bị chặn ở cửa, không bị phát hiện sau
+khi đã đốt một lượt gen.
+"""
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from .config import STYLE_LOCK
+
+CONTRACT_VERSION = "CONTRACT@v1"
+MAX_FACTS = 8
+
+# Từ nối / đại từ: có mặt khắp nơi nên không dùng để đối chiếu hình khối.
+_STOP = {
+    "a", "an", "the", "and", "or", "of", "in", "on", "at", "to", "for", "with",
+    "is", "are", "was", "were", "be", "been", "it", "its", "this", "that", "these",
+    "those", "as", "by", "from", "into", "over", "under", "than", "then", "but",
+    "not", "no", "only", "same", "very", "more", "most", "partly", "below", "above",
+    "his", "her", "their", "there", "here", "which", "who", "what", "when", "where",
+    "has", "have", "had", "do", "does", "did", "can", "could", "should", "would",
+    "one", "two", "three", "all", "any", "some", "each", "both", "just", "also",
+}
+
+# Chữ trên hình: style block cấm text/letters/numbers. Một "fact" nhắc tới chữ
+# thì KHÔNG được đưa vào must_show — nếu không judge sẽ đòi một thứ mà lệnh
+# (đúng) đã cấm, và ảnh đúng lại bị chấm 0.
+_TEXT_TERMS = {
+    "text", "letter", "letters", "lettering", "word", "words", "number", "numbers",
+    "typography", "caption", "captions", "logo", "logos", "signage", "sign", "signs",
+    "label", "labels", "writing", "inscription", "title", "subtitle", "subtext",
+}
+
+_NOT_SPLIT = re.compile(r"[,.;]")
+
+
+class ContractError(Exception):
+    def __init__(self, status_code: int, message: str, code: str = "contract_error"):
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+        self.code = code
+
+
+# --------------------------------------------------------------------------- #
+# chuẩn hoá văn bản
+# --------------------------------------------------------------------------- #
+
+def _norm(text: Any) -> str:
+    return " ".join(str(text or "").split())
+
+
+def _stem(word: str) -> str:
+    """Số ít/số nhiều về cùng một gốc — theo quy tắc số nhiều, không cắt mù.
+
+    Cắt mù "es" biến "portholes" thành "porthol", "glass" thành "glas",
+    "bus" thành "bu": hai từ khác nghĩa đụng nhau và một mệnh đề đã nêu bị đọc
+    thành "chưa nêu".
+    """
+    w = word.lower()
+    if len(w) <= 3:
+        return w
+    if w.endswith("ies") and len(w) > 4:
+        return w[:-3] + "y"
+    if w.endswith(("ses", "xes", "zes", "ches", "shes")):
+        return w[:-2]
+    if w.endswith(("ss", "us", "is", "ous")):
+        return w
+    if w.endswith("s"):
+        return w[:-1]
+    return w
+
+
+def terms(text: str) -> list[str]:
+    """Từ mang nội dung, đã bỏ từ nối và đã thống nhất số ít/số nhiều.
+
+    Tách cả từ ghép: "heat-shield" và "heat shield" phải khớp nhau, nếu không
+    một mệnh đề đã nêu trong lệnh vẫn bị đọc là "chưa nêu" và judge bị giao
+    thiếu yêu cầu.
+    """
+    out: list[str] = []
+    flat = re.sub(r"[-/—–]", " ", str(text or ""))
+    for raw in re.findall(r"[A-Za-z][A-Za-z']+", flat):
+        w = raw.strip("'")
+        if len(w) < 3 or w.lower() in _STOP:
+            continue
+        s = _stem(w)
+        if s not in out:
+            out.append(s)
+    return out
+
+
+def style_block() -> str:
+    return _norm((STYLE_LOCK or {}).get("style_block") or "")
+
+
+def _tail_after_style(command: str) -> str:
+    """Phần lệnh sau style block — nơi chứa nội dung riêng của shot.
+
+    Style block chứa sẵn năm "NOT …" (photorealistic, live action, 2D
+    illustration, anime, stick figure). Nếu cắt không sạch, chúng sẽ trôi vào
+    `must_not_show` của shot và judge đi tìm những thứ chẳng liên quan.
+    """
+    block = style_block()
+    if block and block in command:
+        return command.split(block, 1)[1]
+    # Lệnh có thể đã bị chuẩn hoá khoảng trắng khác đi. Style block luôn kết thúc
+    # bằng "no watermark." — cắt ở đó thay vì bỏ cuộc và đọc cả style block.
+    marker = "no watermark."
+    idx = command.lower().find(marker)
+    if 0 <= idx <= 800:
+        return command[idx + len(marker):]
+    return command
+
+
+# --------------------------------------------------------------------------- #
+# nguồn sự thật: ảnh thật của shot
+# --------------------------------------------------------------------------- #
+
+def references_for_shot(store, item_id: str, shot_index: int) -> list[dict[str, Any]]:
+    rows = store.query(
+        "SELECT seq_num,name,filename,note,license,author,source_url,license_url "
+        "FROM todo_images WHERE item_id=? AND kind='reference' AND shot_index=? "
+        "ORDER BY seq_num",
+        (item_id, int(shot_index)),
+    )
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        seq = int(r["seq_num"])
+        raw = str(r.get("name") or r.get("filename") or "")
+        label = raw.rsplit(".", 1)[0].replace("_", " ").strip()
+        out.append({
+            "seq_num": seq,
+            "label": label or f"reference {seq}",
+            "facts": _norm(r.get("note")) or None,
+            "license": r.get("license"),
+            "author": r.get("author"),
+            "source_url": r.get("source_url"),
+        })
+    return out
+
+
+def _split_facts(note: str) -> list[str]:
+    """Tách mô tả vật thật thành mệnh đề đo được.
+
+    Ghi chú của người thu thập ảnh thường là một câu dài ngăn bằng ';' và ','.
+    Tách ở ';' và '.' trước; mệnh đề nào còn quá dài thì tách tiếp ở ', ' —
+    nếu không, cả mô tả thành MỘT "fact" và judge không có gì để đối chiếu.
+    """
+    text = _norm(note)
+    if not text:
+        return []
+    chunks: list[str] = []
+    for piece in re.split(r"[;.]", text):
+        piece = piece.strip()
+        if not piece:
+            continue
+        if len(piece) > 110:
+            chunks.extend(p.strip() for p in piece.split(", ") if p.strip())
+        else:
+            chunks.append(piece)
+    out: list[str] = []
+    for c in chunks:
+        c = c.strip(" ,-—:")
+        ts = terms(c)
+        # "Skylab debris", "DJ chair": mẩu vụn, không phải mệnh đề đo được.
+        if len(c) < 12 or len(ts) < 3:
+            if len(c) < 25:
+                continue
+        if c not in out:
+            out.append(c)
+    return out
+
+
+def facts_for_shot(store, item_id: str, shot_index: int,
+                   limit: int = MAX_FACTS) -> list[str]:
+    """Mệnh đề mô tả vật thật, lấy XEN KẼ giữa các ảnh.
+
+    Trước đây lấy tuần tự theo seq_num rồi cắt 6: ảnh nền (đường phố, bối cảnh)
+    có seq nhỏ hơn ảnh chủ thể nên ăn hết hạn mức, và mệnh đề quan trọng nhất —
+    hình khối của vật thể — bị cắt mất. Xen kẽ bảo đảm mỗi ảnh đều góp ít nhất
+    một mệnh đề.
+    """
+    refs = references_for_shot(store, item_id, shot_index)
+    pools = [_split_facts(r["facts"] or "") for r in refs]
+    out: list[str] = []
+    seen: list[set[str]] = []
+    depth = 0
+    while len(out) < limit and any(depth < len(p) for p in pools):
+        for pool in pools:
+            if depth < len(pool) and len(out) < limit:
+                cand = pool[depth]
+                ts = set(terms(cand))
+                # "corrugated iron buildings" đã nằm trong "corrugated iron
+                # single-storey buildings" — giữ cả hai thì judge bị giao hai
+                # yêu cầu trùng nhau và dễ trượt oan.
+                if cand in out or any(ts and ts <= s for s in seen):
+                    continue
+                out.append(cand)
+                seen.append(ts)
+        depth += 1
+    return out
+
+
+def _conflicts_with_no_text(fact: str) -> bool:
+    return bool(set(t.lower() for t in terms(fact)) & _TEXT_TERMS)
+
+
+# --------------------------------------------------------------------------- #
+# shot của artefact
+# --------------------------------------------------------------------------- #
+
+def shot_index_for_artifact(store, item_id: str, kind: str,
+                            seq: int) -> int | None:
+    """Artefact này thuộc shot nào. None = không gắn shot / chưa có artefact.
+
+    Trả None khi chưa có bản ghi artefact: lúc đó chưa biết nó thuộc shot nào,
+    và đoán bừa `seq == shot_index` sẽ chặn nhầm những luồng không liên quan.
+    """
+    if kind == "clip":
+        row = store.query_one(
+            "SELECT covered_shot_indexes FROM todo_videos WHERE item_id=? AND seq_num=?",
+            (item_id, int(seq)),
+        )
+        if not row:
+            return None
+        if row.get("covered_shot_indexes"):
+            try:
+                cov = [int(x) for x in json.loads(row["covered_shot_indexes"])]
+                if cov:
+                    return cov[0]
+            except (TypeError, ValueError):
+                pass
+        return int(seq)
+    if kind in {"keyframe", "thumbnail"}:
+        row = store.query_one(
+            "SELECT shot_index FROM todo_images WHERE item_id=? AND kind=? AND seq_num=?",
+            (item_id, kind, int(seq)),
+        )
+        if not row:
+            return None
+        if row.get("shot_index") is None:
+            return None
+        return int(row["shot_index"])
+    return None
+
+
+def _load_command(store, item_id: str, shot_index: int) -> str:
+    row = store.query_one(
+        "SELECT visual_prompt FROM shots WHERE item_id=? AND index_num=? "
+        "AND status != 'superseded'",
+        (item_id, int(shot_index)),
+    )
+    return _norm(row.get("visual_prompt")) if row else ""
+
+
+def _shot_exists(store, item_id: str, shot_index: int) -> bool:
+    return bool(store.query_one(
+        "SELECT 1 FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
+        (item_id, int(shot_index)),
+    ))
+
+
+# --------------------------------------------------------------------------- #
+# đối chiếu
+# --------------------------------------------------------------------------- #
+
+def missing_terms(command: str, phrase: str) -> list[str]:
+    """Từ nội dung của `phrase` không có trong `command`."""
+    have = set(terms(command))
+    return [t for t in terms(phrase) if t not in have]
+
+
+def _phrase_covered(command: str, phrase: str) -> bool:
+    """Mệnh đề coi như đã được lệnh nhắc nếu phần lớn từ nội dung có mặt.
+
+    Ngưỡng 40%: lệnh được phép diễn đạt lại ("grey mesh radiator surface" →
+    "grey mesh radiator"), nhưng không được bỏ hẳn một nửa mệnh đề.
+    """
+    ts = terms(phrase)
+    if not ts:
+        return True
+    missing = missing_terms(command, phrase)
+    return (len(missing) / len(ts)) < 0.4
+
+
+def must_show_violations(command: str, must_show: list[str]) -> list[dict[str, Any]]:
+    """Mục nào của thang chấm KHÔNG được lệnh gen nhắc tới."""
+    out: list[dict[str, Any]] = []
+    for item in must_show or []:
+        item = _norm(item)
+        if not item:
+            continue
+        if _phrase_covered(command, item):
+            continue
+        out.append({
+            "code": "must_show_not_in_command",
+            "detail": f'Thang chấm kiểm "{item}" nhưng lệnh gen không nhắc tới.',
+            "item": item,
+            "missing_terms": missing_terms(command, item),
+        })
+    return out
+
+
+_NOT_SPLIT = re.compile(r"[,.;]")
+
+
+def not_clauses(command: str) -> list[str]:
+    """Các điều lệnh CẤM — đọc từ chính lệnh, không viết tay lần hai.
+
+    Chỉ nhận "NOT …" viết hoa ở đầu một vế (cách lệnh gen vẫn đánh dấu phủ định).
+    Chữ "no" thường xuất hiện giữa câu ("no point", "no astronaut") nên không
+    dùng làm dấu hiệu.
+    """
+    tail = _tail_after_style(command)
+    out: list[str] = []
+    for piece in _NOT_SPLIT.split(tail):
+        p = _norm(piece).strip(" -—:")
+        if not p.upper().startswith("NOT "):
+            continue
+        p = p[4:].strip(" -—:")
+        if 3 <= len(p) <= 80 and p not in out:
+            out.append(p)
+    return out[:10]
+
+
+def build(store, item_id: str, shot_index: int) -> dict[str, Any]:
+    """Bản hợp đồng đầy đủ của một shot.
+
+    `must_show` ở đây là GIAO của hai tập: mệnh đề đo được từ ảnh thật ∩ mệnh đề
+    lệnh gen thật sự nêu. Nhờ vậy judge không bao giờ bị giao một yêu cầu mà lệnh
+    gen chưa từng đặt ra — đúng cơ chế đã đẻ ra điểm 0 của shot 1 (thang chấm đòi
+    "hai ghế trống", lệnh ghi "thân kín, không cutaway").
+    """
+    command = _load_command(store, item_id, shot_index)
+    refs = references_for_shot(store, item_id, shot_index)
+    facts = facts_for_shot(store, item_id, shot_index)
+    exists = _shot_exists(store, item_id, shot_index)
+
+    usable: list[str] = []
+    dropped: list[dict[str, Any]] = []
+    for f in facts:
+        if _conflicts_with_no_text(f):
+            dropped.append({
+                "code": "fact_conflicts_with_style",
+                "detail": f'Bỏ "{f}" khỏi thang chấm: nhắc tới chữ/ký tự, '
+                          "trong khi style block cấm text/letters/numbers.",
+                "item": f,
+            })
+        else:
+            usable.append(f)
+
+    covered = [f for f in usable if command and _phrase_covered(command, f)]
+    omitted = [f for f in usable if f not in covered]
+
+    violations: list[dict[str, Any]] = [dict(v, blocking=False) for v in dropped]
+
+    def add(code: str, detail: str, blocking: bool = True, **extra: Any) -> None:
+        violations.append({"code": code, "detail": detail, "blocking": blocking, **extra})
+
+    # Chưa có hàng `shots` thì không có lệnh để đối chiếu — đó là chuyện của
+    # luồng khác, không phải lý do chặn chấm. Chỉ soi khi shot tồn tại thật.
+    if exists:
+        if not command:
+            add("command_missing", "Shot chưa có lệnh gen (visual_prompt rỗng).")
+        else:
+            block = style_block()
+            if block and block not in command:
+                add("style_block_missing",
+                    "Lệnh gen không chứa nguyên văn style block — ảnh sẽ trôi "
+                    "khỏi style đã khoá.")
+            if not command.rstrip().endswith((".", "!", "?")):
+                add("command_truncated",
+                    "Lệnh gen kết thúc giữa câu (không có dấu chấm) — "
+                    f"160 ký tự cuối: …{command[-160:]}")
+            for term in (STYLE_LOCK or {}).get("banned_terms") or []:
+                if term.lower() in command.lower():
+                    add("banned_term_in_command",
+                        f'Lệnh gen chứa cụm bị cấm: "{term}".')
+            if refs and "reference" not in command.lower():
+                add("reference_uncited",
+                    "Shot có ảnh thật nhưng lệnh gen không nhắc tới ảnh tham chiếu.")
+            if usable and not covered:
+                add("no_fact_in_command",
+                    "Lệnh gen không nêu một mệnh đề nào của ảnh thật — "
+                    "ảnh thật đang bị bỏ qua hoàn toàn.")
+            elif len(usable) >= 3 and len(covered) / len(usable) < 0.34:
+                add("low_fact_coverage",
+                    f"Lệnh gen chỉ nêu {len(covered)}/{len(usable)} mệnh đề của ảnh "
+                    "thật. Ảnh thật đang bị đọc lướt — xem `omitted_facts`.")
+
+        if refs and not usable:
+            add("no_facts",
+                f"Shot có {len(refs)} ảnh thật nhưng chưa ghi mô tả vật thật "
+                "(note) — judge không có căn cứ chấm fidelity.")
+
+    # Mệnh đề bị lệnh bỏ qua: không chặn, nhưng phải thấy được. Đây là chất
+    # lượng lệnh, không phải lỗi khớp nối.
+    for f in omitted:
+        add("fact_omitted",
+            f'Lệnh gen không nhắc "{f}" — mệnh đề này bị loại khỏi thang chấm '
+            "để judge không đòi điều lệnh chưa đặt ra.", blocking=False, item=f)
+
+    blocking = any(v["blocking"] for v in violations)
+    return {
+        "version": CONTRACT_VERSION,
+        "item_id": item_id,
+        "shot_index": int(shot_index),
+        "shot_exists": exists,
+        "command": command,
+        "command_chars": len(command),
+        "style_block_present": bool(style_block()) and style_block() in command,
+        "reference_ids": [r["seq_num"] for r in refs],
+        "references": refs,
+        "facts": usable,
+        "must_show": covered,
+        "omitted_facts": omitted,
+        "must_not_show": not_clauses(command),
+        "violations": violations,
+        "blocking_codes": sorted({v["code"] for v in violations if v["blocking"]}),
+        "valid": not blocking,
+    }
+
+
+def audit(store, item_id: str) -> dict[str, Any]:
+    """Soi toàn bộ shot của một item — dùng trước khi giao việc cho muse."""
+    rows = store.query(
+        "SELECT index_num FROM shots WHERE item_id=? AND status != 'superseded' "
+        "ORDER BY index_num",
+        (item_id,),
+    )
+    shots = [build(store, item_id, int(r["index_num"])) for r in rows]
+    bad = [s for s in shots if not s["valid"]]
+    return {
+        "version": CONTRACT_VERSION,
+        "item_id": item_id,
+        "shots": shots,
+        "valid": not bad,
+        "invalid_shots": [s["shot_index"] for s in bad],
+        "violation_codes": sorted({v["code"] for s in bad for v in s["violations"]}),
+    }
+
+
+def adoptable(store, item_id: str, shot_index: int,
+              candidate: str) -> tuple[bool, list[dict[str, Any]]]:
+    """Prompt thực thi có được phép thay lệnh hiện tại không.
+
+    Prompt thực thi thắng (xem `_adopt_used_prompt`) — nhưng chỉ khi nó KHÔNG
+    làm lệnh yếu đi. Su co 2026-12-05: một prompt bị công cụ gen cắt ở 932 ký tự
+    giữa câu ("…with thumb and four fingers correct") đã được ghi đè thành lệnh
+    của bản ghi. Lần gen sau sẽ nhận đúng câu cụt đó.
+    """
+    cand = _norm(candidate)
+    if not cand:
+        return False, [{"code": "candidate_empty", "detail": "Prompt rỗng."}]
+    block = style_block()
+    if block and block not in cand:
+        return False, [{"code": "candidate_style_missing",
+                        "detail": "Prompt thực thi không có style block."}]
+    if not cand.endswith((".", "!", "?")):
+        return False, [{
+            "code": "candidate_truncated",
+            "detail": "Prompt thực thi kết thúc giữa câu — không ghi đè lệnh bằng "
+                      f"một câu cụt. 160 ký tự cuối: …{cand[-160:]}",
+        }]
+
+    current = build(store, item_id, shot_index)
+    lost = [
+        f for f in current["must_show"]
+        if _phrase_covered(current["command"], f) and not _phrase_covered(cand, f)
+    ]
+    if lost:
+        return False, [{
+            "code": "candidate_loses_facts",
+            "detail": "Prompt thực thi bỏ mất mệnh đề mà lệnh cũ đã nêu: "
+                      + "; ".join(lost[:3]),
+            "lost": lost,
+        }]
+    return True, []

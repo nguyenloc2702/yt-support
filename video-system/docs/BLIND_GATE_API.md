@@ -76,6 +76,32 @@ reference → `hard_fail` + `fidelity=0`, kể cả ảnh rất đẹp.
 Tạo task mà shot có reference nhưng **không** gửi `reference_ids` → server trả
 `422 reference_required_for_gate`. Không được chấm mù một vật có thật.
 
+### `422 contract_invalid` / `422 must_show_not_in_command`
+
+Trước khi tạo task, server dựng hợp đồng của shot (`CONTRACT@v1`, xem
+[`CONTRACT.md`](CONTRACT.md)): lệnh gen có chứa style block, có kết thúc bằng
+dấu chấm, có nhắc ảnh thật, có nêu mệnh đề của vật thật.
+
+- Lệnh hỏng → `422 contract_invalid`, message liệt kê mã vi phạm.
+- Gửi `must_show` viết tay mà lệnh gen không nhắc tới → `422
+  must_show_not_in_command`. Hoặc thêm vào `visual_prompt`, hoặc bỏ khỏi
+  `must_show`. Judge không được giao một yêu cầu lệnh chưa từng đặt ra.
+
+Bỏ trống `must_show` là cách đúng: server tự suy ra từ mệnh đề ảnh thật ∩ mệnh
+đề lệnh nêu.
+
+```json
+{"detail": "Thang chấm kiểm \"two empty seats\" nhưng lệnh gen không nhắc tới. ...",
+ "code": "must_show_not_in_command"}
+```
+
+Soi trước cả item:
+
+```http
+GET /api/v1/items/{item_id}/contract
+Authorization: Bearer <read_token>
+```
+
 Tải artefact:
 
 ```http

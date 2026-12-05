@@ -41,6 +41,7 @@ from . import service_keyframe as keyframe_gate
 from . import service_work_dispatch as work_dispatch
 from . import service_preflight as preflight
 from . import service_blind_gate as blind_gate
+from . import service_contract as contract
 from . import service_rate_limit as ratelimit
 from .service_rate_limit import RateLimitError
 from .service_script_gate import ScriptGateError, script_summary as gate_script_summary
@@ -1034,6 +1035,20 @@ def _adopt_used_prompt(item_id: str, shot_index: int | None,
     before = " ".join(str(row.get("visual_prompt") or "").split())
     if before == used:
         return None
+    # Prompt thực thi thắng — nhưng chỉ khi nó không làm lệnh YẾU đi. Công cụ gen
+    # có thể cắt prompt giữa câu; ghi đè nguyên văn là biến lệnh của bản ghi
+    # thành một câu cụt, và lần gen sau sẽ nhận đúng câu cụt đó.
+    ok, why = contract.adoptable(store, item_id, int(shot_index), used)
+    if not ok:
+        try:
+            todos.items.event(item_id, None, "shot.prompt_adopt_refused", actor,
+                              {"shot_index": int(shot_index),
+                               "candidate_chars": len(used),
+                               "reasons": [w["code"] for w in why]})
+        except Exception:
+            pass
+        return {"adopted": False, "refused": why, "before_chars": len(before),
+                "after_chars": len(used)}
     store.execute("UPDATE shots SET visual_prompt=?, updated_at=? WHERE id=?",
                   (used, __import__("time").time(), row["id"]))
     try:
@@ -2465,6 +2480,51 @@ def get_blind_gate_keyframe(task_id: str, request: Request = None):
         "image/webp" if p.suffix.lower() == ".webp" else "image/png"
     )
     return FileResponse(p, media_type=mime, filename="keyframe" + p.suffix.lower())
+
+
+@app.get("/api/v1/items/{item_id}/contract")
+def get_item_contract(item_id: str, request: Request = None):
+    """Soi hợp đồng sinh artefact của mọi shot trong item.
+
+    Dùng TRƯỚC khi giao việc: một lệnh cụt, thiếu style block, hay một mệnh đề
+    ảnh thật không được nêu sẽ khiến mọi artefact sinh ra sau đó bị chấm trượt —
+    và người ta sẽ đi sửa ảnh trong khi lỗi nằm ở lệnh.
+    """
+    auth.require(request, "read")
+    return contract.audit(store, item_id)
+
+
+@app.patch("/api/v1/todos/{item_id}/shots/{shot_index}/prompt")
+async def patch_shot_prompt(item_id: str, shot_index: int, request: Request = None):
+    """Sửa lệnh gen của shot, trả về hợp đồng ngay sau khi sửa.
+
+    Vòng lặp phải khép kín: audit nói lệnh hỏng → owner sửa → thấy hợp đồng mới
+    ngay trong cùng một phản hồi. Không có đường sửa thì audit chỉ là lời phàn nàn.
+    """
+    auth.require(request, "manager")
+    caller, _ = auth.identity_for(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    prompt = " ".join(str((body or {}).get("visual_prompt") or "").split())
+    if len(prompt) < 40:
+        raise ApiError(422, "visual_prompt quá ngắn (tối thiểu 40 ký tự).",
+                       "prompt_too_short")
+    row = store.query_one(
+        "SELECT id FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
+        (item_id, int(shot_index)),
+    )
+    if not row:
+        raise ApiError(404, f"Shot {shot_index} không tồn tại.", "shot_not_found")
+    store.execute("UPDATE shots SET visual_prompt=?, updated_at=? WHERE id=?",
+                  (prompt, __import__("time").time(), row["id"]))
+    try:
+        todos.items.event(item_id, None, "shot.prompt_edited", caller,
+                          {"shot_index": int(shot_index), "chars": len(prompt)})
+    except Exception:
+        pass
+    return contract.build(store, item_id, int(shot_index))
 
 
 @app.post("/api/v1/blind-gate/tasks")

@@ -93,6 +93,29 @@ def test_hard_fail_forces_zero(store):
 
 # --- Ảnh thật: judge phải được nhìn vật thật trước khi chấm fidelity ---------
 
+# Lệnh gen + mô tả vật thật phải khớp nhau thì mới được chấm — đó là hợp đồng
+# ở `service_contract`. Fixture vì thế dựng một shot NHẤT QUÁN, không phải một
+# shot rỗng: shot rỗng bị chặn ở cửa (xem test_contract_blocks_*).
+STYLE = (
+    "Stylized 3D animated film still, feature-quality render, soft rounded forms, "
+    "matte surfaces, subsurface skin shading, volumetric lighting, shallow depth of "
+    "field, cinematic wide 16:9, rich cinematic colour grade, NOT photorealistic, "
+    "NOT live action, NOT 2D illustration, NOT anime, NOT stick figure, no text, "
+    "no letters, no numbers, no watermark."
+)
+PROMPT = STYLE + (
+    " A Crew Dragon capsule alone in low Earth orbit, blunt truncated cone body, "
+    "flat circular docking hatch on top, small round portholes low on the side, "
+    "cylindrical trunk with dark solar half-panels, two empty seats behind the "
+    "sealed hatch, no astronaut. Match the reference exactly."
+)
+NOTES = (
+    "blunt truncated cone body; flat circular docking hatch on top; small round "
+    "portholes low on the side; cylindrical trunk with solar half-panels; two "
+    "empty seats inside"
+)
+
+
 def _seed_shot_with_refs(store, ref_seqs=(101, 102)):
     store.execute(
         "INSERT INTO todo_images (id,item_id,kind,seq_num,shot_index,image_asset_id) "
@@ -100,10 +123,19 @@ def _seed_shot_with_refs(store, ref_seqs=(101, 102)):
     )
     for n in ref_seqs:
         store.execute(
-            "INSERT INTO todo_images (id,item_id,kind,seq_num,shot_index,image_asset_id) "
-            "VALUES (?,?,?,?,?,?)",
-            (f"r{n}", "itm_test", "reference", n, 1, f"ast_r{n}"),
+            "INSERT INTO todo_images (id,item_id,kind,seq_num,shot_index,image_asset_id,note) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (f"r{n}", "itm_test", "reference", n, 1, f"ast_r{n}", NOTES),
         )
+
+
+def _seed_shot_row(store, keyframe_status="pending", video_hash=None,
+                   video_asset_id=None):
+    store.execute(
+        "INSERT INTO shots (id,item_id,index_num,status,keyframe_status,visual_prompt,"
+        "video_hash,video_asset_id) VALUES ('s1','itm_test',1,'pending',?,?,?,?)",
+        (keyframe_status, PROMPT, video_hash, video_asset_id),
+    )
 
 
 def test_gate_requires_reference_when_shot_has_one(store):
@@ -245,8 +277,7 @@ def test_keyframe_task_has_no_anchor(store):
 def test_failed_gate_rejects_the_keyframe(store):
     """Gate 0 điểm mà keyframe vẫn 'approved' thì cổng 95 không có răng."""
     _seed_shot_with_refs(store)
-    store.execute("INSERT INTO shots (id,item_id,index_num,status,keyframe_status) "
-                  "VALUES ('s1','itm_test',1,'pending','approved')")
+    _seed_shot_row(store, "approved")
     task = bg.create_task(store, {
         "item_id": "itm_test", "artifact_kind": "keyframe", "artifact_seq": 1,
         "narration": "The capsule goes up empty.", "reference_ids": [101],
@@ -263,8 +294,7 @@ def test_failed_gate_rejects_the_keyframe(store):
 
 def test_passing_gate_does_not_auto_approve(store):
     _seed_shot_with_refs(store)
-    store.execute("INSERT INTO shots (id,item_id,index_num,status,keyframe_status) "
-                  "VALUES ('s1','itm_test',1,'pending','pending_review')")
+    _seed_shot_row(store, "pending_review")
     task = bg.create_task(store, {
         "item_id": "itm_test", "artifact_kind": "keyframe", "artifact_seq": 1,
         "narration": "The capsule goes up empty.", "reference_ids": [101],
@@ -280,8 +310,7 @@ def test_passing_gate_does_not_auto_approve(store):
 def test_failed_gate_rejects_the_keyframe(store):
     """Gate 0 điểm mà keyframe vẫn 'approved' thì cổng 95 không có răng."""
     _seed_shot_with_refs(store)
-    store.execute("INSERT INTO shots (id,item_id,index_num,status,keyframe_status) "
-                  "VALUES ('s1','itm_test',1,'pending','approved')")
+    _seed_shot_row(store, "approved")
     task = bg.create_task(store, {
         "item_id": "itm_test", "artifact_kind": "keyframe", "artifact_seq": 1,
         "narration": "The capsule goes up empty.", "reference_ids": [101],
@@ -298,8 +327,7 @@ def test_failed_gate_rejects_the_keyframe(store):
 
 def test_passing_gate_does_not_auto_approve(store):
     _seed_shot_with_refs(store)
-    store.execute("INSERT INTO shots (id,item_id,index_num,status,keyframe_status) "
-                  "VALUES ('s1','itm_test',1,'pending','pending_review')")
+    _seed_shot_row(store, "pending_review")
     task = bg.create_task(store, {
         "item_id": "itm_test", "artifact_kind": "keyframe", "artifact_seq": 1,
         "narration": "The capsule goes up empty.", "reference_ids": [101],
@@ -315,9 +343,7 @@ def test_passing_gate_does_not_auto_approve(store):
 def test_rejecting_keyframe_also_drops_its_clip(store):
     """3 keyframe rejected mà board báo green=3 và trả no_work — đã xảy ra."""
     _seed_shot_with_refs(store)
-    store.execute("INSERT INTO shots (id,item_id,index_num,status,keyframe_status,"
-                  "video_hash,video_asset_id) VALUES "
-                  "('s1','itm_test',1,'pending','approved','abc','ast_v1')")
+    _seed_shot_row(store, "approved", video_hash="abc", video_asset_id="ast_v1")
     store.execute("INSERT INTO todo_videos (id,item_id,seq_num,video_asset_id,"
                   "duration_sec,covered_shot_indexes) VALUES "
                   "('v1','itm_test',1,'ast_v1',7.0,'[1]')")

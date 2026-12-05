@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from . import new_id, now, service_flags
+from . import service_contract as contract
 from .service_items import ItemService
 from . import service_cast as cast
 from . import service_keyframe as keyframe_gate
@@ -415,6 +416,10 @@ class BoardService:
             else None
         )
         shot_refs = self._references_for_shot(shot["item_id"], shot["index_num"])
+        # Hợp đồng: lệnh gen này có tự nhất quán không (style block, câu không
+        # cụt, mệnh đề ảnh thật có được nêu). Muse thấy trước khi vẽ, không phải
+        # sau khi bị 422.
+        ct = contract.build(self.store, shot["item_id"], shot["index_num"])
         return {
             "id": shot["id"],
             "item_id": shot["item_id"],
@@ -443,6 +448,14 @@ class BoardService:
             # phải kèm `reference_ids` = seq_num đã dùng, nếu không bị 422.
             "references": shot_refs,
             "reference_required": bool(shot_refs),
+            "contract": {
+                "version": ct["version"],
+                "valid": ct["valid"],
+                "command_chars": ct["command_chars"],
+                "must_show": ct["must_show"],
+                "must_not_show": ct["must_not_show"],
+                "violations": ct["violations"],
+            },
             "regen_brief": regen_brief,
             "scores_summary": scores_summary,
             "reviews": reviews,

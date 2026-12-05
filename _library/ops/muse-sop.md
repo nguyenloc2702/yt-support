@@ -234,6 +234,47 @@ Báo **cụ thể**: shot nào, đọc sai thành gì, đúng phải là gì. Kh
 - **Bắt buộc 1 ảnh `kind=thumbnail`.** Thiếu thumbnail → assemble trả `ThumbnailMissingError`
   (chỉ bỏ qua được nếu gọi `confirm-assemble` với `allow_missing_thumbnail=true`, và đó là quyết định của owner, không phải của muse).
 
+#### `contract` — lệnh gen của shot có tự nhất quán không
+
+Mỗi shot trong `work/next` / `shots/next` có thêm khối:
+
+```json
+{
+  "contract": {
+    "version": "CONTRACT@v1",
+    "valid": true,
+    "command_chars": 1059,
+    "must_show": ["blunt truncated cone body", "flat circular docking hatch on top"],
+    "must_not_show": ["a pointed nose cone", "one large rectangular picture window"],
+    "violations": []
+  }
+}
+```
+
+`must_show` ở đây **không phải** danh sách owner viết tay — nó là giao của hai
+tập: mệnh đề đo được từ ảnh thật ∩ mệnh đề `visual_prompt` thật sự nêu. Judge
+chấm đúng danh sách này. Nghĩa là: **cái bạn được yêu cầu vẽ và cái bạn bị chấm
+là một**.
+
+`valid: false` thì đừng vẽ. Đọc `violations`, báo owner, chờ lệnh sửa. Các mã:
+
+| `code` | Nghĩa | Ai sửa |
+|---|---|---|
+| `command_missing` | shot chưa có `visual_prompt` | owner |
+| `command_truncated` | lệnh kết thúc giữa câu — đã từng xảy ra, prompt bị công cụ gen cắt ở 932 ký tự | owner |
+| `style_block_missing` | lệnh không chứa nguyên văn khối style | owner |
+| `reference_uncited` | shot có ảnh thật mà lệnh không nhắc "reference" | owner |
+| `no_fact_in_command` / `low_fact_coverage` | lệnh bỏ qua ảnh thật | owner |
+| `no_facts` | ảnh thật chưa có `note` mô tả | người thu thập ảnh |
+| `fact_omitted` (không chặn) | lệnh bỏ một mệnh đề; mệnh đề đó bị loại khỏi thang chấm | owner, nếu muốn chặt hơn |
+
+Soi cả item trước khi nhận việc:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+  "$BASE/api/v1/items/$ITEM/contract" | jq '.invalid_shots, .violation_codes'
+```
+
 #### `references` — ảnh thật, đọc TRƯỚC khi vẽ
 Mỗi shot trong `work/next` / `shots/next` có:
 
@@ -241,12 +282,19 @@ Mỗi shot trong `work/next` / `shots/next` có:
 {
   "references": [
     {"seq_num": 101, "label": "dragon crew view",
-     "url": "/api/v1/todos/itm_x/images/101?kind=reference",
+     "url": "/api/v1/todos/itm_x/images/101/file?kind=reference",
+     "facts": "blunt truncated cone body; flat circular docking hatch on top; ...",
      "license": "public-domain", "author": "NASA", "source_url": "..."}
   ],
   "reference_required": true
 }
 ```
+
+`facts` là mô tả vật thật do người thu thập ảnh ghi, đo từ chính bức ảnh đó.
+Đây là nguồn của `must_show` và của phần "Match the reference exactly" trong
+`visual_prompt`. Prompt của bạn phải nêu các mệnh đề này — không nêu thì judge
+không được giao chúng, và artefact của bạn sẽ được chấm bằng một thang dễ hơn
+thực tế. Đừng vẽ theo trí nhớ khi đã có `facts`.
 
 `reference_required: true` nghĩa là: **mở hết `url` trước khi gen**, ghi ra 3 chi
 tiết nhìn thấy, rồi upload keyframe kèm:

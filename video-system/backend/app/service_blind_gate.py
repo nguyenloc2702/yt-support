@@ -17,6 +17,8 @@ import time
 import uuid
 from typing import Any
 
+from . import service_contract as contract
+
 RUBRIC = "RUBRIC_100@v1"
 THUMBNAIL_RUBRIC = "THUMBNAIL_RUBRIC@v1"
 PASS_THRESHOLD = 95
@@ -183,23 +185,37 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
             "invalid_reference_ids",
         )
 
+    # Hợp đồng: lệnh gen và thang chấm phải là một. Chặn ở cửa, không phát hiện
+    # sau khi đã đốt một lượt gen + ba lượt chấm.
+    shot_index = contract.shot_index_for_artifact(store, item_id, kind, seq)
+    ct = contract.build(store, item_id, shot_index) if shot_index is not None else None
+    if ct is not None and kind != "thumbnail":
+        if not ct["valid"]:
+            codes = ", ".join(ct["blocking_codes"])
+            raise GateError(
+                422,
+                f"Lệnh gen của shot {shot_index} không đạt hợp đồng ({codes}). "
+                "Sửa lệnh trước khi chấm — chấm một artefact do lệnh hỏng sinh ra "
+                "chỉ tốn ba lượt judge.",
+                "contract_invalid",
+            )
+        if body.get("must_show") and ct["command"]:
+            bad = contract.must_show_violations(ct["command"], must_show)
+            if bad:
+                detail = " | ".join(f'"{b["item"]}"' for b in bad[:4])
+                raise GateError(
+                    422,
+                    f"Thang chấm kiểm {detail} nhưng lệnh gen không nhắc tới. "
+                    "Hoặc thêm vào `visual_prompt`, hoặc bỏ khỏi `must_show` — "
+                    "judge không được giao một yêu cầu lệnh chưa từng đặt ra.",
+                    "must_show_not_in_command",
+                )
+
     # Clip phải tiếp nối keyframe. Su co 2026-12-05: note cua muse ghi "non cut,
     # cua so nho, solar phang" nhung clip lai la tau co suon nose va 1 cua so to.
     # Judge khong co keyframe trong tay thi khong the thay dieu do.
     anchor_seq = None
-    if kind == "clip":
-        row = store.query_one(
-            "SELECT covered_shot_indexes FROM todo_videos WHERE item_id=? AND seq_num=?",
-            (item_id, int(seq)),
-        )
-        shot_index = int(seq)
-        if row and row.get("covered_shot_indexes"):
-            try:
-                cov = [int(x) for x in json.loads(row["covered_shot_indexes"])]
-                if cov:
-                    shot_index = cov[0]
-            except (TypeError, ValueError):
-                pass
+    if kind == "clip" and shot_index is not None:
         kf = store.query_one(
             "SELECT seq_num FROM todo_images WHERE item_id=? AND kind='keyframe' "
             "AND (shot_index=? OR seq_num=?) LIMIT 1",
@@ -233,25 +249,19 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
 
 
 def _facts_from_references(store, item_id: str, kind: str, seq: int) -> list[str]:
-    """Tách mô tả vật thật thành các mệnh đề để làm must_show."""
-    row = store.query_one(
-        "SELECT shot_index FROM todo_images WHERE item_id=? AND kind=? AND seq_num=?",
-        (item_id, kind, int(seq)),
-    )
-    if not row or row["shot_index"] is None:
+    """Mệnh đề của vật thật — cùng nguồn với lệnh gen.
+
+    Chuyển sang `service_contract`: nếu file này tự tách chữ theo cách riêng thì
+    lại có hai định nghĩa "mệnh đề" trong cùng hệ thống, và chúng sẽ trôi khỏi
+    nhau đúng như `visual_prompt` đã trôi khỏi `must_show` hồi 2026-12-05.
+    """
+    shot_index = contract.shot_index_for_artifact(store, item_id, kind, seq)
+    if shot_index is None:
         return []
-    rows = store.query(
-        "SELECT note FROM todo_images WHERE item_id=? AND kind='reference' "
-        "AND shot_index=? AND note IS NOT NULL ORDER BY seq_num",
-        (item_id, int(row["shot_index"])),
-    )
-    facts: list[str] = []
-    for r in rows:
-        for part in str(r["note"] or "").replace(";", ".").split("."):
-            part = part.strip()
-            if len(part) >= 12 and part not in facts:
-                facts.append(part)
-    return facts[:6]
+    ct = contract.build(store, item_id, shot_index)
+    # Chưa có lệnh gen thì giao của hai tập là rỗng — lúc đó dùng thẳng mệnh đề
+    # của ảnh thật, đừng để judge nhận một danh sách rỗng (chấm gì cũng đạt).
+    return ct["must_show"] if ct["command"] else ct["facts"]
 
 
 def _available_reference_seqs(store, item_id: str, kind: str, seq: int) -> set[int]:
