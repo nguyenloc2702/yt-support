@@ -1237,6 +1237,17 @@ async def submit_todo_image(item_id: str, request: Request):
         raise HTTPException(422, str(e))
     # Gắn hash ảnh nhân vật ĐANG hiệu lực vào keyframe. Đây là mốc để sau này
     # biết keyframe này vẽ từ phiên bản nhân vật nào; đổi ảnh nhân vật thì
+    # Ảnh mới nộp cho shot có góp ý re-gen ⇒ đánh dấu đã đọc. Không có bước này
+    # thì feedback treo open mãi, shoot quay lại poll dù đã sửa.
+    if kind == "keyframe" and shot_index is not None:
+        try:
+            handled = await run_in_threadpool(
+                todos.mark_feedback_handled, item_id, shot_index, uploader)
+            if handled:
+                res["feedback_handled"] = handled
+        except Exception as exc:  # noqa: BLE001 — không làm hỏng upload
+            logger.warning("mark feedback handled failed: %s", exc)
+
     # keyframe cũ tự mất hiệu lực ở bước dispatch.
     if char_hashes and shot_index is not None:
         store.execute(
@@ -1584,6 +1595,13 @@ async def submit_todo_video(item_id: str, request: Request):
                         res["video"]["sha256"],
                         declared_generator=declared_generator,
                     )
+                # Clip mới = đã đọc góp ý re-gen. Nếu feedback là về clip, phải
+                # đánh dấu ở đây chứ không chỉ ở upload keyframe.
+                handled: list[str] = []
+                for ix in ([shot_index] if shot_index is not None else (covered or [])):
+                    handled.extend(todos.mark_feedback_handled(item_id, ix, caller))
+                if handled:
+                    res["feedback_handled"] = handled
                 return res
 
             if shot_index is not None:
@@ -1672,6 +1690,12 @@ async def submit_todo_video(item_id: str, request: Request):
                         res["video"]["sha256"],
                         declared_generator=declared_generator,
                     )
+                handled: list[str] = []
+                for ix in ([shot_index] if shot_index is not None
+                           else (body.covered_shot_indexes or [])):
+                    handled.extend(todos.mark_feedback_handled(item_id, ix, caller))
+                if handled:
+                    res["feedback_handled"] = handled
                 return res
 
             if shot_index is not None:

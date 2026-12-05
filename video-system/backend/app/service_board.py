@@ -370,6 +370,22 @@ class BoardService:
             "created_at": row["created_at"],
         }
 
+    def _actionable_feedback(self, item_id: str, shot_index: int) -> list[dict[str, Any]]:
+        """Góp ý yêu cầu re-gen CHƯA được xử lý cho shot này.
+
+        Chỉ các feedback có `regenerate=1`, `status='open'` và `handled_at IS NULL`
+        mới đẩy vào poll. Các báo cáo UPDATE/REGRESSION ở mức item không làm
+        flood dispatcher.
+        """
+        rows = self.store.query(
+            "SELECT id,category,severity,message,original_text,suggested_text,"
+            "pronunciation_hint,timestamp_sec,agent_name,created_at "
+            "FROM todo_feedbacks WHERE item_id=? AND shot_index=? AND regenerate=1 "
+            "AND status='open' AND handled_at IS NULL ORDER BY created_at ASC",
+            (item_id, int(shot_index)),
+        )
+        return [dict(r) for r in rows]
+
     def _latest_regen_brief(self, item_id: str, shot_index: int) -> dict | None:
         row = self.store.query_one(
             "SELECT regen_brief_json FROM shot_reviews "
@@ -524,6 +540,7 @@ class BoardService:
                 "violations": ct["violations"],
             },
             "regen_brief": regen_brief,
+            "feedback": self._actionable_feedback(shot["item_id"], shot["index_num"]),
             "scores_summary": scores_summary,
             "reviews": reviews,
             "comments": comments_info["comments"],
@@ -752,6 +769,9 @@ class BoardService:
             }
 
         buckets: dict[str, list[dict]] = {
+            # Góp ý đã yêu cầu re-gen đứng đầu: đây là phản hồi mới nhất từ
+            # người xem, để lâu thì gen tiếp vẫn lặp lỗi cũ.
+            "feedback_regen": [],
             "red_regen": [],
             "script_pending": [],
             "waiting_review": [],
@@ -785,6 +805,10 @@ class BoardService:
         for s in shots:
             bs = self._board_status(s)
             ready = self._script_ready(s, gate_enabled)
+            # Góp ý re-gen là một nhánh RIÊNG, không cần sửa board_status —
+            # feedback có thể đến khi shot đang xanh hoặc đang chờ duyệt.
+            if self._actionable_feedback(item_id, s["index_num"]):
+                buckets["feedback_regen"].append(s)
             if bs == "red":
                 if not ready:
                     # Gate bật + script chưa duyệt: không được là việc gen lại.
@@ -851,6 +875,7 @@ class BoardService:
         # 1 shot và cùng tiêu tiền gen. Việc chấm đã tự giữ chỗ trong
         # _review_bucket (mode=review + nhánh waiting_review bên dưới).
         for reason in (
+            "feedback_regen",
             "red_regen",
             "script_pending",
             "waiting_review",
@@ -867,7 +892,7 @@ class BoardService:
         ):
             if not buckets[reason]:
                 continue
-            if reason in {"red_regen", "empty_ready", "waiting_review",
+            if reason in {"feedback_regen", "red_regen", "empty_ready", "waiting_review",
                           "keyframe_review", "needs_keyframe", "script_pending",
                           "character_review", "needs_character_sheet"}:
                 shot = None
@@ -889,12 +914,23 @@ class BoardService:
                     # thay vì trả về "không có việc" trong khi vẫn còn việc khác.
                     continue
                 payload = self._format_shot(shot, caller=caller, privileged=privileged)
+                if reason == "feedback_regen":
+                    fb = self._actionable_feedback(item_id, shot["index_num"])
+                    payload["feedback"] = fb
+                    payload["feedback_instruction"] = (
+                        "ĐỌC HẾT `feedback` TRƯỚC KHI GEN. Đây là góp ý yêu cầu "
+                        "làm lại từ người xem: `message` là lỗi cần sửa, "
+                        "`suggested_text` là cách sửa, `original_text` là chỗ cần sửa. "
+                        "Nộp artefact mới thì góp ý tự động được đánh dấu đã xử lý."
+                    )
+                    if any(str(x.get("severity")) == "critical" for x in fb):
+                        payload["feedback_instruction"] += " CÓ GÓP Ý CRITICAL — ưu tiên sửa trước."
                 if reason == "needs_character_sheet":
                     # Không kèm tên + mô tả thì 54 muse cùng vẽ "nhân vật đầu
                     # tiên" và không ai vẽ nhân vật thứ hai, thứ ba.
                     payload["characters_to_draw"] = self._characters_to_draw(
                         item_id, shot, cast_status)
-                if reason in {"needs_character_sheet", "needs_keyframe",
+                if reason in {"feedback_regen", "needs_character_sheet", "needs_keyframe",
                               "empty_ready", "red_regen"}:
                     # Style phải đi kèm việc vẽ. Không có nó, muse vẽ theo phong
                     # cách của model — đo 2026-12-02: ra hoạt hình 2D trong khi

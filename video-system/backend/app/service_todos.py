@@ -2509,15 +2509,24 @@ class TodoService:
                     raise ValueError("Feedback 'message' is required")
                 agent_name = str(f.get("agent_name") or actor or "external_video_agent").strip()
 
+                # Góp ý yêu cầu re-gen phải gắn shot. Góp ý mức item (các báo cáo
+                # UPDATE/REGRESSION hiện tại) không biết sửa shot nào → để poll
+                # ngập trong việc không có đích là hỏng cả hệ thống.
+                raw_regen = f.get("regenerate", False)
+                regenerate = 1 if isinstance(raw_regen, bool) and raw_regen else (
+                    1 if str(raw_regen).strip().lower() in {"1", "true", "yes"} else 0)
+                if regenerate and shot_idx is None:
+                    raise ValueError("feedback có regenerate=true phải kèm shot_index")
+
                 conn.execute(
                     "INSERT INTO todo_feedbacks (id, item_id, shot_index, timestamp_sec, "
                     "category, severity, original_text, suggested_text, pronunciation_hint, "
-                    "message, agent_name, status, resolution_note, created_at, updated_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "message, agent_name, status, resolution_note, regenerate, created_at, updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         fb_id, item_id, shot_idx, ts_sec,
                         category, severity, orig_txt, sugg_txt, hint_txt,
-                        msg, agent_name, "open", None, t, t,
+                        msg, agent_name, "open", None, regenerate, t, t,
                     ),
                 )
                 created.append({
@@ -2532,6 +2541,7 @@ class TodoService:
                     "pronunciation_hint": hint_txt,
                     "message": msg,
                     "agent_name": agent_name,
+                    "regenerate": bool(regenerate),
                     "status": "open",
                     "resolution_note": None,
                     "created_at": t,
@@ -2556,6 +2566,7 @@ class TodoService:
                 "open_feedbacks": open_c,
                 "total_feedbacks": total_c,
                 "feedback_ids": [c["id"] for c in created],
+                "regen_feedbacks": [c["id"] for c in created if c.get("regenerate")],
             },
         )
 
@@ -2582,6 +2593,41 @@ class TodoService:
             params.append(category.strip().lower())
         sql += " ORDER BY created_at DESC"
         return self.store.query(sql, tuple(params))
+
+    def mark_feedback_handled(
+        self,
+        item_id: str,
+        shot_index: int | None,
+        actor: str = "unknown",
+    ) -> list[str]:
+        """Muse đã nộp artefact mới cho shot ⇒ góp ý re-gen được coi là đã đọc.
+
+        Không có bước này thì feedback treo `open` mãi, shot quay lại poll dù
+        đã sửa, và agent kế tiếp lại đốt tiền gen cùng một lỗi.
+        """
+        if shot_index is None:
+            return []
+        rows = self.store.query(
+            "SELECT id FROM todo_feedbacks WHERE item_id=? AND shot_index=? "
+            "AND regenerate=1 AND status='open' AND handled_at IS NULL",
+            (item_id, int(shot_index)),
+        )
+        if not rows:
+            return []
+        t = now()
+        with self.store.transaction() as conn:
+            for r in rows:
+                conn.execute(
+                    "UPDATE todo_feedbacks SET handled_at=?, handled_by=?, "
+                    "resolution_note=COALESCE(resolution_note, ?), updated_at=? WHERE id=?",
+                    (t, actor, f"addressed by regeneration ({actor})", t, r["id"]),
+                )
+        ids = [str(r["id"]) for r in rows]
+        self.items.event(
+            item_id, None, "todo.feedback_handled", actor,
+            {"feedback_ids": ids, "shot_index": int(shot_index)},
+        )
+        return ids
 
     def get_feedback_summary(self, item_id: str) -> dict[str, int]:
         rows = self.store.query(

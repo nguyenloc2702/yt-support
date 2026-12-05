@@ -793,6 +793,15 @@ CREATE INDEX IF NOT EXISTS idx_keyframe_reviews_shot
   ON keyframe_reviews(item_id, shot_index, keyframe_round);
 """
 
+_FEEDBACK_MIGRATION_COLS = [
+    # 1 = góp ý YÊU CẦU re-gen; đẩy shot vào nhánh `feedback_regen` của poll.
+    ("regenerate", "INTEGER DEFAULT 0"),
+    # Khi muse nộp artefact mới cho shot này: coi như đã đọc góp ý. Không có
+    # cột này thì góp ý treo trong poll mãi và tái gen vô hạn.
+    ("handled_at", "REAL"),
+    ("handled_by", "TEXT"),
+]
+
 _ITEM_MIGRATION_COLS = [
     # Phase 1: bat cong duyet script THEO TUNG JOB. Mac dinh 0 ⇒ job dang chay
     # khong bi chan, va bat dan cho job moi.
@@ -1027,6 +1036,12 @@ class SQLiteStore(Store):
         for col, col_def in _MUSE_PROPOSALS_MIGRATION_COLS:
             if existing_prop_cols and col not in existing_prop_cols:
                 conn.execute(f"ALTER TABLE muse_proposals ADD COLUMN {col} {col_def}")
+        existing_fbk_cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(todo_feedbacks)").fetchall()
+        }
+        for col, col_def in _FEEDBACK_MIGRATION_COLS:
+            if existing_fbk_cols and col not in existing_fbk_cols:
+                conn.execute(f"ALTER TABLE todo_feedbacks ADD COLUMN {col} {col_def}")
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA busy_timeout=30000")

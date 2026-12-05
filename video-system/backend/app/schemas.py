@@ -298,6 +298,11 @@ class FeedbackItemCreate(BaseModel):
     pronunciation_hint: str | None = Field(default=None, max_length=500, description="Phonetic or pronunciation spelling guide")
     message: str = Field(min_length=1, max_length=2000, description="Detailed explanation from the agent")
     agent_name: str = Field(default="external_video_agent", max_length=100)
+    regenerate: bool = Field(
+        default=False,
+        description="True = góp ý yêu cầu re-gen. Bắt buộc kèm shot_index; "
+                    "shot được đẩy vào nhánh feedback_regen của work/next.",
+    )
 
 
 class FeedbackBatchCreate(BaseModel):
