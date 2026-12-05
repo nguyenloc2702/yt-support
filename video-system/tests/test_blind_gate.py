@@ -142,3 +142,101 @@ def test_blind_payload_carries_reference_urls_not_seqs(store):
     assert bg.reference_info(store, tid, 0)["seq"] == 101
     with pytest.raises(bg.GateError):
         bg.reference_info(store, tid, 5)
+
+
+def test_thumbnail_gate_uses_90_not_95(store):
+    """Thumbnail có rubric riêng: ngưỡng 90, không phải 95."""
+    task = bg.create_task(store, {
+        "item_id": "itm_thumb",
+        "artifact_kind": "thumbnail",
+        "artifact_seq": 1,
+        "narration": "EMPTY KILLER - no crew aboard",
+        "must_show": ["capsule", "headline text"],
+        "must_not_show": ["watermark"],
+    }, "owner")
+    assert task["rubric"] == bg.THUMBNAIL_RUBRIC
+    tid = task["task_id"]
+
+    payload = bg.next_task(store, "muse-11")["task"]
+    assert payload["pass_threshold"] == 90
+    assert "curiosity" in payload["dimension_meaning"]["specificity"]
+
+    def score(total):
+        return {
+            "fidelity": 30 - (100 - total), "specificity": 20, "continuity": 20,
+            "readability": 15, "craft": 15, "evidence": "capsule centred, headline legible",
+        }
+
+    bg.submit_score(store, tid, "muse-11", score(92))
+    bg.submit_score(store, tid, "muse-12", score(91))
+    out = bg.submit_score(store, tid, "muse-13", score(90))
+    assert out["status"] == "passed", out
+    assert bg.result(store, tid)["final_score"] == 90
+
+
+def test_keyframe_gate_still_requires_95(store):
+    tid = _task(store)["task_id"]
+    bg.submit_score(store, tid, "muse-02", _score(92))
+    bg.submit_score(store, tid, "muse-03", _score(93))
+    out = bg.submit_score(store, tid, "muse-04", _score(94))
+    assert out["status"] == "failed"
+
+
+def test_clip_gate_hands_judge_the_keyframe_to_compare(store):
+    """Su co 2026-12-05: note muse dung nhung clip ve mot tau khac."""
+    store.execute(
+        "INSERT INTO todo_images (id,item_id,kind,seq_num,shot_index,image_asset_id) "
+        "VALUES ('kf1','itm_clip','keyframe',1,1,'ast_kf1')"
+    )
+    store.execute(
+        "INSERT INTO todo_videos (id,item_id,seq_num,video_asset_id,duration_sec,"
+        "covered_shot_indexes) VALUES ('v1','itm_clip',5,'ast_v1',7.0,'[1]')"
+    )
+    task = bg.create_task(store, {
+        "item_id": "itm_clip", "artifact_kind": "clip", "artifact_seq": 5,
+        "narration": "This one goes up empty.",
+        "must_show": ["empty capsule"], "must_not_show": ["crew"],
+    }, "owner")
+    tid = task["task_id"]
+    payload = bg.next_task(store, "muse-21")["task"]
+    assert payload["keyframe_url"] == f"/api/v1/blind-gate/tasks/{tid}/keyframe"
+    assert "TIẾP NỐI" in payload["continuity_clause"]
+    assert bg.keyframe_info(store, tid)["seq"] == 1
+
+
+def test_keyframe_task_has_no_anchor(store):
+    tid = _task(store)["task_id"]
+    payload = bg.next_task(store, "muse-02")["task"]
+    assert "keyframe_url" not in payload
+    with pytest.raises(bg.GateError):
+        bg.keyframe_info(store, tid)
+
+
+def test_clip_gate_hands_judge_the_keyframe_to_compare(store):
+    """Su co 2026-12-05: note muse dung nhung clip ve mot tau khac."""
+    store.execute(
+        "INSERT INTO todo_images (id,item_id,kind,seq_num,shot_index,image_asset_id) "
+        "VALUES ('kf1','itm_clip','keyframe',1,1,'ast_kf1')"
+    )
+    store.execute(
+        "INSERT INTO todo_videos (id,item_id,seq_num,video_asset_id,duration_sec,"
+        "covered_shot_indexes) VALUES ('v1','itm_clip',5,'ast_v1',7.0,'[1]')"
+    )
+    task = bg.create_task(store, {
+        "item_id": "itm_clip", "artifact_kind": "clip", "artifact_seq": 5,
+        "narration": "This one goes up empty.",
+        "must_show": ["empty capsule"], "must_not_show": ["crew"],
+    }, "owner")
+    tid = task["task_id"]
+    payload = bg.next_task(store, "muse-21")["task"]
+    assert payload["keyframe_url"] == f"/api/v1/blind-gate/tasks/{tid}/keyframe"
+    assert "TIẾP NỐI" in payload["continuity_clause"]
+    assert bg.keyframe_info(store, tid)["seq"] == 1
+
+
+def test_keyframe_task_has_no_anchor(store):
+    tid = _task(store)["task_id"]
+    payload = bg.next_task(store, "muse-02")["task"]
+    assert "keyframe_url" not in payload
+    with pytest.raises(bg.GateError):
+        bg.keyframe_info(store, tid)

@@ -18,7 +18,9 @@ import uuid
 from typing import Any
 
 RUBRIC = "RUBRIC_100@v1"
+THUMBNAIL_RUBRIC = "THUMBNAIL_RUBRIC@v1"
 PASS_THRESHOLD = 95
+THUMBNAIL_PASS = 90
 DEFAULT_JUDGES = 3
 EXTRA_JUDGES = 2
 DISAGREEMENT_LIMIT = 10
@@ -30,6 +32,16 @@ DIMENSIONS = {
     "continuity": 20,
     "readability": 15,
     "craft": 15,
+}
+
+# Thumbnail dùng đúng 5 ô điểm đó nhưng nghĩa khác — xem THUMBNAIL_RUBRIC.md.
+# Giữ nguyên cột để không phải migrate bảng điểm; chỉ đổi cách đọc.
+THUMBNAIL_MEANING = {
+    "fidelity": "tiêu điểm rõ + vật thể đúng thật (25)",
+    "specificity": "curiosity/conflict — có lý do bấm vào (25)",
+    "continuity": "chữ đọc được ở cỡ 320px (20)",
+    "readability": "tương phản chủ thể/nền (15)",
+    "craft": "brand mark + không lỗi mỹ thuật (15)",
 }
 
 _DDL = """
@@ -51,7 +63,9 @@ CREATE TABLE IF NOT EXISTS blind_gate_tasks (
   final_verdict TEXT,
   created_by TEXT,
   created_at REAL NOT NULL,
-  reference_ids_json TEXT
+  reference_ids_json TEXT,
+  threshold INTEGER,
+  anchor_seq INTEGER
 )
 """
 
@@ -99,6 +113,12 @@ def _ensure(store) -> None:
     cols = {r["name"] for r in store.query("PRAGMA table_info(blind_gate_tasks)")}
     if "reference_ids_json" not in cols:
         store.execute("ALTER TABLE blind_gate_tasks ADD COLUMN reference_ids_json TEXT")
+    if "threshold" not in cols:
+        store.execute("ALTER TABLE blind_gate_tasks ADD COLUMN threshold INTEGER")
+        store.execute("UPDATE blind_gate_tasks SET threshold=? WHERE threshold IS NULL",
+                      (PASS_THRESHOLD,))
+    if "anchor_seq" not in cols:
+        store.execute("ALTER TABLE blind_gate_tasks ADD COLUMN anchor_seq INTEGER")
 
 
 def _loads(value: str | None) -> list[str]:
@@ -114,8 +134,9 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
     item_id = str(body.get("item_id") or "").strip()
     kind = str(body.get("artifact_kind") or "").strip()
     narration = str(body.get("narration") or "").strip()
-    if not item_id or kind not in {"keyframe", "clip"}:
-        raise GateError(422, "Cần item_id và artifact_kind = keyframe|clip", "invalid_task")
+    if not item_id or kind not in {"keyframe", "clip", "thumbnail"}:
+        raise GateError(
+            422, "Cần item_id và artifact_kind = keyframe|clip|thumbnail", "invalid_task")
     if not narration:
         raise GateError(422, "Cần narration — không được gửi prompt", "invalid_task")
     try:
@@ -156,13 +177,40 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
             "invalid_reference_ids",
         )
 
+    # Clip phải tiếp nối keyframe. Su co 2026-12-05: note cua muse ghi "non cut,
+    # cua so nho, solar phang" nhung clip lai la tau co suon nose va 1 cua so to.
+    # Judge khong co keyframe trong tay thi khong the thay dieu do.
+    anchor_seq = None
+    if kind == "clip":
+        row = store.query_one(
+            "SELECT covered_shot_indexes FROM todo_videos WHERE item_id=? AND seq_num=?",
+            (item_id, int(seq)),
+        )
+        shot_index = int(seq)
+        if row and row.get("covered_shot_indexes"):
+            try:
+                cov = [int(x) for x in json.loads(row["covered_shot_indexes"])]
+                if cov:
+                    shot_index = cov[0]
+            except (TypeError, ValueError):
+                pass
+        kf = store.query_one(
+            "SELECT seq_num FROM todo_images WHERE item_id=? AND kind='keyframe' "
+            "AND (shot_index=? OR seq_num=?) LIMIT 1",
+            (item_id, shot_index, shot_index),
+        )
+        anchor_seq = int(kf["seq_num"]) if kf else None
+
+    is_thumb = kind == "thumbnail"
+    rubric_name = THUMBNAIL_RUBRIC if is_thumb else RUBRIC
+    threshold = THUMBNAIL_PASS if is_thumb else PASS_THRESHOLD
     task_id = "bgt_" + uuid.uuid4().hex[:12]
     now = time.time()
     store.execute(
         "INSERT INTO blind_gate_tasks (task_id,item_id,artifact_kind,artifact_seq,generator,"
         "narration,must_show_json,must_not_show_json,on_screen_text,duration_sec,rubric,"
-        "need_judges,status,final_score,final_verdict,created_by,created_at,reference_ids_json) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "need_judges,status,final_score,final_verdict,created_by,created_at,reference_ids_json,"
+        "threshold,anchor_seq) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             task_id, item_id, kind, seq,
             str(body.get("generator") or "").strip() or None,
@@ -171,8 +219,8 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
             json.dumps(must_not_show, ensure_ascii=False),
             str(body.get("on_screen_text") or "").strip() or None,
             float(body.get("duration_sec") or 0) or None,
-            RUBRIC, DEFAULT_JUDGES, "open", None, None, creator, now,
-            json.dumps(ref_ids) if ref_ids else None,
+            rubric_name, DEFAULT_JUDGES, "open", None, None, creator, now,
+            json.dumps(ref_ids) if ref_ids else None, threshold, anchor_seq,
         ),
     )
     return result(store, task_id)
@@ -208,6 +256,17 @@ def _blind_payload(row: dict[str, Any]) -> dict[str, Any]:
         "artifact_url": f"/api/v1/blind-gate/tasks/{row['task_id']}/artifact",
         "score_endpoint": f"/api/v1/muse/blind-gate/{row['task_id']}/score",
     }
+    if row.get("anchor_seq") is not None:
+        payload["keyframe_url"] = f"/api/v1/blind-gate/tasks/{row['task_id']}/keyframe"
+        payload["continuity_clause"] = (
+            "Clip phải TIẾP NỐI keyframe trong `keyframe_url`, không phải vẽ lại "
+            "một vật khác. Đổi hình khối (mũi, cửa sổ, trunk, solar), đổi bố cục "
+            "hoặc đổi ánh sáng chủ đạo → `continuity` = 0 và hard_fail. "
+            "Mở cả hai rồi mới chấm."
+        )
+    if row["artifact_kind"] == "thumbnail":
+        payload["dimension_meaning"] = THUMBNAIL_MEANING
+        payload["pass_threshold"] = THUMBNAIL_PASS
     if ref_ids:
         payload["reference_urls"] = [
             f"/api/v1/blind-gate/tasks/{row['task_id']}/reference/{i}"
@@ -245,6 +304,17 @@ def artifact_info(store, task_id: str) -> dict[str, Any]:
     }
 
 
+def keyframe_info(store, task_id: str) -> dict[str, Any]:
+    """Keyframe mà clip này phải tiếp nối."""
+    _ensure(store)
+    row = store.query_one("SELECT * FROM blind_gate_tasks WHERE task_id=?", (task_id,))
+    if not row:
+        raise GateError(404, "Không tìm thấy task", "task_not_found")
+    if row.get("anchor_seq") is None:
+        raise GateError(404, "Task này không có keyframe neo", "keyframe_not_found")
+    return {"item_id": row["item_id"], "seq": int(row["anchor_seq"])}
+
+
 def reference_info(store, task_id: str, index: int) -> dict[str, Any]:
     """Ảnh thật thứ `index` của task — chỉ trả vị trí file, không lộ seq gốc."""
     _ensure(store)
@@ -276,7 +346,8 @@ def _recompute(store, task_id: str) -> None:
         )
         return
     final = min(totals)
-    verdict = "pass" if final >= PASS_THRESHOLD and spread <= DISAGREEMENT_LIMIT else "fail"
+    need_score = int(row["threshold"] or PASS_THRESHOLD)
+    verdict = "pass" if final >= need_score and spread <= DISAGREEMENT_LIMIT else "fail"
     status = "passed" if verdict == "pass" else "failed"
     store.execute(
         "UPDATE blind_gate_tasks SET status=?, final_score=?, final_verdict=? "
@@ -322,7 +393,8 @@ def submit_score(store, task_id: str, judge: str, body: dict[str, Any]) -> dict[
         dims = {k: 0 for k in DIMENSIONS}
 
     total = sum(dims.values())
-    verdict = "pass" if total >= PASS_THRESHOLD else ("weak" if total >= 80 else "fail")
+    need_score = int(row["threshold"] or PASS_THRESHOLD)
+    verdict = "pass" if total >= need_score else ("weak" if total >= need_score - 15 else "fail")
     if hard_fail:
         verdict = "fail"
 
@@ -404,8 +476,10 @@ def close_task(store, task_id: str, verdict: str, actor: str) -> dict[str, Any]:
     if not scores:
         raise GateError(409, "Chưa có phiếu nào để chốt", "no_scores")
     actual_min = min(int(s["total"]) for s in scores)
-    if verdict == "pass" and actual_min < PASS_THRESHOLD:
-        raise GateError(422, f"min thực tế {actual_min} < 95 — không thể chốt pass", "verdict_conflict")
+    need_score = int(row["threshold"] or PASS_THRESHOLD)
+    if verdict == "pass" and actual_min < need_score:
+        raise GateError(422, f"min thực tế {actual_min} < {need_score} — không thể chốt pass",
+                        "verdict_conflict")
     final = actual_min if verdict == "pass" else (row["final_score"] if row["final_score"] is not None else actual_min)
     store.execute(
         "UPDATE blind_gate_tasks SET status=?, final_score=?, final_verdict=? WHERE task_id=?",

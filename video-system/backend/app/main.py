@@ -2332,8 +2332,8 @@ def get_blind_gate_artifact(task_id: str, request: Request = None):
     _require_preflight(request)
     try:
         info = blind_gate.artifact_info(store, task_id)
-        if info["kind"] == "keyframe":
-            p = todos.get_uploaded_image_path(info["item_id"], info["seq"], kind="keyframe")
+        if info["kind"] in {"keyframe", "thumbnail"}:
+            p = todos.get_uploaded_image_path(info["item_id"], info["seq"], kind=info["kind"])
         else:
             p = todos.get_uploaded_video_path(info["item_id"], info["seq"])
     except (blind_gate.GateError, KeyError):
@@ -2362,6 +2362,24 @@ def get_blind_gate_reference(task_id: str, index: int, request: Request = None):
         "image/webp" if p.suffix.lower() == ".webp" else "image/png"
     )
     return FileResponse(p, media_type=mime, filename="reference" + p.suffix.lower())
+
+
+@app.api_route("/api/v1/blind-gate/tasks/{task_id}/keyframe", methods=["GET", "HEAD"])
+def get_blind_gate_keyframe(task_id: str, request: Request = None):
+    """Keyframe mà clip phải tiếp nối — để judge so continuity."""
+    auth.require(request, "read")
+    _require_preflight(request)
+    try:
+        info = blind_gate.keyframe_info(store, task_id)
+        p = todos.get_uploaded_image_path(info["item_id"], info["seq"], kind="keyframe")
+    except (blind_gate.GateError, KeyError):
+        raise HTTPException(404, "keyframe not found")
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    mime = "image/jpeg" if p.suffix.lower() in {".jpg", ".jpeg"} else (
+        "image/webp" if p.suffix.lower() == ".webp" else "image/png"
+    )
+    return FileResponse(p, media_type=mime, filename="keyframe" + p.suffix.lower())
 
 
 @app.post("/api/v1/blind-gate/tasks")

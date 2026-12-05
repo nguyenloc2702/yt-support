@@ -77,6 +77,34 @@
 3. `min(3) ≥ 90` mới upload `kind=thumbnail`.
 4. Không đạt → sửa text hoặc đổi keyframe, không hạ chuẩn.
 
+### Cách giao chấm (đã có API)
+
+```http
+POST /api/v1/blind-gate/tasks
+{
+  "item_id": "itm_...",
+  "artifact_kind": "thumbnail",
+  "artifact_seq": 1,
+  "narration": "EMPTY KILLER - no crew aboard",
+  "must_show": ["capsule", "headline text"],
+  "must_not_show": ["watermark"]
+}
+```
+
+Server tự gán `rubric = THUMBNAIL_RUBRIC@v1` và **ngưỡng 90** (không phải 95).
+Payload chấm mù trả thêm `dimension_meaning` + `pass_threshold` để judge biết
+5 ô điểm mang nghĩa gì với thumbnail:
+
+| Ô trong DB | Nghĩa với thumbnail | Điểm |
+| :-- | :-- | --: |
+| `fidelity` | tiêu điểm rõ + vật thể đúng thật | 30 |
+| `specificity` | curiosity / conflict | 20 |
+| `continuity` | chữ đọc được ở 320 px | 20 |
+| `readability` | tương phản chủ thể/nền | 15 |
+| `craft` | brand mark + không lỗi mỹ thuật | 15 |
+
+Giữ nguyên 5 cột của bảng điểm (không migrate) — chỉ đổi cách đọc theo rubric.
+
 ---
 
 ## Checklist trước khi upload
