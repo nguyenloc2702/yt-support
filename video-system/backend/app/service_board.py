@@ -470,7 +470,7 @@ class BoardService:
             out.append({
                 "seq_num": seq,
                 "label": label or f"reference {seq}",
-                "url": f"/api/v1/todos/{item_id}/images/{seq}?kind=reference",
+                "url": f"/api/v1/todos/{item_id}/images/{seq}/file?kind=reference",
                 "license": r.get("license"),
                 "author": r.get("author"),
                 "source_url": r.get("source_url"),

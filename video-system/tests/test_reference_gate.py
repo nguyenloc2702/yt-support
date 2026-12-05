@@ -82,5 +82,99 @@ def test_shot_payload_hands_references_to_the_muse(
     assert len(refs) == 1
     assert refs[0]["seq_num"] == 101
     assert refs[0]["label"] == "dragon crew view"
-    assert refs[0]["url"] == f"/api/v1/todos/{item_id}/images/101?kind=reference"
+    assert refs[0]["url"] == f"/api/v1/todos/{item_id}/images/101/file?kind=reference"
     assert refs[0]["author"] == "NASA"
+
+
+def test_reupload_with_new_extension_replaces_old_file(client, ingest, make_item_fn):
+    """Su co 2026-12-05: up lai .webp nhung .png cu van thang -> doc ra anh cu."""
+    item_id = make_item_fn("ext-shadow")
+    first = client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("kf.png", _png((200, 0, 0)), "image/png")},
+        data={"kind": "keyframe", "shot_index": "1", "seq_num": "1"},
+    )
+    assert first.status_code == 201, first.text
+
+    import io
+    from PIL import Image as _Image
+    buf = io.BytesIO()
+    _Image.new("RGB", (64, 36), (0, 0, 200)).save(buf, format="WEBP")
+    second = client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("kf.webp", buf.getvalue(), "image/webp")},
+        data={"kind": "keyframe", "shot_index": "1", "seq_num": "1"},
+    )
+    assert second.status_code == 201, second.text
+
+    served = client.get(f"/api/v1/todos/{item_id}/images/1/file?kind=keyframe", headers=ingest)
+    assert served.status_code == 200, served.text
+    got = _Image.open(io.BytesIO(served.content)).convert("RGB")
+    r, g, b = got.getpixel((10, 10))
+    assert b > r, f"van tra anh cu (r={r}, b={b})"
+
+
+def test_reupload_with_new_extension_replaces_old_file(client, ingest, make_item_fn):
+    """Su co 2026-12-05: up lai .webp nhung .png cu van thang -> doc ra anh cu."""
+    item_id = make_item_fn("ext-shadow")
+    first = client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("kf.png", _png((200, 0, 0)), "image/png")},
+        data={"kind": "keyframe", "shot_index": "1", "seq_num": "1"},
+    )
+    assert first.status_code == 201, first.text
+
+    import io
+    from PIL import Image as _Image
+    buf = io.BytesIO()
+    _Image.new("RGB", (64, 36), (0, 0, 200)).save(buf, format="WEBP")
+    second = client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("kf.webp", buf.getvalue(), "image/webp")},
+        data={"kind": "keyframe", "shot_index": "1", "seq_num": "1"},
+    )
+    assert second.status_code == 201, second.text
+
+    served = client.get(f"/api/v1/todos/{item_id}/images/1/file?kind=keyframe", headers=ingest)
+    assert served.status_code == 200, served.text
+    got = _Image.open(io.BytesIO(served.content)).convert("RGB")
+    r, g, b = got.getpixel((10, 10))
+    assert b > r, f"van tra anh cu (r={r}, b={b})"
+
+
+def test_reuploading_discarded_keyframe_is_rejected(client, ingest, make_item_fn):
+    """Su co 2026-12-05: xoa keyframe sai, muse nop lai y nguyen bytes cu."""
+    item_id = make_item_fn("stale-reupload")
+    png = _png((120, 30, 30))
+    first = client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("kf.png", png, "image/png")},
+        data={"kind": "keyframe", "shot_index": "1", "seq_num": "1"},
+    )
+    assert first.status_code == 201, first.text
+
+    gone = client.delete(
+        f"/api/v1/todos/{item_id}/images/1?kind=keyframe", headers=ingest)
+    assert gone.status_code == 200, gone.text
+
+    again = client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("kf.png", png, "image/png")},
+        data={"kind": "keyframe", "shot_index": "1", "seq_num": "1"},
+    )
+    assert again.status_code == 422, again.text
+    assert "sha256" in again.json()["detail"]
+
+    fresh = client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("kf.png", _png((30, 120, 30)), "image/png")},
+        data={"kind": "keyframe", "shot_index": "1", "seq_num": "1"},
+    )
+    assert fresh.status_code == 201, fresh.text

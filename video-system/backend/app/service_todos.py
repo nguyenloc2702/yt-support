@@ -1358,6 +1358,15 @@ class TodoService:
         images_dir.mkdir(parents=True, exist_ok=True)
         dest_path = images_dir / f"{kind}_{seq_num:04d}{ext}"
 
+        # Xoa ban cu KHAC duoi truoc khi ghi. Su co 2026-12-05: muse up lai
+        # keyframe shot 2 duoi dang .webp, nhung file .png cu van nam do.
+        # `get_uploaded_image_path` thu .png truoc nen moi noi doc (API, judge,
+        # assembler) deu tra ve ANH CU — anh moi khong bao gio duoc nhin thay.
+        # Mot (kind, seq) chi duoc co dung mot file.
+        for _old in images_dir.glob(f"{kind}_{seq_num:04d}.*"):
+            if _old.resolve() != dest_path.resolve():
+                _old.unlink(missing_ok=True)
+
         max_mb = int(RENDER_SPEC.get("limits", {}).get("max_keyframe_mb", 25))
         if raw_bytes is not None:
             if len(raw_bytes) > max_mb * 1024 * 1024:
@@ -1380,6 +1389,28 @@ class TodoService:
         width, height = self._probe_image_dims(dest_path)
         img_sha = sha256_file(dest_path)
         t = now()
+
+        # Chặn nộp lại đúng ảnh vừa bị bỏ. Su co 2026-12-05: keyframe shot 2 bị
+        # xoá vì vẽ sai (thùng phuy thay vì mảnh vỡ Skylab), muse up lại Y NGUYÊN
+        # bytes cũ. Không có luật này thì "vẽ lại từ ảnh thật" thành thao tác
+        # copy-paste, và cổng ảnh thật bị vô hiệu bằng một lần upload lại.
+        if kind == "keyframe" and not self.store.query_one(
+            "SELECT 1 FROM todo_images WHERE item_id=? AND kind=? AND seq_num=?",
+            (item_id, kind, int(seq_num)),
+        ):
+            prefix = f"items/{item_id}/images/{kind}_{int(seq_num):04d}"
+            old = self.store.query_one(
+                "SELECT id FROM assets WHERE sha256=? AND storage_key LIKE ? LIMIT 1",
+                (img_sha, prefix + "%"),
+            )
+            if old:
+                dest_path.unlink(missing_ok=True)
+                raise ValueError(
+                    "Ảnh này chính là bản đã bị bỏ trước đó (sha256 trùng). "
+                    "Mở ảnh reference rồi vẽ LẠI — nộp lại bản cũ không tính là "
+                    "đã sửa."
+                )
+
         ast_id = new_id("ast")
         storage_key = f"items/{item_id}/images/{dest_path.name}"
 
