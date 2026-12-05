@@ -1481,6 +1481,10 @@ class TodoService:
                         "UPDATE shots SET keyframe_asset_id=?, keyframe_hash=?, "
                         "keyframe_status='pending_review', "
                         "keyframe_command_hash=?, "
+                        # Ảnh mới thì phán quyết cũ (đỏ/xanh) hết hiệu lực.
+                        # Không xoá thì shot đã có keyframe + clip mới vẫn mang
+                        # 'red' từ lần gate trước và bị giao vẽ lại mãi.
+                        "board_status=NULL, "
                         "keyframe_uploaded_by=?, "
                         "keyframe_claimed_by=NULL, keyframe_claim_lease_until=NULL, "
                         "updated_at=? "
