@@ -282,7 +282,20 @@ class BoardService:
                 and self._keyframe_gate_active(item_id)
                 and not self._has_keyframe(item_id, index_num)):
             return "red"
+        # Lệnh gen đã đổi kể từ khi keyframe được vẽ ⇒ ảnh đó không còn là
+        # ảnh của lệnh hiện tại. Không hạ thì sửa prompt xong board vẫn xanh
+        # bằng một artefact do câu chữ cũ sinh ra.
+        if bs in {"green", "generated", "approved"} and self._keyframe_stale(shot):
+            return "red"
         return bs
+
+    @staticmethod
+    def _keyframe_stale(shot: dict) -> bool:
+        stored = str(shot.get("keyframe_command_hash") or "").strip()
+        prompt = shot.get("visual_prompt")
+        if not stored or prompt is None:
+            return False
+        return stored != contract.command_hash(str(prompt))
 
     def _keyframe_gate_active(self, item_id: str) -> bool:
         """Item này có dùng luồng keyframe không.
@@ -1686,7 +1699,8 @@ class BoardService:
         self._require_item(item_id)
         shots = self.store.query(
             "SELECT item_id, board_status, video_hash, grandfathered, index_num, "
-            "visual_prompt, priority, audio_start_sec, audio_end_sec FROM shots "
+            "visual_prompt, keyframe_command_hash, priority, audio_start_sec, "
+            "audio_end_sec FROM shots "
             "WHERE item_id=? AND status != 'superseded'",
             (item_id,),
         )

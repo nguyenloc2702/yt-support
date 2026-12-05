@@ -1369,6 +1369,16 @@ def _require_approved_keyframe(item_id: str, shot_indexes: list[int]) -> None:
                 "gen clip.",
                 "keyframe_required",
             )
+        # Lệnh gen đã đổi sau khi keyframe được vẽ: ảnh đó là ảnh của câu chữ
+        # cũ. Gen clip từ nó là nối một clip vào một khung hình không còn thuộc
+        # lệnh hiện tại.
+        if has_kf and contract.keyframe_is_stale(store, item_id, int(idx)):
+            raise ApiError(
+                409,
+                f"Keyframe shot {idx} được vẽ bằng một lệnh gen KHÁC lệnh đang "
+                "lưu. Vẽ lại keyframe theo lệnh hiện tại rồi mới gen clip.",
+                "keyframe_stale",
+            )
 
 
 @app.post("/api/v1/todos/{item_id}/videos")
@@ -2544,7 +2554,11 @@ async def patch_shot_prompt(item_id: str, shot_index: int, request: Request = No
                           {"shot_index": int(shot_index), "chars": len(prompt)})
     except Exception:
         pass
-    return contract.build(store, item_id, int(shot_index))
+    out = contract.build(store, item_id, int(shot_index))
+    # Sửa lệnh thì keyframe cũ không còn là keyframe của lệnh này. Nói ra ngay
+    # thay vì để board xanh bằng một ảnh do câu chữ cũ sinh ra.
+    out["keyframe_stale"] = contract.keyframe_is_stale(store, item_id, int(shot_index))
+    return out
 
 
 @app.post("/api/v1/blind-gate/tasks")

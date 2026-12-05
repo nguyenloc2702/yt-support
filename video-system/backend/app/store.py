@@ -865,6 +865,11 @@ _SHOT_MIGRATION_COLS = [
     # ảnh thật nào. Đây là thứ biến "trông có giống không" thành phép so hash.
     ("keyframe_character_hashes", "TEXT"),
     ("keyframe_reference_ids", "TEXT"),
+    # Hash của LỆNH GEN đã sinh ra keyframe hiện tại. Sửa `visual_prompt` mà
+    # ảnh cũ vẫn nằm đó nghĩa là artefact đang được bảo chứng bởi một lệnh
+    # khác với lệnh đã tạo ra nó — không ai thấy, và board vẫn báo xanh.
+    # NULL = ảnh cũ chưa có dấu vết, không kết luận.
+    ("keyframe_command_hash", "TEXT"),
     # Sửa kịch bản: hash câu chữ để biết đã đổi chưa, và cờ dirty để chặn
     # bước sau cho tới khi audio được dựng lại.
     ("narration_hash", "TEXT"),

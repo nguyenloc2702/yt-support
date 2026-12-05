@@ -331,3 +331,35 @@ def test_shot_without_a_row_blocks_an_artefact_that_claims_it(store):
             "must_show": ["a dragon doing a handstand"],
         }, "owner")
     assert e.value.code == "shot_missing"
+
+
+# --------------------------------------------------------------------------- #
+# sửa lệnh thì artefact cũ mất hiệu lực
+# --------------------------------------------------------------------------- #
+
+def test_editing_the_command_makes_the_keyframe_stale(store):
+    """Sửa prompt mà ảnh cũ vẫn được tính: artefact bảo chứng bằng câu chữ cũ."""
+    _shot(store)
+    _ref(store, 1, DRAGON_NOTES)
+    _keyframe(store)
+    store.execute(
+        "UPDATE shots SET keyframe_asset_id='ast_k1', keyframe_status='approved', "
+        "keyframe_command_hash=? WHERE item_id='itm_c' AND index_num=1",
+        (ct.command_hash(STYLE + BODY),),
+    )
+    assert ct.keyframe_is_stale(store, "itm_c", 1) is False
+
+    store.execute("UPDATE shots SET visual_prompt=? WHERE item_id='itm_c'",
+                  (STYLE + BODY + " Cold steel key light from the left.",))
+    assert ct.keyframe_is_stale(store, "itm_c", 1) is True
+
+
+def test_unknown_provenance_is_not_called_stale(store):
+    """Ảnh cũ chưa có dấu vết lệnh — không kết luận, đừng chặn oan."""
+    _shot(store)
+    _ref(store, 1, DRAGON_NOTES)
+    _keyframe(store)
+    store.execute(
+        "UPDATE shots SET keyframe_asset_id='ast_k1', keyframe_status='approved' "
+        "WHERE item_id='itm_c' AND index_num=1")
+    assert ct.keyframe_is_stale(store, "itm_c", 1) is False

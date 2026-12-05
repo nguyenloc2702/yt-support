@@ -1464,6 +1464,15 @@ class TodoService:
                     ),
                 )
             if kind == "keyframe" and target_shots:
+                from .service_contract import command_hash
+                cmd_row = conn.execute(
+                    "SELECT visual_prompt FROM shots WHERE item_id=? AND index_num=? "
+                    "AND status != 'superseded'", (item_id, int(target_shots[0]))
+                ).fetchone()
+                cmd_hash = command_hash(
+                    (cmd_row["visual_prompt"] if cmd_row and hasattr(cmd_row, "keys")
+                     else (cmd_row[0] if cmd_row else "")) or ""
+                )
                 for s_idx in target_shots:
                     # Upload ảnh MỞ một vòng duyệt mới: ảnh phải qua 2 phiếu
                     # approve thì muse mới được phép gen clip từ nó. Không đặt
@@ -1471,11 +1480,12 @@ class TodoService:
                     conn.execute(
                         "UPDATE shots SET keyframe_asset_id=?, keyframe_hash=?, "
                         "keyframe_status='pending_review', "
+                        "keyframe_command_hash=?, "
                         "keyframe_uploaded_by=?, "
                         "keyframe_claimed_by=NULL, keyframe_claim_lease_until=NULL, "
                         "updated_at=? "
                         "WHERE item_id=? AND index_num=? AND status != 'superseded'",
-                        (ast_id, img_sha, uploaded_by, t, item_id, int(s_idx)),
+                        (ast_id, img_sha, cmd_hash, uploaded_by, t, item_id, int(s_idx)),
                     )
                     # Keyframe MỚI thì clip cũ mất giá trị: nó được vẽ từ ảnh
                     # trước. Giữ lại là board báo xanh bằng một clip không còn

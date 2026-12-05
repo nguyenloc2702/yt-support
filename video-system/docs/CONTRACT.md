@@ -70,11 +70,20 @@ bản ghi, và lần gen sau sẽ nhận đúng câu cụt đó.
 |---|---|
 | `POST /blind-gate/tasks` | `422 shot_missing` nếu artefact khai `shot_index` mà không có hàng `shots`; `422 contract_invalid` nếu hợp đồng hỏng; `422 must_show_not_in_command` nếu `must_show` viết tay không có trong lệnh |
 | `GET /shots/next`, `work/next` | mỗi shot kèm khối `contract` để muse thấy trước khi vẽ |
-| `POST /todos/{id}/videos` | `409 keyframe_required` nếu shot có ảnh thật mà chưa có keyframe — clip sinh từ trí nhớ, không từ ảnh thật |
-| `POST /todos/{id}/images` | `prompt_used` chỉ thay `visual_prompt` nếu ứng viên qua đúng bộ kiểm hợp đồng và không làm mất mệnh đề (`adoptable`) |
-| `PATCH /todos/{id}/shots/{n}/prompt` | sửa lệnh, trả hợp đồng mới ngay trong phản hồi |
-| `GET /items/{id}/contract` | soi cả item: `invalid_shots`, `violation_codes` |
-| Board | `board_status = green` mà không còn keyframe đứng sau → hạ xuống `red` (chỉ với item có dùng luồng keyframe) |
+| `POST /todos/{id}/videos` | `409 keyframe_required` nếu shot có ảnh thật mà chưa có keyframe; `409 keyframe_stale` nếu keyframe được vẽ bằng lệnh khác lệnh đang lưu |
+| `POST /todos/{id}/images` | `prompt_used` chỉ thay `visual_prompt` nếu ứng viên qua đúng bộ kiểm hợp đồng và không làm mất mệnh đề (`adoptable`); upload keyframe mới xoá clip phủ đúng shot đó |
+| `PATCH /todos/{id}/shots/{n}/prompt` | sửa lệnh, trả hợp đồng mới + `keyframe_stale` ngay trong phản hồi |
+| `GET /items/{id}/contract` | soi cả item: `invalid_shots`, `violation_codes`, `warning_codes`, `omitted_facts` |
+| Board | `green` mà không còn keyframe đứng sau, hoặc keyframe được vẽ bằng lệnh khác → hạ `red` |
+
+## 5b. Dấu vết lệnh — `keyframe_command_hash`
+
+Lưu sha256 của `visual_prompt` tại lúc upload keyframe. Sửa lệnh mà ảnh cũ vẫn
+nằm đó nghĩa là artefact đang được bảo chứng bằng một câu chữ khác với câu chữ
+đã sinh ra nó — không ai thấy, board vẫn xanh, clip vẫn được gen tiếp.
+
+`NULL` = ảnh cũ chưa có dấu vết → **không** kết luận là stale (không chặn oan
+các job đang chạy).
 
 ## 6. `must_not_show` đọc từ chính lệnh
 

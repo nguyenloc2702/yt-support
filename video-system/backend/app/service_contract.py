@@ -238,6 +238,34 @@ def _conflicts_with_no_text(fact: str) -> bool:
 # shot của artefact
 # --------------------------------------------------------------------------- #
 
+def command_hash(command: str) -> str:
+    """Dấu vết của lệnh gen — để biết một artefact có còn thuộc lệnh hiện tại.
+
+    Không có nó thì sửa `visual_prompt` xong, ảnh cũ vẫn nằm nguyên, board vẫn
+    xanh, và artefact đang được bảo chứng bằng một lệnh khác với lệnh đã sinh
+    ra nó.
+    """
+    import hashlib
+
+    return hashlib.sha256(_norm(command).encode("utf-8")).hexdigest()
+
+
+def keyframe_is_stale(store, item_id: str, shot_index: int) -> bool:
+    """Keyframe hiện tại có được vẽ bằng lệnh đang lưu không."""
+    row = store.query_one(
+        "SELECT keyframe_command_hash, keyframe_asset_id FROM shots "
+        "WHERE item_id=? AND index_num=? AND status != 'superseded'",
+        (item_id, int(shot_index)),
+    )
+    if not row or not row.get("keyframe_asset_id"):
+        return False
+    stored = (row.get("keyframe_command_hash") or "").strip()
+    if not stored:
+        return False  # ảnh cũ, chưa có dấu vết — không kết luận
+    current = command_hash(_load_command(store, item_id, shot_index))
+    return stored != current
+
+
 def shot_index_for_artifact(store, item_id: str, kind: str,
                             seq: int) -> int | None:
     """Artefact này thuộc shot nào. None = không gắn shot / chưa có artefact.
