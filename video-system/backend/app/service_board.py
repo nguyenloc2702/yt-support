@@ -458,8 +458,9 @@ class BoardService:
         tức là sau khi đã vẽ xong một thứ bịa. Trả upfront để nó nhìn trước.
         """
         rows = self.store.query(
-            "SELECT seq_num,name,filename,license,license_url,author,source_url FROM todo_images "
-            "WHERE item_id=? AND kind='reference' AND shot_index=? ORDER BY seq_num",
+            "SELECT seq_num,name,filename,note,license,license_url,author,source_url "
+            "FROM todo_images WHERE item_id=? AND kind='reference' AND shot_index=? "
+            "ORDER BY seq_num",
             (item_id, int(shot_index)),
         )
         out: list[dict[str, Any]] = []
@@ -471,6 +472,10 @@ class BoardService:
                 "seq_num": seq,
                 "label": label or f"reference {seq}",
                 "url": f"/api/v1/todos/{item_id}/images/{seq}/file?kind=reference",
+                # Mô tả vật thật: đây là thứ prompt PHẢI nhắc và gate PHẢI chấm.
+                # Không có nó thì mỗi muse tự đoán hình khối, và judge không có
+                # căn cứ nào ngoài chữ trong thoại.
+                "facts": str(r.get("note") or "").strip() or None,
                 "license": r.get("license"),
                 "author": r.get("author"),
                 "source_url": r.get("source_url"),

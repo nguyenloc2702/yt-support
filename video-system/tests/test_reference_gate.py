@@ -201,3 +201,63 @@ def test_clip_on_rejected_keyframe_is_blocked(client, ingest, make_item_fn,
     )
     assert res.status_code == 409, res.text
     assert res.json()["code"] == "keyframe_rejected"
+
+
+def test_executed_prompt_becomes_the_recorded_command(client, ingest, make_item_fn,
+                                                     import_payload_factory, wav_file):
+    """Su co 2026-12-05: visual_prompt ghi 'nose cone', muse phai tu viet lai
+    thanh 'truncated cone'. Ban ghi van giu cau sai -> lan sau ve sai lai."""
+    item_id = make_item_fn("prompt-converge")
+    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
+    payload["audio"]["file_path"] = str(wav_file(8.0))
+    assert client.post(f"/api/v1/items/{item_id}/shots/import",
+                       headers=ingest, json=payload).status_code == 201
+
+    from backend.app.config import STYLE_LOCK
+    block = str(STYLE_LOCK.get("style_block") or "").strip()
+    better = (f"{block} A blunt truncated cone with a flat docking hatch on top "
+              "and small round side windows low on the body, NOT a pointed nose cone.")
+
+    res = client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("kf.png", _png((40, 80, 120)), "image/png")},
+        data={"kind": "keyframe", "shot_index": "1", "seq_num": "1",
+              "prompt_used": better},
+    )
+    assert res.status_code == 201, res.text
+    assert res.json().get("prompt_adopted", {}).get("adopted") is True
+
+    from backend.app.main import store as app_store
+    row = app_store.query_one(
+        "SELECT visual_prompt FROM shots WHERE item_id=? AND index_num=1", (item_id,))
+    assert "truncated cone" in row["visual_prompt"]
+    assert "pointed nose cone" not in row["visual_prompt"].replace("NOT a pointed nose cone", "")
+
+
+def test_prompt_without_style_block_does_not_overwrite_command(client, ingest,
+                                                              make_item_fn,
+                                                              import_payload_factory,
+                                                              wav_file):
+    item_id = make_item_fn("prompt-no-overwrite")
+    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
+    payload["audio"]["file_path"] = str(wav_file(8.0))
+    assert client.post(f"/api/v1/items/{item_id}/shots/import",
+                       headers=ingest, json=payload).status_code == 201
+
+    from backend.app.main import store as app_store
+    before = app_store.query_one(
+        "SELECT visual_prompt FROM shots WHERE item_id=? AND index_num=1",
+        (item_id,))["visual_prompt"]
+
+    client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("kf.png", _png((9, 9, 9)), "image/png")},
+        data={"kind": "keyframe", "shot_index": "1", "seq_num": "1",
+              "prompt_used": "a random unrelated photo of a cat sitting on a mat"},
+    )
+    after = app_store.query_one(
+        "SELECT visual_prompt FROM shots WHERE item_id=? AND index_num=1",
+        (item_id,))["visual_prompt"]
+    assert after == before

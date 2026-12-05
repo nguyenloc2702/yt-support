@@ -48,7 +48,7 @@ from .service_script_gate import submit_script_review as gate_submit_script_revi
 from .service_short_watchdog import find_stuck as short_find_stuck
 from .service_short_watchdog import start_watchdog_scheduler
 from .auth import SESSION_COOKIE, SESSION_TTL_SEC, Auth, bind_store, webauth
-from .config import db_path, data_dir, RENDER_SPEC, AUDIO_CONFIG, REPO_ROOT
+from .config import db_path, data_dir, RENDER_SPEC, AUDIO_CONFIG, REPO_ROOT, STYLE_LOCK
 from .pipeline_en.script_generator_en import llm_status
 from .providers import AdapterNotConfigured, registry
 from .schemas import (AudioRegenerateRequest, BatchCreate, BgmTrackSubmitJson,
@@ -1004,6 +1004,48 @@ def collect_todo_references(
         raise HTTPException(422, f"failed to collect script references: {e}")
 
 
+def _adopt_used_prompt(item_id: str, shot_index: int | None,
+                       prompt_used: str | None, actor: str) -> dict | None:
+    """Prompt ĐÃ sinh ra ảnh phải trở thành lệnh của bản ghi.
+
+    Su co 2026-12-05: `shots.visual_prompt` của shot 1 ghi "distinctive nose cone
+    and trunk, empty cockpit with two empty seats visible through the window" —
+    đúng hai câu đã đẻ ra nón nhọn và cửa sổ lớn khoét thân. Muse đã tự viết lại
+    thành 1.077 ký tự tả nón cụt + nắp docking + cửa sổ tròn nhỏ, ảnh ra đúng
+    hơn hẳn — nhưng bản ghi vẫn giữ câu sai. Lần sau ai đọc `visual_prompt` lại
+    vẽ sai y như cũ, và không ai biết vì sao lần trước đúng.
+
+    Nên: prompt thực thi thắng. Lệnh và việc làm phải là một.
+    """
+    if shot_index is None or not prompt_used:
+        return None
+    used = " ".join(str(prompt_used).split())
+    if len(used) < 40:
+        return None
+    block = str((STYLE_LOCK or {}).get("style_block") or "").strip()
+    if block and block.split(",")[0].strip().lower() not in used.lower():
+        # Không phải prompt của job này — không được ghi đè lệnh bằng rác.
+        return None
+    row = store.query_one(
+        "SELECT id, visual_prompt FROM shots WHERE item_id=? AND index_num=? "
+        "AND status != 'superseded'", (item_id, int(shot_index)))
+    if not row:
+        return None
+    before = " ".join(str(row.get("visual_prompt") or "").split())
+    if before == used:
+        return None
+    store.execute("UPDATE shots SET visual_prompt=?, updated_at=? WHERE id=?",
+                  (used, __import__("time").time(), row["id"]))
+    try:
+        items_event = todos.items.event
+        items_event(item_id, None, "shot.prompt_adopted", actor,
+                    {"shot_index": int(shot_index),
+                     "before_chars": len(before), "after_chars": len(used)})
+    except Exception:
+        pass
+    return {"adopted": True, "before_chars": len(before), "after_chars": len(used)}
+
+
 def _check_keyframe_characters(item_id: str, shot_index: int | None,
                                declared: list[str] | None) -> dict[str, str]:
     """Keyframe phải khai báo ĐÚNG dàn nhân vật mà shot yêu cầu.
@@ -1175,6 +1217,12 @@ async def submit_todo_image(item_id: str, request: Request):
             "UPDATE shots SET keyframe_character_hashes=? WHERE item_id=? "
             "AND index_num=? AND status != 'superseded'",
             (json.dumps(char_hashes), item_id, int(shot_index)))
+    # Prompt thực thi thắng prompt cũ — lệnh gen và việc làm phải khớp nhau.
+    if kind == "keyframe":
+        adopted = await run_in_threadpool(
+            _adopt_used_prompt, item_id, shot_index, prompt_used, uploader)
+        if adopted:
+            res["prompt_adopted"] = adopted
     return await run_in_threadpool(_idempotent, request, res, 201)
 
 
