@@ -327,6 +327,38 @@ def reference_info(store, task_id: str, index: int) -> dict[str, Any]:
     return {"item_id": row["item_id"], "seq": int(ref_ids[index])}
 
 
+def _reject_keyframe(store, row: dict[str, Any]) -> None:
+    """Gate mù FAIL thì keyframe không còn là "đã duyệt".
+
+    Su co 2026-12-05: gate cho keyframe shot 1 **0 điểm**, nhưng
+    `shots.keyframe_status` vẫn là `approved` vì duyệt keyframe chạy bằng một
+    đường phiếu cũ (2 approve) tách rời gate mù. Kết quả: cổng 95 không có
+    răng — nó chỉ tạo ra báo cáo, còn pipeline vẫn đi tiếp.
+
+    Chỉ hạ, không bao giờ nâng. Gate pass không tự duyệt; duyệt vẫn là việc
+    của người.
+    """
+    if row.get("artifact_kind") != "keyframe":
+        return
+    img = store.query_one(
+        "SELECT shot_index FROM todo_images WHERE item_id=? AND kind='keyframe' AND seq_num=?",
+        (row["item_id"], int(row["artifact_seq"])),
+    )
+    shot_index = img["shot_index"] if img else int(row["artifact_seq"])
+    if shot_index is None:
+        return
+    t = time.time()
+    store.execute(
+        "UPDATE shots SET keyframe_status='rejected', updated_at=? "
+        "WHERE item_id=? AND index_num=? AND status != 'superseded'",
+        (t, row["item_id"], int(shot_index)),
+    )
+    store.execute(
+        "UPDATE keyframe_reviews SET stale=1 WHERE item_id=? AND shot_index=? AND stale=0",
+        (row["item_id"], int(shot_index)),
+    )
+
+
 def _recompute(store, task_id: str) -> None:
     row = store.query_one("SELECT * FROM blind_gate_tasks WHERE task_id=?", (task_id,))
     if not row or row["status"] != "open":
@@ -354,6 +386,8 @@ def _recompute(store, task_id: str) -> None:
         "WHERE task_id=? AND status='open'",
         (status, final, verdict, task_id),
     )
+    if verdict == "fail":
+        _reject_keyframe(store, row)
 
 
 def submit_score(store, task_id: str, judge: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -409,6 +443,11 @@ def submit_score(store, task_id: str, judge: str, body: dict[str, Any]) -> dict[
             1 if hard_fail else 0, reason or None, total, verdict, evidence, time.time(),
         ),
     )
+    # Hard fail là tuyệt đối, không phải chuyện trung bình cộng: một judge nói
+    # "vẽ sai vật thật" là đủ để keyframe mất trạng thái đã duyệt, không cần chờ
+    # đủ 3 phiếu. Chờ đủ phiếu thì pipeline đã kịp ráp bằng ảnh sai.
+    if hard_fail:
+        _reject_keyframe(store, row)
     _recompute(store, task_id)
     task = store.query_one("SELECT * FROM blind_gate_tasks WHERE task_id=?", (task_id,))
     count = store.query_one(
@@ -485,6 +524,8 @@ def close_task(store, task_id: str, verdict: str, actor: str) -> dict[str, Any]:
         "UPDATE blind_gate_tasks SET status=?, final_score=?, final_verdict=? WHERE task_id=?",
         ("passed" if verdict == "pass" else "failed", final, verdict, task_id),
     )
+    if verdict == "fail":
+        _reject_keyframe(store, row)
     res = result(store, task_id)
     res["closed_by"] = actor
     return res

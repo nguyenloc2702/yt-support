@@ -240,3 +240,73 @@ def test_keyframe_task_has_no_anchor(store):
     assert "keyframe_url" not in payload
     with pytest.raises(bg.GateError):
         bg.keyframe_info(store, tid)
+
+
+def test_failed_gate_rejects_the_keyframe(store):
+    """Gate 0 điểm mà keyframe vẫn 'approved' thì cổng 95 không có răng."""
+    _seed_shot_with_refs(store)
+    store.execute("INSERT INTO shots (id,item_id,index_num,status,keyframe_status) "
+                  "VALUES ('s1','itm_test',1,'pending','approved')")
+    task = bg.create_task(store, {
+        "item_id": "itm_test", "artifact_kind": "keyframe", "artifact_seq": 1,
+        "narration": "The capsule goes up empty.", "reference_ids": [101],
+    }, "owner")
+    tid = task["task_id"]
+    body = _score(99)
+    body.update({"hard_fail": True, "hard_fail_reason": "invented capsule"})
+    bg.submit_score(store, tid, "muse-31", body)
+
+    row = store.query_one(
+        "SELECT keyframe_status FROM shots WHERE item_id='itm_test' AND index_num=1")
+    assert row["keyframe_status"] == "rejected"
+
+
+def test_passing_gate_does_not_auto_approve(store):
+    _seed_shot_with_refs(store)
+    store.execute("INSERT INTO shots (id,item_id,index_num,status,keyframe_status) "
+                  "VALUES ('s1','itm_test',1,'pending','pending_review')")
+    task = bg.create_task(store, {
+        "item_id": "itm_test", "artifact_kind": "keyframe", "artifact_seq": 1,
+        "narration": "The capsule goes up empty.", "reference_ids": [101],
+    }, "owner")
+    tid = task["task_id"]
+    for i, who in enumerate(("muse-41", "muse-42", "muse-43")):
+        bg.submit_score(store, tid, who, _score(98))
+    row = store.query_one(
+        "SELECT keyframe_status FROM shots WHERE item_id='itm_test' AND index_num=1")
+    assert row["keyframe_status"] == "pending_review"
+
+
+def test_failed_gate_rejects_the_keyframe(store):
+    """Gate 0 điểm mà keyframe vẫn 'approved' thì cổng 95 không có răng."""
+    _seed_shot_with_refs(store)
+    store.execute("INSERT INTO shots (id,item_id,index_num,status,keyframe_status) "
+                  "VALUES ('s1','itm_test',1,'pending','approved')")
+    task = bg.create_task(store, {
+        "item_id": "itm_test", "artifact_kind": "keyframe", "artifact_seq": 1,
+        "narration": "The capsule goes up empty.", "reference_ids": [101],
+    }, "owner")
+    tid = task["task_id"]
+    body = _score(99)
+    body.update({"hard_fail": True, "hard_fail_reason": "invented capsule"})
+    bg.submit_score(store, tid, "muse-31", body)
+
+    row = store.query_one(
+        "SELECT keyframe_status FROM shots WHERE item_id='itm_test' AND index_num=1")
+    assert row["keyframe_status"] == "rejected"
+
+
+def test_passing_gate_does_not_auto_approve(store):
+    _seed_shot_with_refs(store)
+    store.execute("INSERT INTO shots (id,item_id,index_num,status,keyframe_status) "
+                  "VALUES ('s1','itm_test',1,'pending','pending_review')")
+    task = bg.create_task(store, {
+        "item_id": "itm_test", "artifact_kind": "keyframe", "artifact_seq": 1,
+        "narration": "The capsule goes up empty.", "reference_ids": [101],
+    }, "owner")
+    tid = task["task_id"]
+    for i, who in enumerate(("muse-41", "muse-42", "muse-43")):
+        bg.submit_score(store, tid, who, _score(98))
+    row = store.query_one(
+        "SELECT keyframe_status FROM shots WHERE item_id='itm_test' AND index_num=1")
+    assert row["keyframe_status"] == "pending_review"
