@@ -210,3 +210,55 @@ def test_dispatch_does_not_hand_back_own_keyframe(client, ingest, admin,
                        headers=admin).json()
     assert other["reason"] == "keyframe_review"
     assert other["shot"]["index"] == 1
+
+
+def test_dispatch_stops_offering_a_keyframe_the_caller_already_voted_on(
+    client, ingest, job_with_keyframe, monkeypatch
+):
+    """Su cố 2026-12-05: muse-01 bỏ phiếu xong vẫn được giao lại chính ảnh đó.
+
+    Cổng cần 2 người khác nhau. Người đã bỏ phiếu mà còn nằm trong hàng chờ
+    thì vừa ăn 409, vừa giữ `keyframe_claim` khiến người thứ hai không nhận được
+    việc — pilot treo ở `pending_review` hàng giờ dù 8 muse đang rảnh.
+    """
+    monkeypatch.setenv("KEYFRAME_APPROVALS_NEEDED", "2")
+    reviewer = {"Authorization": "Bearer test-reviewer"}
+    url = f"/api/v1/todos/{job_with_keyframe}/shots/1/keyframe-reviews"
+    assert client.post(url, headers=reviewer,
+                       json={"verdict": "approve"}).status_code == 200
+
+    body = client.get(f"/api/v1/todos/{job_with_keyframe}/shots/next",
+                      headers=reviewer).json()
+    assert not (body["reason"] == "keyframe_review"
+                and (body.get("shot") or {}).get("index") == 1), body
+
+    # người thứ ba (không vẽ, chưa bỏ phiếu) vẫn nhận được việc chấm
+    other = client.get(f"/api/v1/todos/{job_with_keyframe}/shots/next",
+                       headers={"Authorization": "Bearer test-admin"}).json()
+    assert other["reason"] == "keyframe_review", other
+
+
+def test_dispatch_stops_offering_a_keyframe_the_caller_already_voted_on(
+    client, ingest, job_with_keyframe, monkeypatch
+):
+    """Su cố 2026-12-05: muse-01 bỏ phiếu xong vẫn được giao lại chính ảnh đó.
+
+    Cổng cần 2 người khác nhau. Người đã bỏ phiếu mà còn nằm trong hàng chờ
+    thì vừa ăn 409, vừa giữ `keyframe_claim` khiến người thứ hai không nhận được
+    việc — pilot treo ở `pending_review` hàng giờ dù 8 muse đang rảnh.
+    """
+    monkeypatch.setenv("KEYFRAME_APPROVALS_NEEDED", "2")
+    reviewer = {"Authorization": "Bearer test-reviewer"}
+    url = f"/api/v1/todos/{job_with_keyframe}/shots/1/keyframe-reviews"
+    assert client.post(url, headers=reviewer,
+                       json={"verdict": "approve"}).status_code == 200
+
+    body = client.get(f"/api/v1/todos/{job_with_keyframe}/shots/next",
+                      headers=reviewer).json()
+    assert not (body["reason"] == "keyframe_review"
+                and (body.get("shot") or {}).get("index") == 1), body
+
+    # người thứ ba (không vẽ, chưa bỏ phiếu) vẫn nhận được việc chấm
+    other = client.get(f"/api/v1/todos/{job_with_keyframe}/shots/next",
+                       headers={"Authorization": "Bearer test-admin"}).json()
+    assert other["reason"] == "keyframe_review", other

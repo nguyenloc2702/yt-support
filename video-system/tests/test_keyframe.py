@@ -495,3 +495,47 @@ def test_unknown_shot_is_404(store_fixture):
 
     assert err.value.status_code == 404
     assert err.value.code == "shot_not_found"
+
+
+# 13 — phiếu cũ không được chặn ảnh mới, và không được tính cho ảnh mới ----
+
+
+def test_redrawn_keyframe_at_same_round_can_be_reviewed_again(
+    store_fixture, two_votes
+):
+    """Sự cố 2026-12-05 (fbk_c8689e04e3ae): vẽ lại ảnh nhưng vòng giữ nguyên.
+
+    `mark_uploaded` đánh stale phiếu của ảnh cũ, nhưng phép kiểm trùng cũ chỉ
+    so (vòng, người chấm) nên muse từng bỏ phiếu vòng đó ăn 409
+    `already_reviewed` — ảnh mới không ai chấm được, shot treo vĩnh viễn.
+    """
+    item_id, _ = _seed(store_fixture, status="pending_review", keyframe_hash=HASH_1)
+    _approve(store_fixture, item_id, "muse-a")          # phiếu cho ảnh 1
+    _upload(store_fixture, item_id, HASH_2)            # vẽ lại, cùng vòng 1
+
+    out = _approve(store_fixture, item_id, "muse-a")    # phải bỏ phiếu được
+    assert out["shot"]["keyframe_status"] in {"pending_review", "approved"}
+    assert _review_count(store_fixture, item_id) == 2
+
+
+def test_same_reviewer_cannot_vote_twice_on_the_same_image(
+    store_fixture, two_votes
+):
+    item_id, _ = _seed(store_fixture, status="pending_review", keyframe_hash=HASH_1)
+    _approve(store_fixture, item_id, "muse-a")
+
+    with pytest.raises(gate.KeyframeGateError) as err:
+        _approve(store_fixture, item_id, "muse-a")
+    assert err.value.status_code == 409
+    assert err.value.code == "already_reviewed"
+
+
+def test_old_vote_for_a_previous_image_does_not_close_the_gate(
+    store_fixture, two_votes
+):
+    """Phiếu của ảnh cũ không được tính cho ảnh mới, dù cùng vòng."""
+    item_id, _ = _seed(store_fixture, status="pending_review", keyframe_hash=HASH_1)
+    _approve(store_fixture, item_id, "muse-a")
+    _upload(store_fixture, item_id, HASH_2)
+
+    assert gate.summary(store_fixture, item_id, IDX)["approvals"] == 0

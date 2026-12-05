@@ -340,25 +340,31 @@ def submit_review(
                 "gate_closed",
             )
 
-        dup = conn.execute(
-            "SELECT 1 FROM keyframe_reviews WHERE item_id=? AND shot_index=? "
-            "AND keyframe_round=? AND reviewer=?",
-            (item_id, shot_index, version, who),
-        ).fetchone()
-        if dup:
-            raise KeyframeGateError(
-                409,
-                f"'{who}' already reviewed keyframe round {version} of shot "
-                f"{shot_index}.",
-                "already_reviewed",
-            )
-
         kf_hash = _text(current.get("keyframe_hash"))
         if not kf_hash:
             raise KeyframeGateError(
                 409,
                 f"Shot {shot_index} has no keyframe_hash to bind a review to.",
                 "no_keyframe",
+            )
+
+        # Phiếu cũ chỉ chặn được CHÍNH ảnh nó đã chấm. Sự cố 2026-12-05 (muse-01
+        # báo qua fbk_c8689e04e3ae): shot 1 vẽ lại, `keyframe_round` bị đưa về
+        # 0/1 trong khi hàng `keyframe_reviews` của vòng 1 vẫn còn, nên mọi muse
+        # từng bỏ phiếu vòng 1 đều ăn 409 `already_reviewed` — ảnh mới không ai
+        # chấm được, board treo ở `pending_review` vĩnh viễn.
+        # Khoá đúng phải là (vòng, người chấm, ẢNH), không phải (vòng, người chấm).
+        dup = conn.execute(
+            "SELECT 1 FROM keyframe_reviews WHERE item_id=? AND shot_index=? "
+            "AND keyframe_round=? AND reviewer=? AND keyframe_hash=?",
+            (item_id, shot_index, version, who, kf_hash),
+        ).fetchone()
+        if dup:
+            raise KeyframeGateError(
+                409,
+                f"'{who}' already reviewed this exact keyframe of shot "
+                f"{shot_index} (round {version}).",
+                "already_reviewed",
             )
 
         if verdict == "approve":

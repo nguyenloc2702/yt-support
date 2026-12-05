@@ -848,7 +848,17 @@ class BoardService:
                     elif kf == "pending_review":
                         # Không giao lại chính ảnh mình vừa vẽ: chấm sẽ ăn 403
                         # self_review, phí một lượt gọi của muse.
-                        if (s.get("keyframe_uploaded_by") or "") != caller:
+                        #
+                        # Cũng không giao lại ảnh mình ĐÃ bỏ phiếu. Su cố
+                        # 2026-12-05: muse-01 giữ `keyframe_claim` cả 3 shot của
+                        # pilot, bỏ phiếu shot 1 xong vẫn được giao lại chính
+                        # shot đó (ăn 409), trong khi 8 muse khác nhận `no_work`
+                        # vì lease chưa nhả. Cổng cần HAI người khác nhau, nên
+                        # người đã bỏ phiếu phải rời khỏi hàng chờ ngay.
+                        if ((s.get("keyframe_uploaded_by") or "") != caller
+                                and not self._keyframe_voted_by(
+                                    item_id, s["index_num"],
+                                    s.get("keyframe_hash"), caller)):
                             buckets["keyframe_review"].append(s)
                     else:  # missing | rejected ⇒ phải vẽ (lại)
                         buckets["needs_keyframe"].append(s)
@@ -1155,12 +1165,36 @@ class BoardService:
         idx = shot.get("index_num") or shot.get("index")
         if idx is None:
             return False
-        row = self.store.query_one(
-            "SELECT COUNT(DISTINCT reviewer) AS c FROM keyframe_reviews "
-            "WHERE item_id=? AND shot_index=? AND keyframe_round=? "
-            "AND verdict='approve' AND stale=0",
-            (item_id, int(idx), int(shot.get("keyframe_round") or 1)))
+        sql = ("SELECT COUNT(DISTINCT reviewer) AS c FROM keyframe_reviews "
+               "WHERE item_id=? AND shot_index=? AND keyframe_round=? "
+               "AND verdict='approve' AND stale=0")
+        params: tuple = (item_id, int(idx), int(shot.get("keyframe_round") or 1))
+        # Phiếu phải thuộc về CHÍNH ảnh đang đứng trên shot. `mark_uploaded` đã
+        # đánh stale phiếu của ảnh khác, nhưng cột hash là ràng buộc cứng: một
+        # vòng bị reset số mà không stale hết thì phiếu cũ không được tính.
+        if shot.get("keyframe_hash"):
+            sql += " AND keyframe_hash=?"
+            params += (str(shot["keyframe_hash"]),)
+        row = self.store.query_one(sql, params)
         return int((row or {}).get("c") or 0) >= keyframe_gate.approvals_needed()
+
+    def _keyframe_voted_by(self, item_id: str, shot_index: int,
+                           kf_hash: str | None, caller: str) -> bool:
+        """Người này đã bỏ phiếu cho CHÍNH ảnh đang chờ chưa.
+
+        Cổng keyframe cần `approvals_needed()` người khác nhau. Một người đã bỏ
+        phiếu rồi mà vẫn được giao lại thì chỉ tạo vòng lặp 409 và — tệ hơn —
+        giữ `keyframe_claim` khiến người thứ hai không bao giờ nhận được việc.
+        """
+        if not caller:
+            return False
+        sql = ("SELECT 1 FROM keyframe_reviews WHERE item_id=? AND shot_index=? "
+               "AND reviewer=? AND stale=0")
+        params: tuple = (item_id, int(shot_index), caller)
+        if kf_hash:
+            sql += " AND keyframe_hash=?"
+            params += (str(kf_hash),)
+        return self.store.query_one(sql + " LIMIT 1", params) is not None
 
     def _try_keyframe_claim(self, shot: dict, caller: str) -> float | None:
         """CAS giữ chỗ việc VẼ / DUYỆT keyframe."""
