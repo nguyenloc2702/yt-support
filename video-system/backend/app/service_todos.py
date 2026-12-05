@@ -1636,6 +1636,21 @@ class TodoService:
             "UPDATE items SET uploaded_images_count=?, updated_at=? WHERE id=?",
             (len(images), now(), item_id),
         )
+        # Cổng mù mở task cho artefact này thì task phải chết cùng nó. Không dọn
+        # thì `next_task` phát một task trỏ vào ảnh không còn trên đĩa, và vì
+        # việc chấm được ưu tiên trước việc gen, cả dàn muse đứng im chấm một
+        # tấm ảnh đã bị xoá (su co 2026-12-06, shot 1). Store tối giản trong test
+        # có thể chưa dựng bảng này — kiểm trước, đừng để lỗi schema làm hỏng
+        # một thao tác xoá.
+        if self.store.query_one(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='blind_gate_tasks'"
+        ):
+            self.store.execute(
+                "UPDATE blind_gate_tasks SET status='void' WHERE item_id=? "
+                "AND artifact_kind=? AND artifact_seq=? AND status='open'",
+                (item_id, kind, int(seq_num)),
+            )
         self.items.event(
             item_id, None, "todo.image_deleted", actor,
             {"kind": kind, "seq_num": int(seq_num)},

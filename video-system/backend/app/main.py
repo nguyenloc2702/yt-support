@@ -1364,6 +1364,29 @@ def _auto_gate_keyframe(item_id: str, shot_index: int | None,
     if shot_index is None or seq_num is None:
         return None
     try:
+        # Một ảnh, một task. Nộp lại Y NGUYÊN bytes (muse retry sau lỗi mạng)
+        # mà mở task mới thì 3 judge chấm lại một tấm ảnh đã có phiếu — judge
+        # thật đã bắt được chuyện này ("same artifact bytes as bgt_…, already
+        # judged in this run"). Còn nếu ảnh ĐÃ ĐỔI sau khi task mở thì task cũ
+        # đang giữ phiếu cho một tấm ảnh khác: phải void, không được để phiếu
+        # cũ đóng cổng cho ảnh mới.
+        blind_gate._ensure(store)
+        img = store.query_one(
+            "SELECT sha256 FROM todo_images WHERE item_id=? AND kind='keyframe' "
+            "AND seq_num=?", (item_id, int(seq_num)))
+        img_sha = str((img or {}).get("sha256") or "")
+        open_tasks = store.query(
+            "SELECT task_id, artifact_sha FROM blind_gate_tasks WHERE item_id=? "
+            "AND artifact_kind='keyframe' AND artifact_seq=? AND status='open' "
+            "ORDER BY created_at DESC", (item_id, int(seq_num)))
+        for old in open_tasks:
+            if str(old.get("artifact_sha") or "") != img_sha:
+                store.execute(
+                    "UPDATE blind_gate_tasks SET status='void' WHERE task_id=? "
+                    "AND status='open'", (old["task_id"],))
+        if open_tasks and str(open_tasks[0].get("artifact_sha") or "") == img_sha:
+            return {"task_id": open_tasks[0]["task_id"], "reused": True}
+
         shot = store.query_one(
             "SELECT narration, on_screen_text, audio_start_sec, audio_end_sec "
             "FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",

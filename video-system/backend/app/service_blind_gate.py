@@ -121,6 +121,11 @@ def _ensure(store) -> None:
                       (PASS_THRESHOLD,))
     if "anchor_seq" not in cols:
         store.execute("ALTER TABLE blind_gate_tasks ADD COLUMN anchor_seq INTEGER")
+    # Dấu vân tay của artefact lúc mở task. Có nó mới biết một task `open` đang
+    # giữ phiếu cho CHÍNH tấm ảnh hiện tại hay cho tấm trước đó: nộp lại y nguyên
+    # bytes thì dùng lại task (đỡ 3 lượt judge), vẽ lại thì task cũ phải void.
+    if "artifact_sha" not in cols:
+        store.execute("ALTER TABLE blind_gate_tasks ADD COLUMN artifact_sha TEXT")
 
 
 def _loads(value: str | None) -> list[str]:
@@ -238,11 +243,17 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
     threshold = THUMBNAIL_PASS if is_thumb else PASS_THRESHOLD
     task_id = "bgt_" + uuid.uuid4().hex[:12]
     now = time.time()
+    artifact_sha = None
+    if kind == "keyframe":
+        row = store.query_one(
+            "SELECT sha256 FROM todo_images WHERE item_id=? AND kind='keyframe' "
+            "AND seq_num=?", (item_id, seq))
+        artifact_sha = (row or {}).get("sha256")
     store.execute(
         "INSERT INTO blind_gate_tasks (task_id,item_id,artifact_kind,artifact_seq,generator,"
         "narration,must_show_json,must_not_show_json,on_screen_text,duration_sec,rubric,"
         "need_judges,status,final_score,final_verdict,created_by,created_at,reference_ids_json,"
-        "threshold,anchor_seq) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "threshold,anchor_seq,artifact_sha) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             task_id, item_id, kind, seq,
             str(body.get("generator") or "").strip() or None,
@@ -253,6 +264,7 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
             float(body.get("duration_sec") or 0) or None,
             rubric_name, DEFAULT_JUDGES, "open", None, None, creator, now,
             json.dumps(ref_ids) if ref_ids else None, threshold, anchor_seq,
+            artifact_sha,
         ),
     )
     return result(store, task_id)

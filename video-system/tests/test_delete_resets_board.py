@@ -168,3 +168,46 @@ def test_repair_orphans_dry_run_then_reset(tmp_path):
     assert s1["board_status"] is None
     assert s2["keyframe_status"] is None
     assert s2["keyframe_asset_id"] is None
+
+
+def test_deleting_the_keyframe_voids_its_blind_gate_task(tmp_path):
+    """Xoá keyframe thì task chấm mù của nó phải chết theo.
+
+    Su co 2026-12-06: shot 1 được nộp keyframe, cổng mù tự mở task, rồi keyframe
+    bị xoá vì vẽ sai. Task vẫn `status='open'`, nên `work/next` phát nó cho từng
+    muse — và vì việc chấm được ưu tiên trước việc gen, cả dàn đứng im chấm một
+    tấm ảnh không còn trên đĩa.
+    """
+    from backend.app import service_blind_gate as bg
+    from backend.app.config import STYLE_LOCK
+
+    store, _items, todos = _env(tmp_path)
+    item_id = _item(store)
+    _shot(
+        store, item_id,
+        keyframe_asset_id="ast_kf",
+        keyframe_hash="k" * 64,
+        # Cổng mù từ chối mở task cho shot có lệnh gen hỏng — dựng lệnh hợp lệ.
+        visual_prompt=f"{STYLE_LOCK['style_block']} Medium shot of a round hatch.",
+    )
+    store.execute(
+        "INSERT INTO todo_images (id,item_id,kind,seq_num,shot_index,"
+        "image_asset_id,sha256,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        ("img_kf", item_id, "keyframe", 1, 1, "ast_kf", "k" * 64, 1.0, 1.0),
+    )
+    task = bg.create_task(store, {
+        "item_id": item_id,
+        "artifact_kind": "keyframe",
+        "artifact_seq": 1,
+        "generator": "muse-01",
+        "narration": "Get in the lifeboat.",
+        "must_show": ["a round hatch"],
+    }, "owner")
+    assert bg.next_task(store, "muse-02")["task"]["task_id"] == task["task_id"]
+
+    todos.delete_image(item_id, 1, kind="keyframe")
+
+    assert bg.next_task(store, "muse-02")["task"] is None
+    row = store.query_one(
+        "SELECT status FROM blind_gate_tasks WHERE task_id=?", (task["task_id"],))
+    assert row["status"] == "void"

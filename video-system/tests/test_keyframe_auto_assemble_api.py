@@ -262,3 +262,103 @@ def test_dispatch_stops_offering_a_keyframe_the_caller_already_voted_on(
     other = client.get(f"/api/v1/todos/{job_with_keyframe}/shots/next",
                        headers={"Authorization": "Bearer test-admin"}).json()
     assert other["reason"] == "keyframe_review", other
+
+
+def _valid_prompt(client, item_id, admin):
+    """Shot phải có lệnh gen hợp lệ thì cổng mù mới chịu mở task."""
+    from backend.app.config import STYLE_LOCK
+    r = client.patch(f"/api/v1/todos/{item_id}/shots/1/prompt", headers=admin,
+                     json={"visual_prompt": f"{STYLE_LOCK['style_block']} "
+                                            "Medium shot of a round hatch."})
+    assert r.status_code == 200, r.text
+
+
+def _upload_kf(client, ingest, item_id, path):
+    with open(path, "rb") as fh:
+        return client.post(f"/api/v1/todos/{item_id}/images", headers=ingest,
+                           files={"file": (path.name, fh, "image/png")},
+                           data={"kind": "keyframe", "shot_index": "1"})
+
+
+def _open_tasks(store, item_id):
+    return store.query(
+        "SELECT task_id FROM blind_gate_tasks WHERE item_id=? "
+        "AND artifact_kind='keyframe' AND status='open' ORDER BY created_at",
+        (item_id,))
+
+
+def _valid_prompt(client, item_id, admin):
+    """Shot phải có lệnh gen hợp lệ thì cổng mù mới chịu mở task."""
+    from backend.app.config import STYLE_LOCK
+    r = client.patch(f"/api/v1/todos/{item_id}/shots/1/prompt", headers=admin,
+                     json={"visual_prompt": f"{STYLE_LOCK['style_block']} "
+                                            "Medium shot of a round hatch."})
+    assert r.status_code == 200, r.text
+
+
+def _upload_kf(client, ingest, item_id, path):
+    with open(path, "rb") as fh:
+        return client.post(f"/api/v1/todos/{item_id}/images", headers=ingest,
+                           files={"file": (path.name, fh, "image/png")},
+                           data={"kind": "keyframe", "shot_index": "1"})
+
+
+def _open_tasks(store, item_id):
+    return store.query(
+        "SELECT task_id FROM blind_gate_tasks WHERE item_id=? "
+        "AND artifact_kind='keyframe' AND status='open' ORDER BY created_at",
+        (item_id,))
+
+
+def test_reuploading_the_same_keyframe_reuses_the_open_gate_task(
+        client, ingest, admin, job_with_keyframe, store_fixture, tmp_path):
+    """Nộp lại Y NGUYÊN bytes không được mở task chấm thứ hai.
+
+    Judge thật đã bắt được: "Same artifact bytes as bgt_…, already viewed and
+    judged in this run". Mỗi lần muse retry sau lỗi mạng là một lượt 3 judge
+    chấm lại một tấm ảnh đã có phiếu.
+    """
+    from backend.app import service_blind_gate as bg
+
+    item_id = job_with_keyframe
+    _valid_prompt(client, item_id, admin)
+    img = tmp_path / "same.png"
+    from PIL import Image
+    Image.new("RGB", (640, 360), (10, 30, 60)).save(img)
+    assert _upload_kf(client, ingest, item_id, img).status_code == 201
+    before = _open_tasks(store_fixture, item_id)
+    assert len(before) == 1, before
+
+    assert _upload_kf(client, ingest, item_id, img).status_code == 201
+
+    after = _open_tasks(store_fixture, item_id)
+    assert len(after) == 1, (before, after)
+    assert after[0]["task_id"] == before[0]["task_id"]
+    assert bg.next_task(store_fixture, "muse-02")["task"]["task_id"] == before[0]["task_id"]
+
+
+def test_a_redrawn_keyframe_voids_the_old_gate_task(
+        client, ingest, admin, job_with_keyframe, store_fixture, tmp_path):
+    """Vẽ lại (bytes khác) thì task cũ phải chết — phiếu của nó là phiếu cho ảnh cũ."""
+    from PIL import Image
+
+    item_id = job_with_keyframe
+    _valid_prompt(client, item_id, admin)
+    a = tmp_path / "a.png"
+    Image.new("RGB", (640, 360), (10, 30, 60)).save(a)
+    assert _upload_kf(client, ingest, item_id, a).status_code == 201
+    old = _open_tasks(store_fixture, item_id)
+    assert len(old) == 1, old
+
+    b = tmp_path / "b.png"
+    Image.new("RGB", (640, 360), (200, 40, 10)).save(b)
+    assert _upload_kf(client, ingest, item_id, b).status_code == 201
+
+    rows = store_fixture.query(
+        "SELECT task_id, status FROM blind_gate_tasks WHERE item_id=? "
+        "AND artifact_kind='keyframe'", (item_id,))
+    status = {r["task_id"]: r["status"] for r in rows}
+    assert status[old[0]["task_id"]] == "void"
+    still_open = [t for t, s in status.items() if s == "open"]
+    assert len(still_open) == 1, status
+    assert still_open[0] != old[0]["task_id"]
