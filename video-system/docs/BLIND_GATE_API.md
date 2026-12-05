@@ -51,6 +51,11 @@ Payload trả về **chỉ** có:
     "duration_sec": 4.96,
     "rubric": "RUBRIC_100@v1",
     "artifact_url": "/api/v1/blind-gate/tasks/bgt_xxxxxxxxxxxx/artifact",
+    "reference_urls": [
+      "/api/v1/blind-gate/tasks/bgt_xxxxxxxxxxxx/reference/0",
+      "/api/v1/blind-gate/tasks/bgt_xxxxxxxxxxxx/reference/1"
+    ],
+    "reality_clause": "Ảnh thật của vật thể này nằm trong `reference_urls` ...",
     "score_endpoint": "/api/v1/muse/blind-gate/bgt_xxxxxxxxxxxx/score"
   }
 }
@@ -58,6 +63,18 @@ Payload trả về **chỉ** có:
 
 Không có: `item_id`, `artifact_seq`, `generator`, `prompt_used`, `visual_prompt`,
 tên file, model, điểm của judge khác. Hết task thì `{"task": null, "reason": "no_judge_task"}`.
+
+### `reference_urls` — ảnh thật, bắt buộc mở
+
+Task nào mà shot có `kind=reference` thì payload **luôn** kèm `reference_urls`
+và `reality_clause`. Đây là ảnh chụp thật của vật thể (NASA/Wikimedia).
+
+Luật: **mở hết ảnh thật trước khi cho điểm.** `fidelity` (30 điểm) chấm 2 lớp:
+10 điểm khớp lời thoại + 20 điểm khớp hình khối thật. Sai silhouette so với
+reference → `hard_fail` + `fidelity=0`, kể cả ảnh rất đẹp.
+
+Tạo task mà shot có reference nhưng **không** gửi `reference_ids` → server trả
+`422 reference_required_for_gate`. Không được chấm mù một vật có thật.
 
 Tải artefact:
 

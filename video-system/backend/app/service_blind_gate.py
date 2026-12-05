@@ -50,9 +50,19 @@ CREATE TABLE IF NOT EXISTS blind_gate_tasks (
   final_score INTEGER,
   final_verdict TEXT,
   created_by TEXT,
-  created_at REAL NOT NULL
+  created_at REAL NOT NULL,
+  reference_ids_json TEXT
 )
 """
+
+# Câu luật gửi kèm mọi task CÓ ảnh thật. Judge phải đối chiếu trước khi cho điểm.
+REALITY_CLAUSE = (
+    "Ảnh thật của vật thể này nằm trong `reference_urls` (mở hết trước khi chấm). "
+    "Nhiệm vụ: đối chiếu hình khối thật với artefact. "
+    "Sai silhouette, sai tỉ lệ, thêm/bớt bộ phận không có trong ảnh thật "
+    "→ hard_fail, fidelity 0, tổng 0. "
+    "Vẽ một vật CÓ THẬT mà không giống vật thật là lỗi nặng nhất, nặng hơn cả xấu."
+)
 _DDL_SCORES = """
 CREATE TABLE IF NOT EXISTS blind_gate_scores (
   id TEXT PRIMARY KEY,
@@ -85,6 +95,10 @@ class GateError(Exception):
 def _ensure(store) -> None:
     store.execute(_DDL)
     store.execute(_DDL_SCORES)
+    # Migration: bảng cũ (tạo trước 2026-12-05) chưa có cột ảnh thật.
+    cols = {r["name"] for r in store.query("PRAGMA table_info(blind_gate_tasks)")}
+    if "reference_ids_json" not in cols:
+        store.execute("ALTER TABLE blind_gate_tasks ADD COLUMN reference_ids_json TEXT")
 
 
 def _loads(value: str | None) -> list[str]:
@@ -112,13 +126,43 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
     must_not_show = body.get("must_not_show") or []
     if not isinstance(must_show, list) or not isinstance(must_not_show, list):
         raise GateError(422, "must_show/must_not_show phải là list", "invalid_task")
+
+    # Ảnh thật: nếu shot có reference thì BẮT BUỘC khai — không có ảnh thật thì
+    # judge không thể chấm fidelity, và vật có thật sẽ được chấm như tưởng tượng.
+    raw_refs = body.get("reference_ids")
+    ref_ids: list[int] = []
+    if isinstance(raw_refs, (list, tuple)):
+        try:
+            ref_ids = [int(x) for x in raw_refs]
+        except (TypeError, ValueError):
+            raise GateError(422, "reference_ids phải là list số nguyên", "invalid_task")
+    elif isinstance(raw_refs, str):
+        try:
+            ref_ids = [int(x) for x in raw_refs.replace("[", "").replace("]", "").split(",") if x.strip()]
+        except ValueError:
+            raise GateError(422, "reference_ids phải là list số nguyên", "invalid_task")
+    available = _available_reference_seqs(store, item_id, kind, seq)
+    if available and not ref_ids:
+        raise GateError(
+            422,
+            f"Artefact này có ảnh thật (seq {sorted(available)}). Gửi `reference_ids` "
+            "để judge đối chiếu hình khối thật. Không chấm mù một vật có thật.",
+            "reference_required_for_gate",
+        )
+    if ref_ids and not set(ref_ids).issubset(available):
+        raise GateError(
+            422,
+            f"reference_ids không thuộc artefact này (hợp lệ: {sorted(available)})",
+            "invalid_reference_ids",
+        )
+
     task_id = "bgt_" + uuid.uuid4().hex[:12]
     now = time.time()
     store.execute(
         "INSERT INTO blind_gate_tasks (task_id,item_id,artifact_kind,artifact_seq,generator,"
         "narration,must_show_json,must_not_show_json,on_screen_text,duration_sec,rubric,"
-        "need_judges,status,final_score,final_verdict,created_by,created_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "need_judges,status,final_score,final_verdict,created_by,created_at,reference_ids_json) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             task_id, item_id, kind, seq,
             str(body.get("generator") or "").strip() or None,
@@ -128,14 +172,31 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
             str(body.get("on_screen_text") or "").strip() or None,
             float(body.get("duration_sec") or 0) or None,
             RUBRIC, DEFAULT_JUDGES, "open", None, None, creator, now,
+            json.dumps(ref_ids) if ref_ids else None,
         ),
     )
     return result(store, task_id)
 
 
+def _available_reference_seqs(store, item_id: str, kind: str, seq: int) -> set[int]:
+    """Ảnh reference thật đang có cho shot của artefact này."""
+    row = store.query_one(
+        "SELECT shot_index FROM todo_images WHERE item_id=? AND kind=? AND seq_num=?",
+        (item_id, kind, int(seq)),
+    )
+    if not row or row["shot_index"] is None:
+        return set()
+    refs = store.query(
+        "SELECT seq_num FROM todo_images WHERE item_id=? AND kind='reference' AND shot_index=?",
+        (item_id, int(row["shot_index"])),
+    )
+    return {int(r["seq_num"]) for r in refs}
+
+
 def _blind_payload(row: dict[str, Any]) -> dict[str, Any]:
     """Chỉ trả field được phép thấy — không item_id/seq/generator/score."""
-    return {
+    ref_ids = _loads(row.get("reference_ids_json"))
+    payload = {
         "task_id": row["task_id"],
         "kind": row["artifact_kind"],
         "narration": row["narration"],
@@ -147,6 +208,13 @@ def _blind_payload(row: dict[str, Any]) -> dict[str, Any]:
         "artifact_url": f"/api/v1/blind-gate/tasks/{row['task_id']}/artifact",
         "score_endpoint": f"/api/v1/muse/blind-gate/{row['task_id']}/score",
     }
+    if ref_ids:
+        payload["reference_urls"] = [
+            f"/api/v1/blind-gate/tasks/{row['task_id']}/reference/{i}"
+            for i in range(len(ref_ids))
+        ]
+        payload["reality_clause"] = REALITY_CLAUSE
+    return payload
 
 
 def next_task(store, judge: str) -> dict[str, Any]:
@@ -175,6 +243,18 @@ def artifact_info(store, task_id: str) -> dict[str, Any]:
         "kind": row["artifact_kind"],
         "seq": row["artifact_seq"],
     }
+
+
+def reference_info(store, task_id: str, index: int) -> dict[str, Any]:
+    """Ảnh thật thứ `index` của task — chỉ trả vị trí file, không lộ seq gốc."""
+    _ensure(store)
+    row = store.query_one("SELECT * FROM blind_gate_tasks WHERE task_id=?", (task_id,))
+    if not row:
+        raise GateError(404, "Không tìm thấy task", "task_not_found")
+    ref_ids = _loads(row.get("reference_ids_json"))
+    if index < 0 or index >= len(ref_ids):
+        raise GateError(404, "Không có ảnh thật ở vị trí này", "reference_not_found")
+    return {"item_id": row["item_id"], "seq": int(ref_ids[index])}
 
 
 def _recompute(store, task_id: str) -> None:
@@ -293,6 +373,7 @@ def result(store, task_id: str) -> dict[str, Any]:
         "narration": row["narration"],
         "must_show": _loads(row["must_show_json"]),
         "must_not_show": _loads(row["must_not_show_json"]),
+        "reference_ids": _loads(row.get("reference_ids_json")),
         "rubric": row["rubric"],
         "status": row["status"],
         "need_judges": row["need_judges"],

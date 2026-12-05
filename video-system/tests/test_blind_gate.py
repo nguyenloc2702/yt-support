@@ -89,3 +89,56 @@ def test_hard_fail_forces_zero(store):
     out = bg.submit_score(store, tid, "muse-02", body)
     assert out["received"]["total"] == 0
     assert out["received"]["verdict"] == "fail"
+
+
+# --- Ảnh thật: judge phải được nhìn vật thật trước khi chấm fidelity ---------
+
+def _seed_shot_with_refs(store, ref_seqs=(101, 102)):
+    store.execute(
+        "INSERT INTO todo_images (id,item_id,kind,seq_num,shot_index,image_asset_id) "
+        "VALUES ('i1','itm_test','keyframe',1,1,'ast_kf1')"
+    )
+    for n in ref_seqs:
+        store.execute(
+            "INSERT INTO todo_images (id,item_id,kind,seq_num,shot_index,image_asset_id) "
+            "VALUES (?,?,?,?,?,?)",
+            (f"r{n}", "itm_test", "reference", n, 1, f"ast_r{n}"),
+        )
+
+
+def test_gate_requires_reference_when_shot_has_one(store):
+    _seed_shot_with_refs(store)
+    with pytest.raises(bg.GateError) as e:
+        _task(store)
+    assert e.value.code == "reference_required_for_gate"
+    assert "101" in e.value.message
+
+
+def test_gate_rejects_reference_from_another_shot(store):
+    _seed_shot_with_refs(store)
+    with pytest.raises(bg.GateError) as e:
+        bg.create_task(store, {
+            "item_id": "itm_test", "artifact_kind": "keyframe", "artifact_seq": 1,
+            "narration": "x", "reference_ids": [999],
+        }, "owner")
+    assert e.value.code == "invalid_reference_ids"
+
+
+def test_blind_payload_carries_reference_urls_not_seqs(store):
+    _seed_shot_with_refs(store)
+    task = bg.create_task(store, {
+        "item_id": "itm_test", "artifact_kind": "keyframe", "artifact_seq": 1,
+        "narration": "The capsule goes up empty.",
+        "must_show": ["empty seats"], "reference_ids": [101, 102],
+    }, "owner")
+    tid = task["task_id"]
+    payload = bg.next_task(store, "muse-07")["task"]
+    assert payload["reference_urls"] == [
+        f"/api/v1/blind-gate/tasks/{tid}/reference/0",
+        f"/api/v1/blind-gate/tasks/{tid}/reference/1",
+    ]
+    assert "101" not in str(payload)
+    assert "silhouette" in payload["reality_clause"]
+    assert bg.reference_info(store, tid, 0)["seq"] == 101
+    with pytest.raises(bg.GateError):
+        bg.reference_info(store, tid, 5)

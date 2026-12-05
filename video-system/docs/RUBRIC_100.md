@@ -98,7 +98,11 @@ ngoài contract. Ví dụ: headphones không bắt buộc nếu `must_show` khô
 
 ## Reference gate — nếu shot có ảnh thật
 
-Khi shot có `kind=reference`, giám khảo nhận thêm ảnh reference. Candidate phải:
+Khi shot có `kind=reference`, payload chấm mù trả thêm `reference_urls` +
+`reality_clause`. **Mở hết ảnh thật TRƯỚC khi cho điểm.** Không mở mà vẫn chấm
+là bịa phiếu.
+
+Candidate phải:
 
 - Khớp **silhouette** và tỷ lệ với reference.
 - Không thêm bộ phận không có trong reference (cửa sổ, solar panel, hatch, cánh).
@@ -108,6 +112,21 @@ Sai silhouette hoặc thêm bộ phận bịa → **hard fail 0**, kể cả ả
 
 Không có reference mà shot cần vật thể có thật → **không được chấm pass**; trả
 `missing_reference`.
+
+### Điểm fidelity (30) giờ chấm theo 2 lớp
+
+| Lớp | Câu hỏi | Điểm |
+| :-- | :-- | :-- |
+| Khớp lời thoại | Ảnh có đúng thứ thoại đang nói? | 10 |
+| Khớp vật thật | Hình khối có giống ảnh trong `reference_urls`? | 20 |
+
+Một capsule bịa đẹp nhưng sai hình khối thật: tối đa **10/30** fidelity →
+không thể đạt 95. Đây là chủ ý: **đúng vật thật quan trọng hơn đẹp**.
+
+Ví dụ đã đo (2026-12-05, keyframe 1 pilot ISS): prompt ghi "Dragon Crew
+capsule" nhưng ảnh ra là nón nhọn liền khối + cửa sổ chữ nhật lớn + thùng
+tán rivet. Crew Dragon thật có nón cụt, cửa sổ nhỏ bên hông, trunk có nửa tấm
+solar. Judge cũ cho 97–99 vì chỉ so với chữ trong thoại. Đúng phải là hard fail.
 
 ---
 

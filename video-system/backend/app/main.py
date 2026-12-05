@@ -2339,6 +2339,24 @@ def get_blind_gate_artifact(task_id: str, request: Request = None):
     return FileResponse(p, media_type=mime, filename="artifact" + p.suffix.lower())
 
 
+@app.api_route("/api/v1/blind-gate/tasks/{task_id}/reference/{index}", methods=["GET", "HEAD"])
+def get_blind_gate_reference(task_id: str, index: int, request: Request = None):
+    """Ảnh THẬT của vật thể — để judge đối chiếu hình khối, không lộ seq/tên file."""
+    auth.require(request, "read")
+    _require_preflight(request)
+    try:
+        info = blind_gate.reference_info(store, task_id, index)
+        p = todos.get_uploaded_image_path(info["item_id"], info["seq"], kind="reference")
+    except (blind_gate.GateError, KeyError):
+        raise HTTPException(404, "reference not found")
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    mime = "image/jpeg" if p.suffix.lower() in {".jpg", ".jpeg"} else (
+        "image/webp" if p.suffix.lower() == ".webp" else "image/png"
+    )
+    return FileResponse(p, media_type=mime, filename="reference" + p.suffix.lower())
+
+
 @app.post("/api/v1/blind-gate/tasks")
 async def create_blind_gate_task(request: Request):
     """Owner tạo task chấm mù từ artefact đã upload."""

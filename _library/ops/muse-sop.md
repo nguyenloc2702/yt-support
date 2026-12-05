@@ -69,6 +69,22 @@ Tự kiểm trước khi upload:
 
 Nếu bất kỳ câu nào là "không" hoặc "không chắc" → chưa upload.
 
+### Đã sai đúng như thế này — đừng lặp lại
+
+Ngày 2026-12-05, keyframe 1 pilot ISS được chấm 97–99 bởi judge máy. Nhìn ảnh
+thật thì sai toàn bộ hình khối:
+
+| Chi tiết | Ảnh đã vẽ (sai) | Crew Dragon thật |
+| :-- | :-- | :-- |
+| Đỉnh | nón nhọn liền khối như mũ sinh nhật | nón **cụt**, có nắp docking phẳng |
+| Cửa sổ | 1 cửa sổ chữ nhật lớn chiếm nửa thân | cửa sổ **nhỏ**, thấp, bên hông |
+| Trunk | thùng trụ tán rivet thô | trunk trơn, có **nửa tấm solar** |
+| Đáy | thuôn tròn | **heat shield phẳng**, vành dày |
+
+Judge máy cho 97 vì chỉ so ảnh với **chữ trong thoại** ("empty capsule"), không
+so với **vật thật**. Từ giờ judge có `reference_urls` — lỗi này không qua được nữa.
+Đừng vẽ một thứ trông "na ná spacecraft". Vẽ **đúng con tàu đó**.
+
 ---
 
 ## 1. Danh tính — bạn gọi API bằng gì
@@ -121,10 +137,27 @@ GET /api/v1/work/next
 Nếu trả `reason="blind_gate"` + `blind_gate:{...}` → **đây là việc ưu tiên**:
 
 1. Tải `blind_gate.artifact_url` (chỉ thấy narration + contract, không thấy prompt).
-2. Chấm 5 chiều theo `docs/RUBRIC_100.md`, tổng 100. Hard fail = 0.
-3. `POST blind_gate.score_endpoint` kèm điểm + 1 câu evidence.
-4. Server chặn self-judge, lấy `min(3)`, lệch > 10 thì gọi thêm 2 judge.
-5. Không tự đọc prompt/visual_prompt, không chấm artefact do chính mình tạo.
+2. **Nếu có `reference_urls`: mở HẾT trước khi chấm.** Đó là ảnh chụp thật của
+   vật thể. Không mở mà vẫn chấm là bịa phiếu.
+3. Chấm 5 chiều theo `docs/RUBRIC_100.md`, tổng 100. Hard fail = 0.
+4. `POST blind_gate.score_endpoint` kèm điểm + 1 câu evidence.
+5. Server chặn self-judge, lấy `min(3)`, lệch > 10 thì gọi thêm 2 judge.
+6. Không tự đọc prompt/visual_prompt, không chấm artefact do chính mình tạo.
+
+**Chấm `fidelity` khi có ảnh thật — 30 điểm chia 2 lớp:**
+
+| Lớp | Câu hỏi | Điểm |
+| :-- | :-- | :-- |
+| Khớp lời thoại | Ảnh có đúng thứ thoại đang nói? | 10 |
+| Khớp vật thật | Hình khối có giống `reference_urls`? | 20 |
+
+Artefact vẽ một vật **có thật** mà sai silhouette / sai tỉ lệ / thêm bộ phận
+không có trong ảnh thật → `hard_fail` + `fidelity=0`. Kể cả ảnh rất đẹp.
+Một capsule bịa đẹp vẫn là sai. Đúng vật thật > đẹp.
+
+Ví dụ đã đo: ảnh "Dragon Crew capsule" ra hình nón nhọn liền khối + cửa sổ chữ
+nhật lớn. Ảnh thật (NASA, `reference_0101`) là nón **cụt**, cửa sổ nhỏ bên hông,
+đáy là heat shield phẳng. Đó là hard fail, không phải 97 điểm.
 
 Chi tiết: `GET /api/v1/knowledge/docs/knd_f22d3a61da94a6e0` (`BLIND_GATE_API.md`).
 Review 10 điểm kiểu cũ (`score=10, verdict=pass`) **không** được coi là đã qua gate 95.
