@@ -357,6 +357,36 @@ def _reject_keyframe(store, row: dict[str, Any]) -> None:
         "UPDATE keyframe_reviews SET stale=1 WHERE item_id=? AND shot_index=? AND stale=0",
         (row["item_id"], int(shot_index)),
     )
+    # Clip dựng trên keyframe bị bỏ cũng mất giá trị. Không dọn thì board vẫn
+    # thấy "xanh" (2 phiếu clip cũ) và không giao lại việc — đúng cái đã xảy ra
+    # 2026-12-05: 3 keyframe rejected mà summary báo green=3, work/next trả
+    # no_work. Chỉ xoá clip phủ ĐÚNG shot này; clip gộp nhiều shot thì để người
+    # quyết, chỉ đánh dấu phiếu cũ là stale.
+    clips = store.query(
+        "SELECT seq_num, covered_shot_indexes FROM todo_videos WHERE item_id=?",
+        (row["item_id"],),
+    )
+    for clip in clips:
+        try:
+            cov = [int(x) for x in json.loads(clip.get("covered_shot_indexes") or "[]")]
+        except (TypeError, ValueError):
+            cov = []
+        if cov and cov != [int(shot_index)]:
+            store.execute(
+                "UPDATE shot_reviews SET stale=1 WHERE item_id=? AND shot_index=? AND stale=0",
+                (row["item_id"], int(shot_index)),
+            )
+            continue
+        store.execute(
+            "DELETE FROM todo_videos WHERE item_id=? AND seq_num=?",
+            (row["item_id"], int(clip["seq_num"])),
+        )
+    store.execute(
+        "UPDATE shots SET video_hash=NULL, video_asset_id=NULL, board_status='pending', "
+        "generated_duration_sec=NULL, updated_at=? "
+        "WHERE item_id=? AND index_num=? AND status != 'superseded'",
+        (t, row["item_id"], int(shot_index)),
+    )
 
 
 def _recompute(store, task_id: str) -> None:

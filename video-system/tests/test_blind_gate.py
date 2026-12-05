@@ -310,3 +310,29 @@ def test_passing_gate_does_not_auto_approve(store):
     row = store.query_one(
         "SELECT keyframe_status FROM shots WHERE item_id='itm_test' AND index_num=1")
     assert row["keyframe_status"] == "pending_review"
+
+
+def test_rejecting_keyframe_also_drops_its_clip(store):
+    """3 keyframe rejected mà board báo green=3 và trả no_work — đã xảy ra."""
+    _seed_shot_with_refs(store)
+    store.execute("INSERT INTO shots (id,item_id,index_num,status,keyframe_status,"
+                  "video_hash,video_asset_id) VALUES "
+                  "('s1','itm_test',1,'pending','approved','abc','ast_v1')")
+    store.execute("INSERT INTO todo_videos (id,item_id,seq_num,video_asset_id,"
+                  "duration_sec,covered_shot_indexes) VALUES "
+                  "('v1','itm_test',1,'ast_v1',7.0,'[1]')")
+
+    task = bg.create_task(store, {
+        "item_id": "itm_test", "artifact_kind": "keyframe", "artifact_seq": 1,
+        "narration": "The capsule goes up empty.", "reference_ids": [101],
+    }, "owner")
+    body = _score(99)
+    body.update({"hard_fail": True, "hard_fail_reason": "invented capsule"})
+    bg.submit_score(store, task["task_id"], "muse-51", body)
+
+    shot = store.query_one(
+        "SELECT keyframe_status, video_hash FROM shots WHERE id='s1'")
+    assert shot["keyframe_status"] == "rejected"
+    assert shot["video_hash"] is None
+    left = store.query_one("SELECT COUNT(*) AS n FROM todo_videos WHERE item_id='itm_test'")
+    assert left["n"] == 0

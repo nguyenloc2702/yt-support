@@ -178,3 +178,26 @@ def test_reuploading_discarded_keyframe_is_rejected(client, ingest, make_item_fn
         data={"kind": "keyframe", "shot_index": "1", "seq_num": "1"},
     )
     assert fresh.status_code == 201, fresh.text
+
+
+def test_clip_on_rejected_keyframe_is_blocked(client, ingest, make_item_fn,
+                                              import_payload_factory, wav_file):
+    """Gate bỏ keyframe mà vẫn up clip được thì tiền gen đổ xuống cống."""
+    item_id = make_item_fn("clip-after-reject")
+    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
+    payload["audio"]["file_path"] = str(wav_file(8.0))
+    assert client.post(f"/api/v1/items/{item_id}/shots/import",
+                       headers=ingest, json=payload).status_code == 201
+
+    import sqlite3  # noqa: F401  (store is the app's; patch via API below)
+    from backend.app.main import store as app_store
+    app_store.execute("UPDATE shots SET keyframe_status='rejected' WHERE item_id=?", (item_id,))
+
+    res = client.post(
+        f"/api/v1/todos/{item_id}/videos",
+        headers=ingest,
+        files={"file": ("c.mp4", b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 400, "video/mp4")},
+        data={"covered_shot_indexes": "[1]"},
+    )
+    assert res.status_code == 409, res.text
+    assert res.json()["code"] == "keyframe_rejected"

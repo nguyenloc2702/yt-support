@@ -1257,6 +1257,32 @@ def _parse_optional_bool(val) -> bool | None:
     return None
 
 
+def _require_approved_keyframe(item_id: str, shot_indexes: list[int]) -> None:
+    """Không gen clip từ keyframe đã bị bỏ.
+
+    Su co 2026-12-05: gate mù trả keyframe shot 2/3 về `rejected`, nhưng muse
+    vẫn up clip cho đúng hai shot đó — vì `POST /videos` không kiểm trạng thái
+    keyframe. Clip dựng trên ảnh đã bị bỏ là tiền gen đổ xuống cống, và nó lại
+    làm board báo "xanh" nên không ai vẽ lại keyframe.
+
+    Chỉ chặn `rejected` (đã có người kết luận sai). `missing` vẫn cho qua để
+    không phá luồng cũ của các job không bật cổng keyframe.
+    """
+    for idx in shot_indexes:
+        row = store.query_one(
+            "SELECT keyframe_status FROM shots WHERE item_id=? AND index_num=? "
+            "AND status != 'superseded'",
+            (item_id, int(idx)),
+        )
+        if row and (row.get("keyframe_status") or "") == "rejected":
+            raise ApiError(
+                409,
+                f"Keyframe shot {idx} đã bị bỏ (rejected) — vẽ lại keyframe trước "
+                "rồi mới gen clip. Clip dựng trên ảnh đã bị bỏ sẽ bị loại.",
+                "keyframe_rejected",
+            )
+
+
 @app.post("/api/v1/todos/{item_id}/videos")
 async def submit_todo_video(item_id: str, request: Request):
     """Accepts an external video clip sequentially (seq_num = 1, 2, 3...).
@@ -1331,6 +1357,8 @@ async def submit_todo_video(item_id: str, request: Request):
                 "addresses_review_id": addresses_review_id,
                 "staging_changed": staging_changed,
             }
+            _require_approved_keyframe(
+                item_id, list(covered or ([shot_index] if shot_index else [])))
 
             def _run_multipart():
                 # Đọc media Ở ĐÂY, không phải trước khi claim key: preflight phải
@@ -1420,6 +1448,10 @@ async def submit_todo_video(item_id: str, request: Request):
                     "shot không vào board và sẽ bị từ chối.",
                     "shot_binding_required",
                 )
+            _require_approved_keyframe(
+                item_id,
+                list(body.covered_shot_indexes or ([shot_index] if shot_index else [])),
+            )
 
             def _run_json():
                 res = todos.submit_video(
