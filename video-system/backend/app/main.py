@@ -1485,6 +1485,24 @@ def _require_approved_keyframe(item_id: str, shot_indexes: list[int]) -> None:
                 "lưu. Vẽ lại keyframe theo lệnh hiện tại rồi mới gen clip.",
                 "keyframe_stale",
             )
+        # Keyframe đang chờ duyệt: chưa ai kết luận ảnh đó đúng. Gen clip từ nó
+        # là trả tiền cho một khung hình có thể bị bỏ ngay sau đó — và khi bị
+        # bỏ, clip cũng bị xoá theo, thành hai lần đốt credit.
+        # Đo trên prod 2026-12-05: shot 2 của pilot đã có clip trong khi keyframe
+        # còn `pending_review`, vì luật cũ chỉ chặn `rejected`.
+        if has_kf:
+            kf_row = store.query_one(
+                "SELECT keyframe_status FROM shots WHERE item_id=? AND index_num=? "
+                "AND status != 'superseded'", (item_id, int(idx)))
+            kf_state = (kf_row or {}).get("keyframe_status") or ""
+            if kf_state == "pending_review" and not board._keyframe_gate_closed(
+                    item_id, {"index_num": int(idx)}):
+                raise ApiError(
+                    409,
+                    f"Keyframe shot {idx} đang chờ duyệt — chưa có kết luận. "
+                    "Duyệt xong (đủ phiếu) rồi mới gen clip.",
+                    "keyframe_not_approved",
+                )
 
 
 @app.post("/api/v1/todos/{item_id}/videos")

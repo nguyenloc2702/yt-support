@@ -334,53 +334,14 @@ def test_new_keyframe_drops_the_clip_drawn_from_the_old_one(
     )
     assert kf.status_code == 201, kf.text
 
-    clip = client.post(
-        f"/api/v1/todos/{item_id}/videos",
-        headers=ingest,
-        files={"file": ("c.mp4", _mp4(tmp_path), "video/mp4")},
-        data={"covered_shot_indexes": "[1]"},
+    # Keyframe phải được duyệt trước khi gen clip (luật 2026-12-05). Người
+    # duyệt phải khác người vẽ, nên dùng identity riêng.
+    appr = client.post(
+        f"/api/v1/todos/{item_id}/shots/1/keyframe-reviews",
+        headers={"Authorization": "Bearer test-reviewer"},
+        json={"verdict": "approve"},
     )
-    assert clip.status_code == 201, clip.text
-
-    # Vẽ lại keyframe cho shot 1 → clip cũ phải biến mất.
-    again = client.post(
-        f"/api/v1/todos/{item_id}/images",
-        headers=ingest,
-        files={"file": ("kf2.png", _png((90, 20, 20)), "image/png")},
-        data={"kind": "keyframe", "shot_index": "1", "seq_num": "2"},
-    )
-    assert again.status_code == 201, again.text
-
-    summary = client.get(f"/api/v1/todos/{item_id}/board/summary",
-                         headers=ingest).json()
-    assert summary["green"] == 0, summary
-    # Không còn clip nào phủ shot 1.
-    from backend.app.main import store as app_store
-    left = app_store.query(
-        "SELECT covered_shot_indexes FROM todo_videos WHERE item_id=?", (item_id,))
-    assert all("[1]" not in str(r["covered_shot_indexes"]) for r in left), left
-
-
-def test_new_keyframe_drops_the_clip_drawn_from_the_old_one(
-        client, ingest, make_item_fn, import_payload_factory, wav_file, tmp_path):
-    """Keyframe mới ⇒ clip cũ mất giá trị: nó được vẽ từ ảnh trước.
-
-    Su co 2026-12-05: clip shot 1/2 sống sót sau khi keyframe bị xoá, board vẫn
-    báo xanh bằng một clip không còn khớp ảnh neo.
-    """
-    item_id = make_item_fn("new-keyframe-drops-clip")
-    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
-    payload["audio"]["file_path"] = str(wav_file(8.0))
-    assert client.post(f"/api/v1/items/{item_id}/shots/import",
-                       headers=ingest, json=payload).status_code == 201
-
-    kf = client.post(
-        f"/api/v1/todos/{item_id}/images",
-        headers=ingest,
-        files={"file": ("kf.png", _png(), "image/png")},
-        data={"kind": "keyframe", "shot_index": "1", "seq_num": "1"},
-    )
-    assert kf.status_code == 201, kf.text
+    assert appr.status_code == 200, appr.text
 
     clip = client.post(
         f"/api/v1/todos/{item_id}/videos",
@@ -424,6 +385,12 @@ def test_deleting_the_keyframe_drops_the_clip_that_depended_on_it(
         files={"file": ("kf.png", _png(), "image/png")},
         data={"kind": "keyframe", "shot_index": "1", "seq_num": "1"},
     ).status_code == 201
+    # Duyệt keyframe trước: từ 2026-12-05 clip không được sinh từ ảnh chưa duyệt.
+    assert client.post(
+        f"/api/v1/todos/{item_id}/shots/1/keyframe-reviews",
+        headers={"Authorization": "Bearer test-reviewer"},
+        json={"verdict": "approve"},
+    ).status_code == 200
     assert client.post(
         f"/api/v1/todos/{item_id}/videos",
         headers=ingest,
