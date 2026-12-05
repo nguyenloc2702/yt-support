@@ -3,7 +3,25 @@ from __future__ import annotations
 
 import io
 
+import shutil
+import subprocess
+
+import pytest
 from PIL import Image
+
+
+def _mp4(tmp_path, name="clip.mp4") -> bytes:
+    """Clip thật, 0.4s — upload video phải probe được file, byte rác thì không."""
+    if not shutil.which("ffmpeg"):
+        pytest.skip("cần ffmpeg để tạo clip thật")
+    out = tmp_path / name
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+         "-i", "color=c=black:s=64x36:d=0.4:r=12", "-pix_fmt", "yuv420p",
+         str(out)],
+        check=True,
+    )
+    return out.read_bytes()
 
 
 def _png(color=(30, 60, 90)) -> bytes:
@@ -98,9 +116,9 @@ def test_reupload_with_new_extension_replaces_old_file(client, ingest, make_item
     assert first.status_code == 201, first.text
 
     import io
-    from PIL import Image as _Image
+    from PIL import Image
     buf = io.BytesIO()
-    _Image.new("RGB", (64, 36), (0, 0, 200)).save(buf, format="WEBP")
+    Image.new("RGB", (64, 36), (0, 0, 200)).save(buf, format="WEBP")
     second = client.post(
         f"/api/v1/todos/{item_id}/images",
         headers=ingest,
@@ -111,7 +129,7 @@ def test_reupload_with_new_extension_replaces_old_file(client, ingest, make_item
 
     served = client.get(f"/api/v1/todos/{item_id}/images/1/file?kind=keyframe", headers=ingest)
     assert served.status_code == 200, served.text
-    got = _Image.open(io.BytesIO(served.content)).convert("RGB")
+    got = Image.open(io.BytesIO(served.content)).convert("RGB")
     r, g, b = got.getpixel((10, 10))
     assert b > r, f"van tra anh cu (r={r}, b={b})"
 
@@ -128,9 +146,9 @@ def test_reupload_with_new_extension_replaces_old_file(client, ingest, make_item
     assert first.status_code == 201, first.text
 
     import io
-    from PIL import Image as _Image
+    from PIL import Image
     buf = io.BytesIO()
-    _Image.new("RGB", (64, 36), (0, 0, 200)).save(buf, format="WEBP")
+    Image.new("RGB", (64, 36), (0, 0, 200)).save(buf, format="WEBP")
     second = client.post(
         f"/api/v1/todos/{item_id}/images",
         headers=ingest,
@@ -141,7 +159,7 @@ def test_reupload_with_new_extension_replaces_old_file(client, ingest, make_item
 
     served = client.get(f"/api/v1/todos/{item_id}/images/1/file?kind=keyframe", headers=ingest)
     assert served.status_code == 200, served.text
-    got = _Image.open(io.BytesIO(served.content)).convert("RGB")
+    got = Image.open(io.BytesIO(served.content)).convert("RGB")
     r, g, b = got.getpixel((10, 10))
     assert b > r, f"van tra anh cu (r={r}, b={b})"
 
@@ -293,3 +311,99 @@ def test_clip_without_keyframe_on_a_real_object_is_blocked(
     )
     assert res.status_code == 409, res.text
     assert res.json()["code"] == "keyframe_required"
+
+
+def test_new_keyframe_drops_the_clip_drawn_from_the_old_one(
+        client, ingest, make_item_fn, import_payload_factory, wav_file, tmp_path):
+    """Keyframe mới ⇒ clip cũ mất giá trị: nó được vẽ từ ảnh trước.
+
+    Su co 2026-12-05: clip shot 1/2 sống sót sau khi keyframe bị xoá, board vẫn
+    báo xanh bằng một clip không còn khớp ảnh neo.
+    """
+    item_id = make_item_fn("new-keyframe-drops-clip")
+    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
+    payload["audio"]["file_path"] = str(wav_file(8.0))
+    assert client.post(f"/api/v1/items/{item_id}/shots/import",
+                       headers=ingest, json=payload).status_code == 201
+
+    kf = client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("kf.png", _png(), "image/png")},
+        data={"kind": "keyframe", "shot_index": "1", "seq_num": "1"},
+    )
+    assert kf.status_code == 201, kf.text
+
+    clip = client.post(
+        f"/api/v1/todos/{item_id}/videos",
+        headers=ingest,
+        files={"file": ("c.mp4", _mp4(tmp_path), "video/mp4")},
+        data={"covered_shot_indexes": "[1]"},
+    )
+    assert clip.status_code == 201, clip.text
+
+    # Vẽ lại keyframe cho shot 1 → clip cũ phải biến mất.
+    again = client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("kf2.png", _png((90, 20, 20)), "image/png")},
+        data={"kind": "keyframe", "shot_index": "1", "seq_num": "2"},
+    )
+    assert again.status_code == 201, again.text
+
+    summary = client.get(f"/api/v1/todos/{item_id}/board/summary",
+                         headers=ingest).json()
+    assert summary["green"] == 0, summary
+    # Không còn clip nào phủ shot 1.
+    from backend.app.main import store as app_store
+    left = app_store.query(
+        "SELECT covered_shot_indexes FROM todo_videos WHERE item_id=?", (item_id,))
+    assert all("[1]" not in str(r["covered_shot_indexes"]) for r in left), left
+
+
+def test_new_keyframe_drops_the_clip_drawn_from_the_old_one(
+        client, ingest, make_item_fn, import_payload_factory, wav_file, tmp_path):
+    """Keyframe mới ⇒ clip cũ mất giá trị: nó được vẽ từ ảnh trước.
+
+    Su co 2026-12-05: clip shot 1/2 sống sót sau khi keyframe bị xoá, board vẫn
+    báo xanh bằng một clip không còn khớp ảnh neo.
+    """
+    item_id = make_item_fn("new-keyframe-drops-clip")
+    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
+    payload["audio"]["file_path"] = str(wav_file(8.0))
+    assert client.post(f"/api/v1/items/{item_id}/shots/import",
+                       headers=ingest, json=payload).status_code == 201
+
+    kf = client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("kf.png", _png(), "image/png")},
+        data={"kind": "keyframe", "shot_index": "1", "seq_num": "1"},
+    )
+    assert kf.status_code == 201, kf.text
+
+    clip = client.post(
+        f"/api/v1/todos/{item_id}/videos",
+        headers=ingest,
+        files={"file": ("c.mp4", _mp4(tmp_path), "video/mp4")},
+        data={"covered_shot_indexes": "[1]"},
+    )
+    assert clip.status_code == 201, clip.text
+
+    # Vẽ lại keyframe cho shot 1 → clip cũ phải biến mất.
+    again = client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("kf2.png", _png((90, 20, 20)), "image/png")},
+        data={"kind": "keyframe", "shot_index": "1", "seq_num": "2"},
+    )
+    assert again.status_code == 201, again.text
+
+    summary = client.get(f"/api/v1/todos/{item_id}/board/summary",
+                         headers=ingest).json()
+    assert summary["green"] == 0, summary
+    # Không còn clip nào phủ shot 1.
+    from backend.app.main import store as app_store
+    left = app_store.query(
+        "SELECT covered_shot_indexes FROM todo_videos WHERE item_id=?", (item_id,))
+    assert all("[1]" not in str(r["covered_shot_indexes"]) for r in left), left

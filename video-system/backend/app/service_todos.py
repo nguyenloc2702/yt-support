@@ -1477,6 +1477,35 @@ class TodoService:
                         "WHERE item_id=? AND index_num=? AND status != 'superseded'",
                         (ast_id, img_sha, uploaded_by, t, item_id, int(s_idx)),
                     )
+                    # Keyframe MỚI thì clip cũ mất giá trị: nó được vẽ từ ảnh
+                    # trước. Giữ lại là board báo xanh bằng một clip không còn
+                    # khớp ảnh neo — đúng lỗi 2026-12-05 (clip shot 1/2 sống
+                    # sót sau khi keyframe bị xoá). Chỉ xoá clip phủ ĐÚNG shot
+                    # này; clip gộp nhiều shot thì để người quyết.
+                    for clip in conn.execute(
+                        "SELECT seq_num, covered_shot_indexes FROM todo_videos "
+                        "WHERE item_id=?", (item_id,)
+                    ).fetchall():
+                        try:
+                            cov = [int(x) for x in json.loads(
+                                (clip["covered_shot_indexes"] if hasattr(clip, "keys")
+                                 else clip[1]) or "[]")]
+                        except (TypeError, ValueError):
+                            cov = []
+                        if cov != [int(s_idx)]:
+                            continue
+                        conn.execute(
+                            "DELETE FROM todo_videos WHERE item_id=? AND seq_num=?",
+                            (item_id, int(clip["seq_num"] if hasattr(clip, "keys")
+                                           else clip[0])),
+                        )
+                        conn.execute(
+                            "UPDATE shots SET video_hash=NULL, video_asset_id=NULL, "
+                            "board_status='pending', generated_duration_sec=NULL, "
+                            "updated_at=? WHERE item_id=? AND index_num=? "
+                            "AND status != 'superseded'",
+                            (t, item_id, int(s_idx)),
+                        )
 
         img_cnt = self.store.query_one(
             "SELECT COUNT(*) c FROM todo_images WHERE item_id=?", (item_id,)
