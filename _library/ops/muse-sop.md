@@ -235,7 +235,6 @@ Báo **cụ thể**: shot nào, đọc sai thành gì, đúng phải là gì. Kh
   (chỉ bỏ qua được nếu gọi `confirm-assemble` với `allow_missing_thumbnail=true`, và đó là quyết định của owner, không phải của muse).
 
 #### `references` — ảnh thật, đọc TRƯỚC khi vẽ
-
 Mỗi shot trong `work/next` / `shots/next` có:
 
 ```json
@@ -261,6 +260,28 @@ Gửi seq không thuộc shot → `422`, cũng không nhận. Đây không phả
 judge sẽ mở đúng ảnh đó và so hình khối với bài của bạn.
 
 Tự thu thập reference mới thì khai luôn nguồn: `license`, `author`, `source_url`.
+
+#### `prompt_used` — khối style phải giữ nguyên
+
+Mọi keyframe nên gửi `prompt_used`, mở đầu bằng đúng khối `style_block` của job
+(`GET /api/v1/style`).
+
+Vì sao: ngày 2026-12-05 cùng một job pilot ra shot 1–2 **tả thực**, shot 3 **Pixar**.
+Ba muse, ba prompt tự viết, ba phong cách. Ráp lại thành video không liền mạch.
+
+Lưu ý quan trọng: cả 3 prompt đó **đều đã có** khối style ở đầu, mà ảnh vẫn lệch.
+Nghĩa là dán đúng chữ chưa đủ — phải thật sự vẽ theo nó. Server không kiểm được
+điều này bằng chuỗi; judge chấm `continuity` sẽ thấy. Đừng coi việc dán khối style
+là đã xong nghĩa vụ.
+
+Cách làm đúng:
+
+```text
+prompt_used = <style_block nguyên văn> + " " + <mô tả cảnh> + " " + "match the reference: <3 chi tiết>"
+```
+
+Không tự đổi "stylized 3D" thành "photorealistic", "cinematic photo", "35mm".
+Muốn đổi phong cách thì đó là quyết định của owner, không phải của muse.
 
 ### Bước 6 — nộp clip
 
