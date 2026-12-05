@@ -95,6 +95,15 @@ jobs:
               # tools/ chua script van hanh (disk_janitor.py). Khong sync thi cron
               # tren prod chay ban cu hoac khong co file.
               rsync -a --delete /opt/support-video-edit/video-system/tools/ /opt/video-system/tools/
+              # _library/ la THU MUC TRI THUC ma muse thuc su doc
+              # (VIDEO_KNOWLEDGE_DIR = data/knowledge, alias "library").
+              # Su co 2026-12-05: sua `_library/ops/muse-sop.md` tren repo, sync
+              # bao "updated=0" — vi file tren prod khong he doi. Muse van doc
+              # ban cu. KHONG dung --delete: prod con nhieu tai lieu duoc viet
+              # truc tiep o do (source "library" la read-write), xoa la mat.
+              if [ -d /opt/support-video-edit/_library ]; then
+                rsync -a /opt/support-video-edit/_library/ /opt/video-system/data/knowledge/
+              fi
               rsync -a /opt/support-video-edit/video-system/AGENT_API_GUIDE.md /opt/video-system/AGENT_API_GUIDE.md
               rsync -a /opt/support-video-edit/video-system/KNOWLEDGE_AGENT_CONTRACT.md /opt/video-system/KNOWLEDGE_AGENT_CONTRACT.md
               if [ -x /opt/video-system/.venv/bin/pip ]; then
