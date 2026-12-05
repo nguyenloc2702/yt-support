@@ -52,7 +52,7 @@ _TEXT_TERMS = {
     "label", "labels", "writing", "inscription", "title", "subtitle", "subtext",
 }
 
-_NOT_SPLIT = re.compile(r"[,.;]")
+_NOT_SPLIT = re.compile(r"[,.;:]")
 
 
 class ContractError(Exception):
@@ -74,16 +74,16 @@ def _norm(text: Any) -> str:
 def _stem(word: str) -> str:
     """Số ít/số nhiều về cùng một gốc — theo quy tắc số nhiều, không cắt mù.
 
-    Cắt mù "es" biến "portholes" thành "porthol", "glass" thành "glas",
-    "bus" thành "bu": hai từ khác nghĩa đụng nhau và một mệnh đề đã nêu bị đọc
-    thành "chưa nêu".
+    Chỉ "ches/shes/xes/zes" mới bỏ "es". Bỏ "es" ở mọi từ kết thúc bằng "es" sẽ
+    biến "portholes" thành "porthol", "cases" thành "cas", "horses" thành
+    "hors" — và một mệnh đề đã nêu bị đọc thành "chưa nêu".
     """
     w = word.lower()
     if len(w) <= 3:
         return w
     if w.endswith("ies") and len(w) > 4:
         return w[:-3] + "y"
-    if w.endswith(("ses", "xes", "zes", "ches", "shes")):
+    if w.endswith(("ches", "shes", "xes", "zes")):
         return w[:-2]
     if w.endswith(("ss", "us", "is", "ous")):
         return w
@@ -184,17 +184,20 @@ def _split_facts(note: str) -> list[str]:
     for c in chunks:
         c = c.strip(" ,-—:")
         ts = terms(c)
+        # Không có từ nội dung thì không đối chiếu được: "thân tàu kín" (tiếng
+        # Việt) cho terms() = []. Giữ nó lại là giao cho judge một yêu cầu
+        # không thể kiểm và không thể khớp với lệnh.
+        if not ts:
+            continue
         # "Skylab debris", "DJ chair": mẩu vụn, không phải mệnh đề đo được.
-        if len(c) < 12 or len(ts) < 3:
-            if len(c) < 25:
-                continue
+        if len(ts) < 3 and len(c) < 25:
+            continue
         if c not in out:
             out.append(c)
     return out
 
 
-def facts_for_shot(store, item_id: str, shot_index: int,
-                   limit: int = MAX_FACTS) -> list[str]:
+def _facts_from_refs(refs: list[dict[str, Any]], limit: int = MAX_FACTS) -> list[str]:
     """Mệnh đề mô tả vật thật, lấy XEN KẼ giữa các ảnh.
 
     Trước đây lấy tuần tự theo seq_num rồi cắt 6: ảnh nền (đường phố, bối cảnh)
@@ -202,7 +205,6 @@ def facts_for_shot(store, item_id: str, shot_index: int,
     hình khối của vật thể — bị cắt mất. Xen kẽ bảo đảm mỗi ảnh đều góp ít nhất
     một mệnh đề.
     """
-    refs = references_for_shot(store, item_id, shot_index)
     pools = [_split_facts(r["facts"] or "") for r in refs]
     out: list[str] = []
     seen: list[set[str]] = []
@@ -221,6 +223,11 @@ def facts_for_shot(store, item_id: str, shot_index: int,
                 seen.append(ts)
         depth += 1
     return out
+
+
+def facts_for_shot(store, item_id: str, shot_index: int,
+                   limit: int = MAX_FACTS) -> list[str]:
+    return _facts_from_refs(references_for_shot(store, item_id, shot_index), limit)
 
 
 def _conflicts_with_no_text(fact: str) -> bool:
@@ -266,20 +273,21 @@ def shot_index_for_artifact(store, item_id: str, kind: str,
     return None
 
 
-def _load_command(store, item_id: str, shot_index: int) -> str:
-    row = store.query_one(
+def _shot_row(store, item_id: str, shot_index: int) -> dict[str, Any] | None:
+    return store.query_one(
         "SELECT visual_prompt FROM shots WHERE item_id=? AND index_num=? "
         "AND status != 'superseded'",
         (item_id, int(shot_index)),
     )
+
+
+def _load_command(store, item_id: str, shot_index: int) -> str:
+    row = _shot_row(store, item_id, shot_index)
     return _norm(row.get("visual_prompt")) if row else ""
 
 
 def _shot_exists(store, item_id: str, shot_index: int) -> bool:
-    return bool(store.query_one(
-        "SELECT 1 FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
-        (item_id, int(shot_index)),
-    ))
+    return _shot_row(store, item_id, shot_index) is not None
 
 
 # --------------------------------------------------------------------------- #
@@ -295,14 +303,18 @@ def missing_terms(command: str, phrase: str) -> list[str]:
 def _phrase_covered(command: str, phrase: str) -> bool:
     """Mệnh đề coi như đã được lệnh nhắc nếu phần lớn từ nội dung có mặt.
 
-    Ngưỡng 40%: lệnh được phép diễn đạt lại ("grey mesh radiator surface" →
-    "grey mesh radiator"), nhưng không được bỏ hẳn một nửa mệnh đề.
+    Ngưỡng: thiếu dưới 34% từ nội dung. Lệnh được phép diễn đạt lại ("grey mesh
+    radiator surface" → "grey mesh radiator"), nhưng không được bỏ một phần ba
+    mệnh đề — bỏ xa hơn thì judge sẽ đòi một thứ lệnh chưa hề nêu.
+
+    Mệnh đề không có từ nội dung nào (chữ không phải Latin, hoặc toàn từ nối)
+    thì KHÔNG coi là đã nêu: không đối chiếu được thì không được cho qua.
     """
     ts = terms(phrase)
     if not ts:
-        return True
+        return False
     missing = missing_terms(command, phrase)
-    return (len(missing) / len(ts)) < 0.4
+    return (len(missing) / len(ts)) < 0.34
 
 
 def must_show_violations(command: str, must_show: list[str]) -> list[dict[str, Any]]:
@@ -323,29 +335,35 @@ def must_show_violations(command: str, must_show: list[str]) -> list[dict[str, A
     return out
 
 
-_NOT_SPLIT = re.compile(r"[,.;]")
 
 
 def not_clauses(command: str) -> list[str]:
     """Các điều lệnh CẤM — đọc từ chính lệnh, không viết tay lần hai.
 
-    Chỉ nhận "NOT …" viết hoa ở đầu một vế (cách lệnh gen vẫn đánh dấu phủ định).
-    Chữ "no" thường xuất hiện giữa câu ("no point", "no astronaut") nên không
-    dùng làm dấu hiệu.
+    Nhận cả hai cách viết mà lệnh gen thật đang dùng: "NOT open hatch" và
+    "no open hatch". Vế "no …" chỉ được nhận khi có từ 2 từ nội dung trở lên,
+    để "no point", "no text" không trôi vào thang chấm.
     """
     tail = _tail_after_style(command)
     out: list[str] = []
     for piece in _NOT_SPLIT.split(tail):
         p = _norm(piece).strip(" -—:")
-        if not p.upper().startswith("NOT "):
+        low = p.lower()
+        if low.startswith("not "):
+            p = p[4:].strip(" -—:")
+        elif low.startswith("no "):
+            p = p[3:].strip(" -—:")
+            if not terms(p) or len(p) < 6:
+                continue
+        else:
             continue
-        p = p[4:].strip(" -—:")
         if 3 <= len(p) <= 80 and p not in out:
             out.append(p)
     return out[:10]
 
 
-def build(store, item_id: str, shot_index: int) -> dict[str, Any]:
+def build(store, item_id: str, shot_index: int,
+          command_override: str | None = None) -> dict[str, Any]:
     """Bản hợp đồng đầy đủ của một shot.
 
     `must_show` ở đây là GIAO của hai tập: mệnh đề đo được từ ảnh thật ∩ mệnh đề
@@ -353,10 +371,12 @@ def build(store, item_id: str, shot_index: int) -> dict[str, Any]:
     gen chưa từng đặt ra — đúng cơ chế đã đẻ ra điểm 0 của shot 1 (thang chấm đòi
     "hai ghế trống", lệnh ghi "thân kín, không cutaway").
     """
-    command = _load_command(store, item_id, shot_index)
+    row = _shot_row(store, item_id, shot_index)
+    exists = row is not None
+    command = (_norm(command_override) if command_override is not None
+               else (_norm(row.get("visual_prompt")) if row else ""))
     refs = references_for_shot(store, item_id, shot_index)
-    facts = facts_for_shot(store, item_id, shot_index)
-    exists = _shot_exists(store, item_id, shot_index)
+    facts = _facts_from_refs(refs)
 
     usable: list[str] = []
     dropped: list[dict[str, Any]] = []
@@ -458,7 +478,13 @@ def audit(store, item_id: str) -> dict[str, Any]:
         "shots": shots,
         "valid": not bad,
         "invalid_shots": [s["shot_index"] for s in bad],
-        "violation_codes": sorted({v["code"] for s in bad for v in s["violations"]}),
+        # Chỉ mã CHẶN. `fact_omitted` là chất lượng lệnh, không phải lỗi khớp
+        # nối — trộn hai loại vào một danh sách thì không ai biết phải sửa gì.
+        "violation_codes": sorted({c for s in bad for c in s["blocking_codes"]}),
+        "warning_codes": sorted({
+            v["code"] for s in shots for v in s["violations"] if not v["blocking"]
+        }),
+        "omitted_facts": sum(len(s["omitted_facts"]) for s in shots),
     }
 
 
@@ -474,18 +500,21 @@ def adoptable(store, item_id: str, shot_index: int,
     cand = _norm(candidate)
     if not cand:
         return False, [{"code": "candidate_empty", "detail": "Prompt rỗng."}]
-    block = style_block()
-    if block and block not in cand:
-        return False, [{"code": "candidate_style_missing",
-                        "detail": "Prompt thực thi không có style block."}]
-    if not cand.endswith((".", "!", "?")):
+    current = build(store, item_id, shot_index)
+
+    # Chạy ứng viên qua ĐÚNG bộ kiểm của hợp đồng, không tự đoán lại. Kiểm mỗi
+    # dấu chấm cuối câu là không đủ: công cụ gen cắt prompt rồi tự thêm dấu chấm,
+    # hoặc bỏ mất câu "Match the reference exactly" — cả hai đều qua được vòng
+    # kiểm hời và trở thành lệnh của bản ghi.
+    trial = build(store, item_id, shot_index, command_override=cand)
+    new_codes = sorted(set(trial["blocking_codes"]) - set(current["blocking_codes"]))
+    if new_codes:
         return False, [{
-            "code": "candidate_truncated",
-            "detail": "Prompt thực thi kết thúc giữa câu — không ghi đè lệnh bằng "
-                      f"một câu cụt. 160 ký tự cuối: …{cand[-160:]}",
+            "code": "candidate_fails_contract",
+            "detail": "Prompt thực thi không đạt hợp đồng (" + ", ".join(new_codes) + ").",
+            "codes": new_codes,
         }]
 
-    current = build(store, item_id, shot_index)
     lost = [
         f for f in current["must_show"]
         if _phrase_covered(current["command"], f) and not _phrase_covered(cand, f)

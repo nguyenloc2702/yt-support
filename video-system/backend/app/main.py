@@ -1349,6 +1349,26 @@ def _require_approved_keyframe(item_id: str, shot_indexes: list[int]) -> None:
                 "rồi mới gen clip. Clip dựng trên ảnh đã bị bỏ sẽ bị loại.",
                 "keyframe_rejected",
             )
+        # Vật CÓ THẬT mà không có keyframe: clip sinh ra từ trí nhớ, không phải
+        # từ ảnh thật. Đây đúng là cách ba keyframe 2026-12-05 ra đời. Chỉ áp
+        # cho shot có ảnh tham chiếu — job cũ không có ảnh thật vẫn đi đường cũ.
+        if not row:
+            continue
+        has_refs = store.query_one(
+            "SELECT 1 FROM todo_images WHERE item_id=? AND kind='reference' "
+            "AND shot_index=? LIMIT 1", (item_id, int(idx)))
+        has_kf = store.query_one(
+            "SELECT 1 FROM todo_images WHERE item_id=? AND kind='keyframe' "
+            "AND (shot_index=? OR seq_num=?) LIMIT 1",
+            (item_id, int(idx), int(idx)))
+        if has_refs and not has_kf:
+            raise ApiError(
+                409,
+                f"Shot {idx} có ảnh thật nhưng chưa có keyframe. Gen clip từ trí "
+                "nhớ là bịa hình khối — vẽ keyframe, cho qua cổng 95, rồi mới "
+                "gen clip.",
+                "keyframe_required",
+            )
 
 
 @app.post("/api/v1/todos/{item_id}/videos")

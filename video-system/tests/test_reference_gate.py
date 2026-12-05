@@ -261,3 +261,35 @@ def test_prompt_without_style_block_does_not_overwrite_command(client, ingest,
         "SELECT visual_prompt FROM shots WHERE item_id=? AND index_num=1",
         (item_id,))["visual_prompt"]
     assert after == before
+
+
+def test_clip_without_keyframe_on_a_real_object_is_blocked(
+        client, ingest, make_item_fn, import_payload_factory, wav_file):
+    """Vật có thật mà không có keyframe: clip sinh từ trí nhớ, không từ ảnh thật.
+
+    Su co 2026-12-05: keyframe shot 1/2 bị xoá nhưng clip vẫn nằm trên board và
+    board vẫn báo xanh. Clip không có keyframe đứng sau thì không có gì để đối
+    chiếu — và cũng không ai biết phải vẽ lại cái gì.
+    """
+    item_id = make_item_fn("clip-without-keyframe")
+    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
+    payload["audio"]["file_path"] = str(wav_file(8.0))
+    assert client.post(f"/api/v1/items/{item_id}/shots/import",
+                       headers=ingest, json=payload).status_code == 201
+
+    ref = client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("ref.png", _png((10, 20, 30)), "image/png")},
+        data={"kind": "reference", "shot_index": "1", "seq_num": "101"},
+    )
+    assert ref.status_code == 201, ref.text
+
+    res = client.post(
+        f"/api/v1/todos/{item_id}/videos",
+        headers=ingest,
+        files={"file": ("c.mp4", b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 400, "video/mp4")},
+        data={"covered_shot_indexes": "[1]"},
+    )
+    assert res.status_code == 409, res.text
+    assert res.json()["code"] == "keyframe_required"

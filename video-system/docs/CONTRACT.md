@@ -56,7 +56,7 @@ và có từ 3 mệnh đề trở lên) cùng `omitted_facts` hiển thị công
 | `reference_uncited` | ✅ | có ảnh thật mà lệnh không nhắc "reference" |
 | `no_fact_in_command` | ✅ | lệnh không nêu mệnh đề nào của ảnh thật |
 | `low_fact_coverage` | ✅ | lệnh nêu < 34% mệnh đề (khi có ≥ 3) |
-| `no_facts` | ✅ | có ảnh thật nhưng chưa ghi `note` |
+| `no_facts` | ✅ | có ảnh thật nhưng chưa ghi `note`, hoặc `note` không có từ Latinh nào |
 | `fact_omitted` | — | lệnh bỏ một mệnh đề; mệnh đề đó ra khỏi thang chấm |
 | `fact_conflicts_with_style` | — | mệnh đề nhắc chữ/ký tự, style cấm text |
 
@@ -68,10 +68,13 @@ bản ghi, và lần gen sau sẽ nhận đúng câu cụt đó.
 
 | Điểm | Hành vi |
 |---|---|
-| `POST /blind-gate/tasks` | `422 contract_invalid` nếu hợp đồng hỏng; `422 must_show_not_in_command` nếu `must_show` viết tay không có trong lệnh |
+| `POST /blind-gate/tasks` | `422 shot_missing` nếu artefact khai `shot_index` mà không có hàng `shots`; `422 contract_invalid` nếu hợp đồng hỏng; `422 must_show_not_in_command` nếu `must_show` viết tay không có trong lệnh |
 | `GET /shots/next`, `work/next` | mỗi shot kèm khối `contract` để muse thấy trước khi vẽ |
-| `POST /todos/{id}/images` | `prompt_used` chỉ thay `visual_prompt` nếu không cụt và không làm mất mệnh đề (`adoptable`) |
+| `POST /todos/{id}/videos` | `409 keyframe_required` nếu shot có ảnh thật mà chưa có keyframe — clip sinh từ trí nhớ, không từ ảnh thật |
+| `POST /todos/{id}/images` | `prompt_used` chỉ thay `visual_prompt` nếu ứng viên qua đúng bộ kiểm hợp đồng và không làm mất mệnh đề (`adoptable`) |
+| `PATCH /todos/{id}/shots/{n}/prompt` | sửa lệnh, trả hợp đồng mới ngay trong phản hồi |
 | `GET /items/{id}/contract` | soi cả item: `invalid_shots`, `violation_codes` |
+| Board | `board_status = green` mà không còn keyframe đứng sau → hạ xuống `red` (chỉ với item có dùng luồng keyframe) |
 
 ## 6. `must_not_show` đọc từ chính lệnh
 
@@ -88,7 +91,13 @@ anime, stick figure); `_tail_after_style` cắt chúng đi, có fallback cắt t
 - `must_show` là so khớp từ, không phải ngữ nghĩa. Lệnh nêu "blunt cone" còn ảnh
   thật ghi "truncated cone" thì vẫn có thể trượt — đó là việc của judge, không
   phải của bộ so khớp.
-- `_phrase_covered` ngưỡng 40% từ nội dung: lệnh được diễn đạt lại, nhưng không
-  được bỏ quá nửa mệnh đề.
+- `_phrase_covered` ngưỡng 34% từ nội dung thiếu: lệnh được diễn đạt lại, nhưng
+  không được bỏ một phần ba mệnh đề.
+- Mệnh đề không có từ Latinh nào (`terms()` = []) bị loại — không đối chiếu được
+  thì không được cho qua. Nghĩa là `note` phải viết bằng tiếng Anh.
 - Thumbnail không gắn shot nên không đi qua hợp đồng; nó có rubric riêng
-  (`THUMBNAIL_RUBRIC@v1`, ngưỡng 90).
+  (`THUMBNAIL_RUBRIC@v1`, ngưỡng 90). `must_show` của thumbnail vẫn do người
+  viết tay — không có lệnh gen nào để đối chiếu.
+- Shot không có ảnh thật (vật hư cấu) trả `must_show: []`. Judge nhận thêm
+  `must_show_empty` + câu nhắc chấm theo lời thoại, để danh sách rỗng không
+  thành "không có gì để trượt".

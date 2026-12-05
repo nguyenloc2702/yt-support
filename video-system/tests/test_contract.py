@@ -219,7 +219,8 @@ def test_adoption_refused_when_prompt_is_truncated(store):
     cut = (STYLE + BODY + " Right hand on the console with thumb and four fingers correct")[:600]
     ok, why = ct.adoptable(store, "itm_c", 1, cut)
     assert ok is False
-    assert why[0]["code"] in {"candidate_truncated", "candidate_loses_facts"}
+    assert why[0]["code"] in {"candidate_fails_contract", "candidate_loses_facts"}
+    assert "command_truncated" in str(why[0].get("codes"))
 
 
 def test_adoption_refused_when_prompt_drops_a_covered_fact(store):
@@ -228,7 +229,7 @@ def test_adoption_refused_when_prompt_drops_a_covered_fact(store):
     weak = STYLE + " A capsule in orbit. Match the reference exactly."
     ok, why = ct.adoptable(store, "itm_c", 1, weak)
     assert ok is False
-    assert why[0]["code"] == "candidate_loses_facts"
+    assert why[0]["code"] in {"candidate_loses_facts", "candidate_fails_contract"}
 
 
 def test_adoption_allowed_when_prompt_keeps_everything(store):
@@ -274,3 +275,59 @@ def test_stem_keeps_singular_and_plural_matched():
     assert ct._stem("panels") == ct._stem("panel")
     # Không được cắt cụt những từ mà 's' là gốc.
     assert ct._stem("glass") == "glass"
+
+
+# --------------------------------------------------------------------------- #
+# các lỗ do review độc lập tìm ra — khoá lại để không tái phát
+# --------------------------------------------------------------------------- #
+
+def test_fact_without_ascii_terms_is_not_silently_covered(store):
+    """Mệnh đề tiếng Việt cho terms() = [] — trước đây được coi là "đã nêu"."""
+    _shot(store, prompt=STYLE + BODY)
+    _ref(store, 1, "thân tàu kín, không có cửa sổ lớn")
+    c = ct.build(store, "itm_c", 1)
+    assert c["must_show"] == []
+    assert c["facts"] == []
+    # Không đối chiếu được thì không được cho qua, nhưng cũng không chặn oan:
+    # không có mệnh đề nào dùng được là chuyện của dữ liệu, báo qua no_facts.
+    assert "no_facts" in c["blocking_codes"]
+
+
+def test_stem_handles_se_plurals(store):
+    assert ct._stem("cases") == ct._stem("case")
+    assert ct._stem("horses") == ct._stem("horse")
+    assert ct._stem("boxes") == ct._stem("box")
+    assert ct._phrase_covered("small nose", "small noses")
+
+
+def test_adoption_refused_when_truncation_is_papered_over_with_a_period(store):
+    """Công cụ gen cắt prompt rồi tự thêm dấu chấm — kiểm mỗi ký tự cuối là hời."""
+    _shot(store)
+    _ref(store, 1, DRAGON_NOTES)
+    cut = (STYLE + BODY + " Right hand on the console with thumb and four fingers")[:560]
+    ok, why = ct.adoptable(store, "itm_c", 1, cut.rstrip() + ".")
+    assert ok is False
+    assert why[0]["code"] in {"candidate_fails_contract", "candidate_loses_facts"}
+
+
+def test_not_clauses_reads_lowercase_no_as_well(store):
+    _shot(store, prompt=STYLE + BODY +
+          " The capsule is sealed: no open hatch, no cutaway, no crew aboard.")
+    _ref(store, 1, DRAGON_NOTES)
+    c = ct.build(store, "itm_c", 1)
+    joined = " ".join(c["must_not_show"]).lower()
+    assert "open hatch" in joined
+    assert "cutaway" in joined
+
+
+def test_shot_without_a_row_blocks_an_artefact_that_claims_it(store):
+    """Artefact có shot_index mà không có hàng shots: không có lệnh để đối chiếu."""
+    _ref(store, 1, DRAGON_NOTES)
+    _keyframe(store)
+    with pytest.raises(bg.GateError) as e:
+        bg.create_task(store, {
+            "item_id": "itm_c", "artifact_kind": "keyframe", "artifact_seq": 1,
+            "narration": "x", "reference_ids": [1],
+            "must_show": ["a dragon doing a handstand"],
+        }, "owner")
+    assert e.value.code == "shot_missing"

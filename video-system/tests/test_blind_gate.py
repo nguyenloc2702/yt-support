@@ -158,6 +158,7 @@ def test_gate_rejects_reference_from_another_shot(store):
 
 def test_blind_payload_carries_reference_urls_not_seqs(store):
     _seed_shot_with_refs(store)
+    _seed_shot_row(store)
     task = bg.create_task(store, {
         "item_id": "itm_test", "artifact_kind": "keyframe", "artifact_seq": 1,
         "narration": "The capsule goes up empty.",
@@ -221,34 +222,8 @@ def test_clip_gate_hands_judge_the_keyframe_to_compare(store):
         "VALUES ('kf1','itm_clip','keyframe',1,1,'ast_kf1')"
     )
     store.execute(
-        "INSERT INTO todo_videos (id,item_id,seq_num,video_asset_id,duration_sec,"
-        "covered_shot_indexes) VALUES ('v1','itm_clip',5,'ast_v1',7.0,'[1]')"
-    )
-    task = bg.create_task(store, {
-        "item_id": "itm_clip", "artifact_kind": "clip", "artifact_seq": 5,
-        "narration": "This one goes up empty.",
-        "must_show": ["empty capsule"], "must_not_show": ["crew"],
-    }, "owner")
-    tid = task["task_id"]
-    payload = bg.next_task(store, "muse-21")["task"]
-    assert payload["keyframe_url"] == f"/api/v1/blind-gate/tasks/{tid}/keyframe"
-    assert "TIẾP NỐI" in payload["continuity_clause"]
-    assert bg.keyframe_info(store, tid)["seq"] == 1
-
-
-def test_keyframe_task_has_no_anchor(store):
-    tid = _task(store)["task_id"]
-    payload = bg.next_task(store, "muse-02")["task"]
-    assert "keyframe_url" not in payload
-    with pytest.raises(bg.GateError):
-        bg.keyframe_info(store, tid)
-
-
-def test_clip_gate_hands_judge_the_keyframe_to_compare(store):
-    """Su co 2026-12-05: note muse dung nhung clip ve mot tau khac."""
-    store.execute(
-        "INSERT INTO todo_images (id,item_id,kind,seq_num,shot_index,image_asset_id) "
-        "VALUES ('kf1','itm_clip','keyframe',1,1,'ast_kf1')"
+        "INSERT INTO shots (id,item_id,index_num,status,visual_prompt) "
+        "VALUES ('s1','itm_clip',1,'pending',?)", (PROMPT,)
     )
     store.execute(
         "INSERT INTO todo_videos (id,item_id,seq_num,video_asset_id,duration_sec,"
@@ -272,39 +247,6 @@ def test_keyframe_task_has_no_anchor(store):
     assert "keyframe_url" not in payload
     with pytest.raises(bg.GateError):
         bg.keyframe_info(store, tid)
-
-
-def test_failed_gate_rejects_the_keyframe(store):
-    """Gate 0 điểm mà keyframe vẫn 'approved' thì cổng 95 không có răng."""
-    _seed_shot_with_refs(store)
-    _seed_shot_row(store, "approved")
-    task = bg.create_task(store, {
-        "item_id": "itm_test", "artifact_kind": "keyframe", "artifact_seq": 1,
-        "narration": "The capsule goes up empty.", "reference_ids": [101],
-    }, "owner")
-    tid = task["task_id"]
-    body = _score(99)
-    body.update({"hard_fail": True, "hard_fail_reason": "invented capsule"})
-    bg.submit_score(store, tid, "muse-31", body)
-
-    row = store.query_one(
-        "SELECT keyframe_status FROM shots WHERE item_id='itm_test' AND index_num=1")
-    assert row["keyframe_status"] == "rejected"
-
-
-def test_passing_gate_does_not_auto_approve(store):
-    _seed_shot_with_refs(store)
-    _seed_shot_row(store, "pending_review")
-    task = bg.create_task(store, {
-        "item_id": "itm_test", "artifact_kind": "keyframe", "artifact_seq": 1,
-        "narration": "The capsule goes up empty.", "reference_ids": [101],
-    }, "owner")
-    tid = task["task_id"]
-    for i, who in enumerate(("muse-41", "muse-42", "muse-43")):
-        bg.submit_score(store, tid, who, _score(98))
-    row = store.query_one(
-        "SELECT keyframe_status FROM shots WHERE item_id='itm_test' AND index_num=1")
-    assert row["keyframe_status"] == "pending_review"
 
 
 def test_failed_gate_rejects_the_keyframe(store):
@@ -367,6 +309,7 @@ def test_rejecting_keyframe_also_drops_its_clip(store):
 def test_gate_inherits_must_show_from_reference_facts(store):
     """must_show viết tay tách rời prompt thì lệnh gen và thang chấm nói khác nhau."""
     _seed_shot_with_refs(store)
+    _seed_shot_row(store)
     store.execute(
         "UPDATE todo_images SET note=? WHERE id='r101'",
         ("Crew Dragon: blunt truncated cone; flat circular docking hatch on top; "

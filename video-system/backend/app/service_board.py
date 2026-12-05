@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from typing import Any
 
 from . import new_id, now, service_flags
@@ -267,10 +268,52 @@ class BoardService:
     def _board_status(self, shot: dict) -> str:
         bs = shot.get("board_status")
         if bs:
-            return str(bs)
-        if shot.get("video_hash"):
-            return "generated"
-        return "empty"
+            bs = str(bs)
+        else:
+            bs = "generated" if shot.get("video_hash") else "empty"
+        # "Xong" chỉ có nghĩa nếu artefact mà nó dựa vào còn tồn tại. Su co
+        # 2026-12-05: keyframe shot 1/2 bị xoá, clip vẫn còn, `board_status`
+        # vẫn 'green' — nên board báo xanh và không ai vẽ lại keyframe. Cổng
+        # 95 không có răng không phải vì thiếu luật, mà vì board nói dối.
+        item_id = shot.get("item_id")
+        index_num = shot.get("index_num", shot.get("index"))
+        if (item_id is not None and index_num is not None
+                and bs in {"green", "generated", "approved"}
+                and self._keyframe_gate_active(item_id)
+                and not self._has_keyframe(item_id, index_num)):
+            return "red"
+        return bs
+
+    def _keyframe_gate_active(self, item_id: str) -> bool:
+        """Item này có dùng luồng keyframe không.
+
+        Job cũ (82 shot) up clip thẳng, không có keyframe nào — không được biến
+        chúng thành đỏ chỉ vì thiếu một bước chúng chưa từng đi qua.
+
+        Cache TTL ngắn: board vẽ 82 shot thì không nên hỏi 82 lần, nhưng keyframe
+        đầu tiên vừa upload phải thấy được gần như ngay.
+        """
+        cache = getattr(self, "_kf_active", None)
+        if cache is None:
+            cache = self._kf_active = {}
+        hit = cache.get(item_id)
+        if hit and (time.monotonic() - hit[0]) < 2.0:
+            return hit[1]
+        row = self.store.query_one(
+            "SELECT COUNT(*) AS n FROM todo_images WHERE item_id=? AND kind='keyframe'",
+            (item_id,),
+        )
+        val = int((row or {}).get("n") or 0) > 0
+        cache[item_id] = (time.monotonic(), val)
+        return val
+
+    def _has_keyframe(self, item_id: str, shot_index: int) -> bool:
+        row = self.store.query_one(
+            "SELECT 1 FROM todo_images WHERE item_id=? AND kind='keyframe' "
+            "AND (shot_index=? OR seq_num=?) LIMIT 1",
+            (item_id, int(shot_index), int(shot_index)),
+        )
+        return bool(row)
 
     def _parse_review(self, row: dict) -> dict[str, Any]:
         codes = json.loads(row["defect_codes_json"]) if row.get("defect_codes_json") else []
@@ -1642,7 +1685,7 @@ class BoardService:
         """
         self._require_item(item_id)
         shots = self.store.query(
-            "SELECT board_status, video_hash, grandfathered, index_num, "
+            "SELECT item_id, board_status, video_hash, grandfathered, index_num, "
             "visual_prompt, priority, audio_start_sec, audio_end_sec FROM shots "
             "WHERE item_id=? AND status != 'superseded'",
             (item_id,),

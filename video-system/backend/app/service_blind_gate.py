@@ -190,6 +190,16 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
     shot_index = contract.shot_index_for_artifact(store, item_id, kind, seq)
     ct = contract.build(store, item_id, shot_index) if shot_index is not None else None
     if ct is not None and kind != "thumbnail":
+        if not ct["shot_exists"]:
+            # Artefact có shot_index nhưng không có hàng `shots`: không có lệnh
+            # gen nào để đối chiếu. Nhận nó nghĩa là nhận một thang chấm không
+            # kiểm chứng được — đúng lỗ mà hợp đồng này sinh ra để bịt.
+            raise GateError(
+                422,
+                f"Không tìm thấy shot {shot_index} của item {item_id}. Artefact "
+                "phải thuộc một shot có lệnh gen thì mới chấm được.",
+                "shot_missing",
+            )
         if not ct["valid"]:
             codes = ", ".join(ct["blocking_codes"])
             raise GateError(
@@ -199,7 +209,7 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
                 "chỉ tốn ba lượt judge.",
                 "contract_invalid",
             )
-        if body.get("must_show") and ct["command"]:
+        if body.get("must_show"):
             bad = contract.must_show_violations(ct["command"], must_show)
             if bad:
                 detail = " | ".join(f'"{b["item"]}"' for b in bad[:4])
@@ -305,6 +315,16 @@ def _blind_payload(row: dict[str, Any]) -> dict[str, Any]:
     if row["artifact_kind"] == "thumbnail":
         payload["dimension_meaning"] = THUMBNAIL_MEANING
         payload["pass_threshold"] = THUMBNAIL_PASS
+    if not payload["must_show"]:
+        # Danh sách rỗng không phải "không có gì để kiểm" — nó là "không ai nêu
+        # được điều gì". Nói thẳng ra để judge chấm theo lời thoại thay vì cho
+        # điểm tuyệt đối vì không có gì trượt.
+        payload["must_show_empty"] = True
+        payload["must_show_empty_clause"] = (
+            "`must_show` rỗng: shot này không có ảnh thật kèm mệnh đề đo được. "
+            "Chấm `fidelity` theo lời thoại và hình khối nhìn thấy, không cho "
+            "điểm tuyệt đối chỉ vì danh sách trống."
+        )
     if ref_ids:
         payload["reference_urls"] = [
             f"/api/v1/blind-gate/tasks/{row['task_id']}/reference/{i}"
