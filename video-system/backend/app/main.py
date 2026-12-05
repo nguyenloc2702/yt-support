@@ -1182,6 +1182,11 @@ async def submit_todo_image(item_id: str, request: Request):
         else:
             payload = await request.json()
             body = TodoImageSubmitJson(**payload)
+            # Nhánh JSON dùng body.*; gán lại vào biến chung để bước adopt prompt
+            # và gắn character-hash ở cuối hàm chạy cho cả hai nhánh.
+            kind = body.kind
+            shot_index = body.shot_index
+            prompt_used = body.prompt_used
             char_hashes = {}
             if body.kind == "keyframe":
                 _require_reference_for_shot(

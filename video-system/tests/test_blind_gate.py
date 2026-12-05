@@ -336,3 +336,18 @@ def test_rejecting_keyframe_also_drops_its_clip(store):
     assert shot["video_hash"] is None
     left = store.query_one("SELECT COUNT(*) AS n FROM todo_videos WHERE item_id='itm_test'")
     assert left["n"] == 0
+
+
+def test_gate_inherits_must_show_from_reference_facts(store):
+    """must_show viết tay tách rời prompt thì lệnh gen và thang chấm nói khác nhau."""
+    _seed_shot_with_refs(store)
+    store.execute(
+        "UPDATE todo_images SET note=? WHERE id='r101'",
+        ("Crew Dragon: blunt truncated cone; flat circular docking hatch on top; "
+         "small round portholes low on the side",))
+    task = bg.create_task(store, {
+        "item_id": "itm_test", "artifact_kind": "keyframe", "artifact_seq": 1,
+        "narration": "The capsule goes up empty.", "reference_ids": [101],
+    }, "owner")
+    assert any("truncated cone" in m for m in task["must_show"]), task["must_show"]
+    assert any("docking hatch" in m for m in task["must_show"])

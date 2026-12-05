@@ -145,6 +145,12 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
         raise GateError(422, "Cần artifact_seq", "invalid_task")
     must_show = body.get("must_show") or []
     must_not_show = body.get("must_not_show") or []
+    # Không khai must_show thì lấy từ mô tả vật thật của reference — cùng nguồn
+    # với prompt. Trước đây must_show do người tạo task viết tay, tách rời
+    # `visual_prompt`; lệnh gen và thang chấm có thể nói hai chuyện khác nhau
+    # mà không ai thấy.
+    if not must_show:
+        must_show = _facts_from_references(store, item_id, kind, seq)
     if not isinstance(must_show, list) or not isinstance(must_not_show, list):
         raise GateError(422, "must_show/must_not_show phải là list", "invalid_task")
 
@@ -224,6 +230,28 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
         ),
     )
     return result(store, task_id)
+
+
+def _facts_from_references(store, item_id: str, kind: str, seq: int) -> list[str]:
+    """Tách mô tả vật thật thành các mệnh đề để làm must_show."""
+    row = store.query_one(
+        "SELECT shot_index FROM todo_images WHERE item_id=? AND kind=? AND seq_num=?",
+        (item_id, kind, int(seq)),
+    )
+    if not row or row["shot_index"] is None:
+        return []
+    rows = store.query(
+        "SELECT note FROM todo_images WHERE item_id=? AND kind='reference' "
+        "AND shot_index=? AND note IS NOT NULL ORDER BY seq_num",
+        (item_id, int(row["shot_index"])),
+    )
+    facts: list[str] = []
+    for r in rows:
+        for part in str(r["note"] or "").replace(";", ".").split("."):
+            part = part.strip()
+            if len(part) >= 12 and part not in facts:
+                facts.append(part)
+    return facts[:6]
 
 
 def _available_reference_seqs(store, item_id: str, kind: str, seq: int) -> set[int]:
