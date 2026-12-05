@@ -1249,6 +1249,13 @@ async def submit_todo_image(item_id: str, request: Request):
             _adopt_used_prompt, item_id, shot_index, prompt_used, uploader)
         if adopted:
             res["prompt_adopted"] = adopted
+        # Cổng 95 phải chạy TỰ ĐỘNG. Trước đây task chấm chỉ được tạo khi owner
+        # nhớ ra — nghĩa là keyframe có thể được 2 phiếu duyệt, rồi sinh clip,
+        # mà chưa từng qua thang 95. Một cổng tuỳ chọn thì không phải cổng.
+        gate_task = await run_in_threadpool(
+            _auto_gate_keyframe, item_id, shot_index, res.get("seq_num"))
+        if gate_task:
+            res["blind_gate"] = gate_task
     return await run_in_threadpool(_idempotent, request, res, 201)
 
 
@@ -1329,6 +1336,48 @@ def _parse_optional_bool(val) -> bool | None:
     if s in {"false", "0", "no"}:
         return False
     return None
+
+
+def _auto_gate_keyframe(item_id: str, shot_index: int | None,
+                        seq_num: int | None) -> dict | None:
+    """Tạo task chấm mù 95 ngay khi keyframe được nộp.
+
+    Không có bước này thì "cổng 9.5" là một thủ tục tuỳ chọn: keyframe được 2
+    phiếu duyệt, sinh clip, ráp video — và chưa từng bị chấm bằng thang 100.
+    Thang chấm lấy từ hợp đồng (`must_show` suy ra, `reference_ids` khai sẵn),
+    nên judge chấm đúng điều lệnh đã đòi.
+
+    Lỗi hợp đồng không được làm hỏng upload: artefact đã nằm trên đĩa rồi, và
+    cổng sẽ chặn ở bước sau (`contract_invalid`).
+    """
+    if shot_index is None or seq_num is None:
+        return None
+    try:
+        shot = store.query_one(
+            "SELECT narration, on_screen_text, audio_start_sec, audio_end_sec "
+            "FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
+            (item_id, int(shot_index)))
+        if not shot or not (shot.get("narration") or "").strip():
+            return None
+        ct = contract.build(store, item_id, int(shot_index))
+        body = {
+            "item_id": item_id,
+            "artifact_kind": "keyframe",
+            "artifact_seq": int(seq_num),
+            "narration": shot["narration"],
+            "on_screen_text": shot.get("on_screen_text"),
+            "reference_ids": ct["reference_ids"],
+            "duration_sec": round(
+                max(0.0, float(shot.get("audio_end_sec") or 0.0)
+                    - float(shot.get("audio_start_sec") or 0.0)), 3),
+        }
+        task = blind_gate.create_task(store, body, "auto")
+        return {"task_id": task["task_id"], "must_show": len(task["must_show"]),
+                "reference_ids": task["reference_ids"],
+                "threshold": task.get("threshold")}
+    except Exception as exc:  # noqa: BLE001 — không được chặn upload vì việc chấm
+        logger.warning("auto gate failed for %s shot %s: %s", item_id, shot_index, exc)
+        return None
 
 
 def _require_prompt_matches_contract(item_id: str, shot_index: int | None,

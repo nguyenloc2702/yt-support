@@ -52,24 +52,25 @@ def store_fixture():
 
 @pytest.fixture(autouse=True)
 def _isolate_production_queue():
-    """Hàng đợi sản xuất là trạng thái TOÀN CỤC: job test này bật sẽ chặn job
-    test kia (FIFO chỉ cho một job chạy). Xoá trước mỗi test để cô lập."""
-    try:
-        _app_store.execute("DELETE FROM production_queue")
-    except Exception:  # noqa: BLE001 — bảng chưa có ở lần khởi tạo đầu
-        pass
+    """Trạng thái TOÀN CỤC phải được dọn trước mỗi test.
+
+    `production_queue`: job test này bật sẽ chặn job test kia (FIFO một job).
+    `blind_gate_*`: từ 2026-12-05 mỗi lần upload keyframe tự tạo một task chấm,
+    nên task của test trước sẽ được `work/next` trả cho test sau và làm sai mọi
+    assertion về `reason`.
+    """
+    for sql in (
+        "DELETE FROM production_queue",
+        "DELETE FROM blind_gate_scores",
+        "DELETE FROM blind_gate_tasks",
+    ):
+        try:
+            _app_store.execute(sql)
+        except Exception:  # noqa: BLE001 — bảng chưa có ở lần khởi tạo đầu
+            pass
     yield
 
 
-@pytest.fixture(autouse=True)
-def _isolate_production_queue():
-    """Hàng đợi sản xuất là trạng thái TOÀN CỤC: job test này bật sẽ chặn job
-    test kia (FIFO chỉ cho một job chạy). Xoá trước mỗi test để cô lập."""
-    try:
-        _app_store.execute("DELETE FROM production_queue")
-    except Exception:  # noqa: BLE001 — bảng chưa có ở lần khởi tạo đầu
-        pass
-    yield
 
 
 class FakeProbe:

@@ -543,3 +543,49 @@ def test_adopted_prompt_does_not_immediately_mark_its_own_keyframe_stale(
     from backend.app import service_contract as ct
     assert row["keyframe_command_hash"] == ct.command_hash(row["visual_prompt"])
     assert ct.keyframe_is_stale(app_store, item_id, 1) is False
+
+
+def test_uploading_a_keyframe_creates_the_blind_gate_task_automatically(
+        client, ingest, make_item_fn, import_payload_factory, wav_file):
+    """Cổng 95 không được là thủ tục tuỳ chọn.
+
+    Trước đây task chấm chỉ có khi owner nhớ tạo — keyframe được 2 phiếu duyệt,
+    sinh clip, ráp video, mà chưa từng qua thang 100.
+    """
+    from backend.app.main import store as app_store
+    item_id = make_item_fn("auto-gate")
+    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
+    payload["audio"]["file_path"] = str(wav_file(8.0))
+    assert client.post(f"/api/v1/items/{item_id}/shots/import",
+                       headers=ingest, json=payload).status_code == 201
+
+    prompt = ("Stylized 3D animated film still, feature-quality render, soft rounded "
+              "forms, matte surfaces, subsurface skin shading, volumetric lighting, "
+              "shallow depth of field, cinematic wide 16:9, rich cinematic colour "
+              "grade, NOT photorealistic, NOT live action, NOT 2D illustration, NOT "
+              "anime, NOT stick figure, no text, no letters, no numbers, no watermark. "
+              "A capsule with a blunt truncated cone body and a flat circular docking "
+              "hatch on top, small round portholes low on the side. Match the reference "
+              "exactly.")
+    app_store.execute("UPDATE shots SET visual_prompt=? WHERE item_id=?", (prompt, item_id))
+    assert client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("ref.png", _png(), "image/png")},
+        data={"kind": "reference", "shot_index": "1", "seq_num": "101",
+              "note": "blunt truncated cone body; flat circular docking hatch on top; "
+                      "small round portholes low on the side"},
+    ).status_code == 201
+
+    res = client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("kf.png", _png(), "image/png")},
+        data={"kind": "keyframe", "shot_index": "1", "seq_num": "1",
+              "reference_ids": "101", "prompt_used": prompt},
+    )
+    assert res.status_code == 201, res.text
+    gate = res.json().get("blind_gate")
+    assert gate and gate["threshold"] == 95, res.json()
+    assert gate["must_show"] >= 1
+    assert gate["reference_ids"] == [101]
