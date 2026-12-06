@@ -81,6 +81,40 @@ def test_needs_keyframe_when_missing(client, ingest, admin, make_item_fn,
     assert body["reason"] == "needs_keyframe", body
 
 
+def test_empty_ready_wins_over_lower_index_needs_keyframe(
+        client, ingest, store_fixture, make_item_fn, import_payload_factory,
+        wav_file):
+    """Shot đã có keyframe duyệt phải được phát TRƯỚC shot index nhỏ hơn.
+
+    Ca thật (ISS v7): shot 3 `rejected` (needs_keyframe) đứng đầu job, nên
+    `needs_keyframe` luôn thắng và 3 clip của shot 4/5/7 — keyframe đã duyệt
+    xong — không bao giờ được gen. Artefact đã qua cổng không được xếp sau
+    việc còn phải vẽ lại.
+    """
+    from backend.app import service_production_queue as q
+
+    item_id = make_item_fn("bucket-order")
+    payload = import_payload_factory(count=2, duration=16.0, seg=8.0)
+    payload["audio"]["file_path"] = str(wav_file(16.0))
+    assert client.post(f"/api/v1/items/{item_id}/shots/import",
+                       headers=ingest, json=payload).status_code == 201
+
+    # shot 1: chưa có keyframe ⇒ needs_keyframe (index nhỏ, đứng trước)
+    # shot 2: keyframe đã duyệt ⇒ empty_ready (index lớn)
+    store_fixture.execute(
+        "UPDATE shots SET keyframe_status='approved' "
+        "WHERE item_id=? AND index_num=2", (item_id,))
+    q.set_enabled(store_fixture, item_id, True, "test", force=True)
+    try:
+        r = client.get("/api/v1/work/next", headers=ingest)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["reason"] == "empty_ready", body
+        assert body["shot"]["index_num"] == 2, body
+    finally:
+        q.set_enabled(store_fixture, item_id, False, "test")
+
+
 def test_auto_assemble_scan_requires_manager(client, ingest):
     assert client.post("/api/v1/system/auto-assemble/scan",
                        headers=ingest).status_code == 403

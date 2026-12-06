@@ -896,8 +896,13 @@ class BoardService:
             "character_review",
             "needs_character_sheet",
             "keyframe_review",
-            "needs_keyframe",
+            # `empty_ready` đứng TRƯỚC `needs_keyframe`: shot đã có keyframe
+            # duyệt là artefact đã qua cổng, gen clip từ nó không hạ chuẩn.
+            # Để ngược lại thì một shot index nhỏ còn phải vẽ lại keyframe
+            # chặn đầu cả job — clip đủ điều kiện không bao giờ được gen.
+            # Việc vẽ lại vẫn còn đó, chỉ không chặn clip đã đủ điều kiện.
             "empty_ready",
+            "needs_keyframe",
             "missing_info",
         ):
             if not buckets[reason]:
