@@ -21,6 +21,7 @@ import os
 import shutil
 import struct
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,86 @@ from .providers import registry
 from .service_import import fetch_url, sha256_file
 from .service_items import ItemService
 from .store import Store, new_id, now
+
+
+def _require_16x9(width: int | None, height: int | None, label: str) -> None:
+    """Reject an artefact whose aspect ratio is not 16:9.
+
+    Tolerance comes from `render_spec.yaml` (`qc.aspect_ratio_tolerance`) so a
+    1280x720 keyframe, a 2048x1152 keyframe and a 1248x704 clip all pass while
+    1920x1280 (3:2) is refused. `label` names the artefact in the 422 message.
+    """
+    v = RENDER_SPEC.get("video") or {}
+    target_w = int(v.get("width") or 1280)
+    target_h = int(v.get("height") or 720)
+    tol = float(RENDER_SPEC.get("qc", {}).get("aspect_ratio_tolerance", 0.02))
+    if not width or not height:
+        raise ValueError(f"{label} must be 16:9 (got {width}x{height}, ratio unknown)")
+    ratio = float(width) / float(height)
+    target = float(target_w) / float(target_h)
+    if abs(ratio - target) > tol:
+        raise ValueError(
+            f"{label} must be 16:9 (got {width}x{height}, ratio {ratio:.3f}); "
+            f"render at {target_w}x{target_h} or 2048x1152"
+        )
+
+
+def _image_dimensions(source: bytes | Path) -> tuple[int, int] | None:
+    """Read image dimensions with Pillow (bytes or path), else PNG header/ffprobe."""
+    try:
+        from io import BytesIO
+
+        from PIL import Image
+
+        if isinstance(source, (bytes, bytearray)):
+            with Image.open(BytesIO(source)) as im:
+                w, h = im.size
+        else:
+            with Image.open(source) as im:
+                w, h = im.size
+        if w and h:
+            return int(w), int(h)
+    except Exception:  # noqa: BLE001 — thử tiếp bằng header/ffprobe
+        pass
+
+    if isinstance(source, (bytes, bytearray)):
+        data = bytes(source[:64])
+        if data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) >= 24:
+            try:
+                w, h = struct.unpack(">II", data[16:24])
+                if w > 0 and h > 0:
+                    return int(w), int(h)
+            except Exception:  # noqa: BLE001
+                pass
+        return None
+
+    try:
+        data = source.read_bytes()[:64]
+        if data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) >= 24:
+            w, h = struct.unpack(">II", data[16:24])
+            if w > 0 and h > 0:
+                return int(w), int(h)
+    except Exception:  # noqa: BLE001
+        pass
+    if shutil.which("ffprobe"):
+        try:
+            res = subprocess.run(
+                [
+                    "ffprobe", "-v", "error", "-select_streams", "v:0",
+                    "-show_entries", "stream=width,height", "-of", "json",
+                    str(source),
+                ],
+                capture_output=True, text=True, timeout=10,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                streams = json.loads(res.stdout).get("streams") or [{}]
+                w = int(streams[0].get("width") or 0)
+                h = int(streams[0].get("height") or 0)
+                if w > 0 and h > 0:
+                    return w, h
+        except Exception:  # noqa: BLE001
+            pass
+    return None
 
 
 class TodoService:
@@ -1244,33 +1325,9 @@ class TodoService:
         return out
 
     def _probe_image_dims(self, path: Path) -> tuple[int, int]:
-        """Fast header probe for PNG/JPEG or ffprobe fallback."""
-        try:
-            data = path.read_bytes()[:64]
-            if data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) >= 24:
-                w, h = struct.unpack(">II", data[16:24])
-                if w > 0 and h > 0:
-                    return int(w), int(h)
-        except Exception:
-            pass
-        if shutil.which("ffprobe"):
-            try:
-                res = subprocess.run(
-                    [
-                        "ffprobe", "-v", "error", "-select_streams", "v:0",
-                        "-show_entries", "stream=width,height", "-of", "json",
-                        str(path),
-                    ],
-                    capture_output=True, text=True, timeout=10,
-                )
-                if res.returncode == 0 and res.stdout.strip():
-                    streams = json.loads(res.stdout).get("streams") or [{}]
-                    w = int(streams[0].get("width") or 1280)
-                    h = int(streams[0].get("height") or 720)
-                    return w, h
-            except Exception:
-                pass
-        return 1280, 720
+        """Read image dimensions; legacy fallback 1280x720 only when unreadable."""
+        dims = _image_dimensions(path)
+        return dims if dims is not None else (1280, 720)
 
     def submit_image(
         self,
@@ -1358,20 +1415,24 @@ class TodoService:
         images_dir.mkdir(parents=True, exist_ok=True)
         dest_path = images_dir / f"{kind}_{seq_num:04d}{ext}"
 
-        # Xoa ban cu KHAC duoi truoc khi ghi. Su co 2026-12-05: muse up lai
-        # keyframe shot 2 duoi dang .webp, nhung file .png cu van nam do.
-        # `get_uploaded_image_path` thu .png truoc nen moi noi doc (API, judge,
-        # assembler) deu tra ve ANH CU — anh moi khong bao gio duoc nhin thay.
-        # Mot (kind, seq) chi duoc co dung mot file.
-        for _old in images_dir.glob(f"{kind}_{seq_num:04d}.*"):
-            if _old.resolve() != dest_path.resolve():
-                _old.unlink(missing_ok=True)
-
         max_mb = int(RENDER_SPEC.get("limits", {}).get("max_keyframe_mb", 25))
+
+        # Validate TRUOC khi xoa/ghi de. Mot upload sai khong duoc phep lam mat
+        # keyframe cu (file + row DB) — day la loi 2026-12-06: keyframe 3:2
+        # 1920x1280 ghi de len anh 16:9 hop le truoc khi bi phat hien.
+        pre_dims: tuple[int, int] | None = None
+        download_tmp: Path | None = None
+        resolved: Path | None = None
         if raw_bytes is not None:
             if len(raw_bytes) > max_mb * 1024 * 1024:
                 raise ValueError("Uploaded image exceeds max_keyframe_mb")
-            dest_path.write_bytes(raw_bytes)
+            if kind == "keyframe":
+                pre_dims = _image_dimensions(raw_bytes)
+                if pre_dims is None:
+                    raise ValueError(
+                        "Could not read keyframe image dimensions — keyframe must "
+                        "be a valid 16:9 image")
+                _require_16x9(pre_dims[0], pre_dims[1], "keyframe")
         elif src_path is not None:
             resolved = Path(src_path).resolve()
             sandbox = data_dir().resolve()
@@ -1379,14 +1440,55 @@ class TodoService:
                 raise ValueError("file_path must live inside VIDEO_DATA_DIR")
             if not resolved.exists():
                 raise ValueError(f"file_path does not exist: {src_path}")
-            if resolved != dest_path.resolve():
-                shutil.copy2(resolved, dest_path)
+            if kind == "keyframe":
+                pre_dims = _image_dimensions(resolved)
+                if pre_dims is None:
+                    raise ValueError(
+                        "Could not read keyframe image dimensions — keyframe must "
+                        "be a valid 16:9 image")
+                _require_16x9(pre_dims[0], pre_dims[1], "keyframe")
         elif file_url:
-            fetch_url(file_url, dest_path, max_mb * 1024 * 1024)
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=f".{kind}_{seq_num:04d}_", suffix=ext, dir=str(images_dir))
+            os.close(fd)
+            download_tmp = Path(tmp_name)
+            try:
+                fetch_url(file_url, download_tmp, max_mb * 1024 * 1024)
+                if kind == "keyframe":
+                    pre_dims = _image_dimensions(download_tmp)
+                    if pre_dims is None:
+                        raise ValueError(
+                            "Could not read keyframe image dimensions — keyframe "
+                            "must be a valid 16:9 image")
+                    _require_16x9(pre_dims[0], pre_dims[1], "keyframe")
+            except Exception:
+                download_tmp.unlink(missing_ok=True)
+                raise
         else:
             raise ValueError("Must provide image file upload, base64_data, file_path, or file_url")
 
-        width, height = self._probe_image_dims(dest_path)
+        # Da qua kiem tra: gio moi duoc thay artefact. Xoa ban cu KHAC duoi
+        # truoc khi ghi. Su co 2026-12-05: muse up lai keyframe shot 2 duoi dang
+        # .webp, nhung file .png cu van nam do. `get_uploaded_image_path` thu
+        # .png truoc nen moi noi doc (API, judge, assembler) deu tra ve ANH CU.
+        # Mot (kind, seq) chi duoc co dung mot file.
+        for _old in images_dir.glob(f"{kind}_{seq_num:04d}.*"):
+            if _old.resolve() == dest_path.resolve():
+                continue
+            if download_tmp is not None and _old.resolve() == download_tmp.resolve():
+                continue
+            _old.unlink(missing_ok=True)
+
+        if raw_bytes is not None:
+            dest_path.write_bytes(raw_bytes)
+        elif src_path is not None:
+            if resolved != dest_path.resolve():
+                shutil.copy2(resolved, dest_path)
+        elif file_url:
+            os.chmod(download_tmp, 0o644)
+            download_tmp.replace(dest_path)
+
+        width, height = pre_dims if pre_dims is not None else self._probe_image_dims(dest_path)
         img_sha = sha256_file(dest_path)
         t = now()
 
@@ -1898,29 +2000,57 @@ class TodoService:
         dest_path = videos_dir / f"seq_{seq_num:04d}.mp4"
 
         max_mb = int(RENDER_SPEC.get("limits", {}).get("max_video_mb", 2048))
-        if raw_bytes is not None:
-            if len(raw_bytes) > max_mb * 1024 * 1024:
-                raise ValueError("Uploaded video exceeds max_video_mb")
-            dest_path.write_bytes(raw_bytes)
-        elif src_path is not None:
-            resolved = Path(src_path).resolve()
-            sandbox = data_dir().resolve()
-            if sandbox not in resolved.parents and resolved != sandbox:
-                raise ValueError("file_path must live inside VIDEO_DATA_DIR")
-            if not resolved.exists():
-                raise ValueError(f"file_path does not exist: {src_path}")
-            if resolved != dest_path.resolve():
-                shutil.copy2(resolved, dest_path)
-        elif file_url:
-            fetch_url(file_url, dest_path, max_mb * 1024 * 1024)
-        else:
-            raise ValueError("Must provide video file upload, file_path, or file_url")
 
-        info = self._probe_submitted_video(dest_path)
-        dur_sec = float(info["duration_sec"])
-        if dur_sec <= 0:
-            dest_path.unlink(missing_ok=True)
-            raise ValueError("Submitted video has invalid duration <= 0s")
+        # Ghi vao file tam + probe TRUOC khi thay dest_path. Clip sai ti le
+        # khong duoc xoa clip cu cung seq_num (loi 2026-12-06: clip 3:2 ghi de
+        # len clip 16:9 hop le truoc khi bi phat hien).
+        staging: Path | None = None
+        try:
+            if raw_bytes is not None:
+                if len(raw_bytes) > max_mb * 1024 * 1024:
+                    raise ValueError("Uploaded video exceeds max_video_mb")
+                fd, tmp_name = tempfile.mkstemp(
+                    prefix=f".seq_{seq_num:04d}_", suffix=".mp4",
+                    dir=str(videos_dir))
+                os.close(fd)
+                staging = Path(tmp_name)
+                staging.write_bytes(raw_bytes)
+            elif src_path is not None:
+                resolved = Path(src_path).resolve()
+                sandbox = data_dir().resolve()
+                if sandbox not in resolved.parents and resolved != sandbox:
+                    raise ValueError("file_path must live inside VIDEO_DATA_DIR")
+                if not resolved.exists():
+                    raise ValueError(f"file_path does not exist: {src_path}")
+                if resolved != dest_path.resolve():
+                    fd, tmp_name = tempfile.mkstemp(
+                        prefix=f".seq_{seq_num:04d}_", suffix=".mp4",
+                        dir=str(videos_dir))
+                    os.close(fd)
+                    staging = Path(tmp_name)
+                    shutil.copy2(resolved, staging)
+            elif file_url:
+                fd, tmp_name = tempfile.mkstemp(
+                    prefix=f".seq_{seq_num:04d}_", suffix=".mp4",
+                    dir=str(videos_dir))
+                os.close(fd)
+                staging = Path(tmp_name)
+                fetch_url(file_url, staging, max_mb * 1024 * 1024)
+            else:
+                raise ValueError("Must provide video file upload, file_path, or file_url")
+
+            info = self._probe_submitted_video(staging if staging is not None else dest_path)
+            dur_sec = float(info["duration_sec"])
+            if dur_sec <= 0:
+                raise ValueError("Submitted video has invalid duration <= 0s")
+            _require_16x9(info.get("width"), info.get("height"), "video clip")
+
+            if staging is not None:
+                os.chmod(staging, 0o644)
+                staging.replace(dest_path)
+        finally:
+            if staging is not None:
+                staging.unlink(missing_ok=True)
 
         v_sha = sha256_file(dest_path)
         t = now()

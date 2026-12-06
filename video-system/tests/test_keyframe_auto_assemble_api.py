@@ -1,7 +1,12 @@
 """Cổng keyframe + tự ráp + giữ chỗ duyệt script — kiểm ở tầng HTTP (wiring)."""
 from __future__ import annotations
 
+import hashlib
+import io
+
 import pytest
+
+from PIL import Image
 
 
 @pytest.fixture()
@@ -396,3 +401,116 @@ def test_a_redrawn_keyframe_voids_the_old_gate_task(
     still_open = [t for t, s in status.items() if s == "open"]
     assert len(still_open) == 1, status
     assert still_open[0] != old[0]["task_id"]
+
+
+# ---------------------------------------------------------------------------
+# 16:9 gate — keyframe 3:2 phải bị chặn TRƯỚC khi ghi đè artefact cũ.
+# ---------------------------------------------------------------------------
+def _png_bytes(width: int, height: int, color=(10, 30, 60)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _aspect_job(client, ingest, make_item_fn, import_payload_factory, wav_file,
+                title="aspect-keyframe"):
+    item_id = make_item_fn(title)
+    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
+    payload["audio"]["file_path"] = str(wav_file(8.0))
+    assert client.post(f"/api/v1/items/{item_id}/shots/import",
+                       headers=ingest, json=payload).status_code == 201
+    return item_id
+
+
+def _upload_image(client, ingest, item_id, data: bytes, kind="keyframe",
+                  seq=1, shot=1):
+    data_fields = {"kind": kind, "seq_num": str(seq)}
+    if shot is not None:
+        data_fields["shot_index"] = str(shot)
+    return client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("img.png", data, "image/png")},
+        data=data_fields,
+    )
+
+
+def test_keyframe_16x9_is_accepted(client, ingest, make_item_fn,
+                                   import_payload_factory, wav_file):
+    item_id = _aspect_job(client, ingest, make_item_fn, import_payload_factory,
+                          wav_file, "kf-16x9")
+    r = _upload_image(client, ingest, item_id, _png_bytes(640, 360))
+    assert r.status_code == 201, r.text
+    img = r.json()["image"]
+    assert (img["width"], img["height"]) == (640, 360)
+
+
+def test_keyframe_3x2_is_rejected(client, ingest, make_item_fn,
+                                  import_payload_factory, wav_file):
+    item_id = _aspect_job(client, ingest, make_item_fn, import_payload_factory,
+                          wav_file, "kf-3x2")
+    r = _upload_image(client, ingest, item_id, _png_bytes(1920, 1280))
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert "16:9" in detail
+    assert "1920x1280" in detail
+
+    from backend.app.main import store as app_store
+    assert app_store.query_one(
+        "SELECT 1 FROM todo_images WHERE item_id=? AND kind='keyframe'",
+        (item_id,)) is None
+
+
+def test_bad_keyframe_does_not_destroy_the_existing_one(
+        client, ingest, make_item_fn, import_payload_factory, wav_file):
+    """Upload 3:2 lên shot đã có keyframe 16:9 → 422, artefact cũ còn nguyên.
+
+    Đây là test chống mất artefact: code cũ xoá file khác đuôi + ghi đè
+    `dest_path` rồi mới probe, nên ảnh 3:2 xoá mất ảnh 16:9 hợp lệ.
+    """
+    from backend.app.config import data_dir
+    from backend.app.main import store as app_store
+
+    item_id = _aspect_job(client, ingest, make_item_fn, import_payload_factory,
+                          wav_file, "kf-overwrite-guard")
+    good = _upload_image(client, ingest, item_id, _png_bytes(640, 360))
+    assert good.status_code == 201, good.text
+
+    row_before = app_store.query_one(
+        "SELECT sha256, image_asset_id FROM todo_images "
+        "WHERE item_id=? AND kind='keyframe' AND seq_num=1", (item_id,))
+    old_sha = row_before["sha256"]
+    old_asset = row_before["image_asset_id"]
+    path = data_dir() / "objects" / item_id / "images" / "keyframe_0001.png"
+    assert path.exists()
+    old_bytes = path.read_bytes()
+    assert hashlib.sha256(old_bytes).hexdigest() == old_sha
+
+    bad = _upload_image(client, ingest, item_id, _png_bytes(1920, 1280))
+    assert bad.status_code == 422, bad.text
+    assert "16:9" in bad.json()["detail"]
+
+    row_after = app_store.query_one(
+        "SELECT sha256, image_asset_id FROM todo_images "
+        "WHERE item_id=? AND kind='keyframe' AND seq_num=1", (item_id,))
+    assert row_after["sha256"] == old_sha
+    assert row_after["image_asset_id"] == old_asset
+    assert path.exists(), "file keyframe 16:9 cũ bị xoá"
+    assert path.read_bytes() == old_bytes
+    # Không được tạo asset mới cho upload sai.
+    img_assets = app_store.query_one(
+        "SELECT COUNT(*) c FROM assets WHERE item_id=? AND kind='image'",
+        (item_id,))["c"]
+    assert img_assets == 1
+
+
+def test_reference_3x2_is_still_accepted(client, ingest, make_item_fn,
+                                         import_payload_factory, wav_file):
+    """Ảnh tham chiếu được phép khác 16:9 — chỉ keyframe mới bị siết."""
+    item_id = _aspect_job(client, ingest, make_item_fn, import_payload_factory,
+                          wav_file, "ref-3x2")
+    r = _upload_image(client, ingest, item_id, _png_bytes(1920, 1280),
+                      kind="reference", seq=101, shot=1)
+    assert r.status_code == 201, r.text
+    img = r.json()["image"]
+    assert (img["width"], img["height"]) == (1920, 1280)

@@ -21,6 +21,9 @@ qc:
   duration_tolerance_sec: 0.25
   global_tolerance_sec: 1.0
   shortfall_warn_tolerance_sec: 0.5
+  # Dung sai ti le khung hinh cho keyframe/clip (16:9). Khong ep dung pixel
+  # 1280x720: 2048x1152, 2096x1184, 1248x704 deu hop le; 1920x1280 (3:2) thi khong.
+  aspect_ratio_tolerance: 0.02
 limits:
   max_shots_per_import: 500
   max_json_body_mb: 10
