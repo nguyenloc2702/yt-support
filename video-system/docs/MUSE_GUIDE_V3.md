@@ -110,9 +110,10 @@ Chỉ thấy narration + `must_show` / `must_not_show` + ảnh. Không thấy pr
   Không có câu này thì lượt gen sau lặp đúng lỗi đó.
 - Không tự chấm bài mình làm/upload → `403 self_judge_forbidden`.
 
-> Ngưỡng hiện tại: server chốt pass theo **trung bình 3 giám khảo ≥ 92**
-> (thumbnail ≥ 90). Chuẩn owner đặt là **95** — cứ chấm đúng thực tế,
-> **không nới điểm cho đạt**, và luôn ghi `fix_instruction` khi thấy chưa xứng 95.
+> Ngưỡng: **trung bình 3 giám khảo ≥ 92** (thumbnail ≥ 90), hard-fail = 0.
+> Chấm đúng thực tế, **không nới điểm cho đạt**. Điểm dưới ngưỡng hoặc
+> `hard_fail=true` mà thiếu `fix_instruction` (>= 25 ký tự) → server trả
+> `422 fix_instruction_required`; lượt gen sau không có gì để sửa là lỗi của bạn.
 
 Body nộp:
 

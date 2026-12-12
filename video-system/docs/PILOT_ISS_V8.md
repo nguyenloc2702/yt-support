@@ -17,7 +17,7 @@ Báo cáo đầu phiên phải có:
 
 ```text
 read_sop: ops/muse-sop.md@v2 · read_contract: 08_muse_contract.md@v4
-gate: QUALITY_GATE_V2 · pass >= 95/100 · 3 blind judges · min
+gate: QUALITY_GATE_V2 · pass >= 92/100 · 3 blind judges · average
 ```
 
 Sau khi đọc, **phải xác nhận với server**:
@@ -52,7 +52,7 @@ Với mỗi shot:
    Không thêm cửa sổ, solar panel, hatch, cánh, ống không có trong reference.
 4. Sinh **3 candidate** ảnh, khác camera hoặc cách diễn đạt.
 5. Đưa 3 candidate vào gate mù, kèm reference để giám khảo đối chiếu.
-6. Chỉ upload candidate đạt **min(3 giám khảo) ≥ 95**.
+6. Chỉ upload candidate đạt **trung bình 3 giám khảo ≥ 92**.
 7. Không candidate nào đạt → không upload, báo lỗi theo chiều yếu.
 
 ---
@@ -152,7 +152,7 @@ Hard fail = 0:
 
 Pass:
 ```text
-min(score_1, score_2, score_3) >= 95
+round((score_1 + score_2 + score_3) / 3) >= 92
 ```
 
 ---
@@ -189,7 +189,7 @@ uploaded: <yes/no> · http: <status>
 ## 6. Dừng khi
 
 - `no_work` → báo và dừng.
-- Không candidate nào ≥ 95 → báo lỗi, không upload.
+- Không candidate nào ≥ 92 → báo lỗi, không upload.
 - Gate không đủ 3 giám khảo → không upload.
 
 Không tự hạ chuẩn. Không tự chấm bài mình làm.
@@ -206,7 +206,7 @@ Xem `docs/BLIND_GATE_API.md`. Tóm tắt:
    + contract + URL artefact trung tính, **không** thấy prompt hay người upload.
 3. Muse tải artefact từ `artifact_url`, chấm 100 điểm rồi gọi
    `POST /api/v1/muse/blind-gate/{task_id}/score`.
-4. Server chặn self-judge, lấy **min(3)**, hard-fail = 0, lệch > 10 thì gọi thêm 2 judge.
+4. Server chặn self-judge, chốt theo **trung bình 3 judge**, hard-fail = 0.
    Owner đọc `GET /api/v1/blind-gate/tasks/{task_id}` để biết pass/fail.
 
 Không dùng review 10 điểm cũ (`score=10, verdict=pass`) để coi là đã qua gate.

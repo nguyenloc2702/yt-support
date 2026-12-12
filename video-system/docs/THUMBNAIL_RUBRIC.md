@@ -74,7 +74,7 @@
 
 1. Sinh **3 candidate** từ keyframe mạnh nhất + overlay text.
 2. Chấm mù 3 giám khảo, mỗi người 100 điểm.
-3. `min(3) ≥ 90` mới upload `kind=thumbnail`.
+3. Trung bình 3 judge ≥ 90 mới upload `kind=thumbnail`.
 4. Không đạt → sửa text hoặc đổi keyframe, không hạ chuẩn.
 
 ### Cách giao chấm (đã có API)

@@ -327,8 +327,9 @@ def _blind_payload(row: dict[str, Any], store: Any = None) -> dict[str, Any]:
         "artifact_url": f"/api/v1/blind-gate/tasks/{row['task_id']}/artifact",
         "score_endpoint": f"/api/v1/muse/blind-gate/{row['task_id']}/score",
         "score_fields_hint": (
-            "Nếu chấm total < ngưỡng chuẩn hoặc hard_fail=true, hãy gửi kèm "
-            "`fix_instruction` nêu rõ lỗi cụ thể và cách sửa cho lần gen lại."
+            "BẮT BUỘC: nếu total < ngưỡng hoặc hard_fail=true mà thiếu "
+            "`fix_instruction` (>= 25 ký tự), server trả 422 "
+            "`fix_instruction_required`. Nêu lỗi cụ thể ở đâu và sửa thế nào."
         ),
     }
     if row.get("anchor_seq") is not None:
@@ -883,6 +884,17 @@ def submit_score(store, task_id: str, judge: str, body: dict[str, Any]) -> dict[
     verdict = "pass" if total >= need_score else ("weak" if total >= need_score - 15 else "fail")
     if hard_fail:
         verdict = "fail"
+
+    # Không có fix_instruction thì lượt regen sau không biết sửa gì — đúng lỗi
+    # đã thấy trên prod: 336/784 task fail không kèm một dòng chỉ dẫn nào, muse
+    # chỉ còn "last_gate_feedback" rỗng và vẽ lại y nguyên. Chặn ở cửa nộp.
+    if (hard_fail or total < need_score) and (not fix_instruction or len(fix_instruction) < 25):
+        raise GateError(
+            422,
+            "Điểm dưới ngưỡng (hoặc hard_fail) phải kèm `fix_instruction` >= 25 ký tự: "
+            "lỗi cụ thể ở đâu và sửa thế nào cho lượt sau.",
+            "fix_instruction_required",
+        )
 
     store.execute(
         "INSERT INTO blind_gate_scores (id,task_id,judge,fidelity,specificity,continuity,"

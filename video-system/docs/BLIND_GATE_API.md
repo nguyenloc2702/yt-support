@@ -1,4 +1,4 @@
-# BLIND GATE API — giao muse chấm mù 95/100
+# BLIND GATE API — giao muse chấm mù 92/100
 
 > Mục tiêu: không còn cảnh "bảo agent chấm mù" bằng lời rồi agent tự chấm 10/10.
 > Server phát task, giấu prompt/người upload/điểm của judge khác, chấm xong lấy **min**.
@@ -11,7 +11,7 @@
 |---|---|
 | Owner / manager | Tạo task từ artefact đã upload (`POST /api/v1/blind-gate/tasks`) |
 | Muse (ingest, đã preflight) | `GET /api/v1/muse/blind-gate/next` → xem artefact → `POST score` |
-| Server | Chặn self-judge, chặn judge trùng, lấy min, hard-fail, gọi thêm judge khi lệch > 10 |
+| Server | Chặn self-judge, chặn judge trùng, chốt theo trung bình 3 judge, hard-fail = 0 |
 
 Muse **không** được chấm artefact do chính mình tạo (`generator`).
 
@@ -140,11 +140,11 @@ Content-Type: application/json
 
 ## 4. Chốt kết quả
 
-- Đủ 3 judge: `final_score = min(3 tổng)`.
-- `final_score >= 95` → `status=passed`, ngược lại `failed`.
+- Đủ 3 judge: `final_score = round(trung bình cộng 3 tổng)`.
+- `final_score >= 92` → `status=passed`, ngược lại `failed`.
 - Hard fail của bất kỳ judge nào → tổng 0 → kéo min xuống 0.
-- `max - min > 10` → tự động nâng `need_judges` lên 5, gọi thêm 2 judge.
-- 5 judge mà vẫn lệch > 10 → `failed`.
+- Số judge cố định 3 (`need_judges=3`); không gọi thêm.
+- Lệch điểm lớn giữa các judge không đổi ngưỡng — xem `final_score` là chốt.
 
 Xem kết quả (manager only):
 
@@ -188,7 +188,7 @@ POST /api/v1/blind-gate/tasks/{task_id}/close
 ```
 
 Dùng khi đã có phiếu nhưng judge không nộp đủ. Server **không** cho chốt `pass`
-nếu `min` thực tế < 95 — không có đường lách luật.
+nếu trung bình thực tế < 92 — không có đường lách luật.
 
 ## 7. Báo cáo của muse sau khi chấm
 

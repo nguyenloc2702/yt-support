@@ -27,7 +27,7 @@ def _task(store, generator="muse-01"):
 
 def _score(total=98, evidence="Capsule has empty seats visible through the window."):
     base = 100 - total
-    return {
+    body = {
         "fidelity": 30 - min(base, 10),
         "specificity": 20,
         "continuity": 20 - max(base - 10, 0),
@@ -35,6 +35,14 @@ def _score(total=98, evidence="Capsule has empty seats visible through the windo
         "craft": 15 - max(base - 10, 0),
         "evidence": evidence,
     }
+    # Dưới ngưỡng thì `fix_instruction` là bắt buộc (422 nếu thiếu) — helper
+    # phải gửi kèm, nếu không mọi test chấm điểm thấp sẽ chết vì lý do khác.
+    if total < 92:
+        body["fix_instruction"] = (
+            "Capsule window shows a helmeted figure; remove the figure and keep "
+            "the seat empty so the shot matches the narration."
+        )
+    return body
 
 
 def test_next_task_is_blind_and_skips_generator(store):
@@ -89,9 +97,43 @@ def test_hard_fail_forces_zero(store):
     tid = _task(store)["task_id"]
     body = _score(99)
     body.update({"hard_fail": True, "hard_fail_reason": "astronaut visible in cockpit"})
+    body["fix_instruction"] = (
+        "Astronaut visible in cockpit; re-render with an empty cabin and no crew."
+    )
     out = bg.submit_score(store, tid, "muse-02", body)
     assert out["received"]["total"] == 0
     assert out["received"]["verdict"] == "fail"
+
+
+def test_below_threshold_without_fix_instruction_is_refused(store):
+    """Điểm thấp mà không nói sửa gì thì lượt regen sau vẽ lại y nguyên."""
+    tid = _task(store)["task_id"]
+    body = _score(88)
+    body.pop("fix_instruction", None)
+    with pytest.raises(bg.GateError) as e:
+        bg.submit_score(store, tid, "muse-02", body)
+    assert e.value.code == "fix_instruction_required"
+    # Chưa ghi phiếu nào — judge gửi lại được ngay.
+    assert bg.result(store, tid)["scores"] == []
+
+    body["fix_instruction"] = "short"
+    with pytest.raises(bg.GateError) as e:
+        bg.submit_score(store, tid, "muse-02", body)
+    assert e.value.code == "fix_instruction_required"
+
+    body["fix_instruction"] = (
+        "Seat is occupied by a helmet; clear the cabin so it matches 'goes up empty'."
+    )
+    assert bg.submit_score(store, tid, "muse-02", body)["received"]["total"] == 86
+
+
+def test_hard_fail_without_fix_instruction_is_refused(store):
+    tid = _task(store)["task_id"]
+    body = _score(99)
+    body.update({"hard_fail": True, "hard_fail_reason": "astronaut visible in cockpit"})
+    with pytest.raises(bg.GateError) as e:
+        bg.submit_score(store, tid, "muse-02", body)
+    assert e.value.code == "fix_instruction_required"
 
 
 # --- Ảnh thật: judge phải được nhìn vật thật trước khi chấm fidelity ---------
@@ -272,6 +314,7 @@ def test_failed_gate_rejects_the_keyframe(store):
     tid = task["task_id"]
     body = _score(99)
     body.update({"hard_fail": True, "hard_fail_reason": "invented capsule"})
+    body["fix_instruction"] = "Capsule silhouette is invented; match the reference hull shape."
     bg.submit_score(store, tid, "muse-31", body)
 
     row = store.query_one(
@@ -308,6 +351,7 @@ def test_rejecting_keyframe_also_drops_its_clip(store):
     }, "owner")
     body = _score(99)
     body.update({"hard_fail": True, "hard_fail_reason": "invented capsule"})
+    body["fix_instruction"] = "Capsule silhouette is invented; match the reference hull shape."
     bg.submit_score(store, task["task_id"], "muse-51", body)
 
     shot = store.query_one(

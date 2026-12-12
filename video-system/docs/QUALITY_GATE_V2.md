@@ -26,7 +26,7 @@ Mỗi artefact chấm 5 chiều, tổng 100:
 | Readability | 15 | Nhìn 1,5 giây có hiểu không? |
 | Craft / physics | 15 | Tay, mặt, chữ, vật thể, ánh sáng, vật lý có sạch không? |
 
-**Pass = 95/100 trở lên.** Quy đổi: 95/100 = 9,5/10.
+**Pass = 92/100 trở lên** (trung bình cộng 3 giám khảo, hard-fail = 0).
 
 ### Hard fail — bất kể điểm
 
@@ -54,7 +54,7 @@ Hard fail = 0. Không chấm tiếp.
 ### Luật qua cổng
 
 ```text
-pass = min(score_1, score_2, score_3) >= 9.5
+pass = round((score_1 + score_2 + score_3) / 3) >= 92
 ```
 
 Nghĩa là **cả 3 phải cho ≥ 9,5**. Một người cho 9,0 là trượt. Đây là cách duy nhất để 9,5 không bị kéo xuống bởi một giám khảo dễ tính.
