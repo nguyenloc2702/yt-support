@@ -134,6 +134,13 @@ class TodoImageSubmitJson(BaseModel):
         default=None,
         description="seq_num của ảnh kind=reference đã dùng để vẽ keyframe này",
     )
+    force: bool = Field(
+        default=False,
+        description=(
+            "Cho phép ghi đè keyframe lên shot đã có clip ĐẠT. Mặc định chặn: "
+            "upload keyframe mới sẽ xoá clip đó vì clip vẽ từ ảnh neo cũ."
+        ),
+    )
     note: str | None = Field(default=None, max_length=500)
 
 

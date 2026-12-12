@@ -15,6 +15,7 @@ Workflow:
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -1356,8 +1357,13 @@ class TodoService:
         phash: str | None = None,
         retrieved_at: float | None = None,
         actor: str = "external_image_agent",
+        force: bool = False,
     ) -> dict[str, Any]:
-        """Upload/register a generated keyframe or character image back onto the TODO item."""
+        """Upload/register a generated keyframe or character image back onto the TODO item.
+
+        `force=True` cho phép ghi đè keyframe lên shot đã có clip đạt. Mặc định
+        chặn: xem `_guard_keyframe_over_passed_clip`.
+        """
         item = self.items.get(item_id)
         if not item or item["status"] == "deleted":
             raise KeyError(item_id)
@@ -1374,6 +1380,39 @@ class TodoService:
         kind = kind_aliases.get(kind, kind)
         if kind not in {"keyframe", "character", "scene", "reference", "thumbnail"}:
             raise ValueError("kind must be 'keyframe', 'character', 'scene', 'reference', or 'thumbnail'")
+
+        # Chặn ghi đè keyframe lên shot ĐÃ CÓ CLIP ĐẠT.
+        #
+        # Cascade bên dưới (xoá clip + video_hash=NULL + keyframe về
+        # pending_review) là đúng về logic — clip vẽ từ ảnh neo cũ thì không còn
+        # giá trị. Nhưng nó chạy VÔ ĐIỀU KIỆN: một lần upload keyframe muộn xoá
+        # sạch công đã làm, không cảnh báo, không event, người vừa chấm pass
+        # không hề biết.
+        #
+        # Sự cố 2026-12-13 (shot 5, ISS v7): clip được muse-03 pass 00:54, tới
+        # 01:17 một keyframe mới vào, video_hash về NULL, clip biến mất. Shot 5
+        # đã bị vậy 6 lần (video_version=6) và không bao giờ xong.
+        if kind == "keyframe" and not force:
+            guard_shots = (
+                [int(shot_index)] if shot_index is not None
+                else [int(x) for x in (covered_shot_indexes or [])]
+            )
+            passed: list[int] = []
+            for _si in guard_shots:
+                _row = self.store.query_one(
+                    "SELECT video_hash FROM shots WHERE item_id=? AND index_num=? "
+                    "AND status != 'superseded'",
+                    (item_id, _si),
+                )
+                if _row and str(_row.get("video_hash") or "").strip():
+                    passed.append(_si)
+            if passed:
+                raise ValueError(
+                    "Shot {} đã có clip ĐẠT. Upload keyframe mới sẽ XOÁ clip đó "
+                    "(clip được vẽ từ ảnh neo cũ nên mất căn cứ). Nếu thật sự "
+                    "muốn vẽ lại, gửi force=true.".format(
+                        ", ".join(str(x) for x in passed))
+                )
 
         if raw_bytes is None and file_bytes is not None:
             raw_bytes = file_bytes
@@ -1468,6 +1507,44 @@ class TodoService:
         else:
             raise ValueError("Must provide image file upload, base64_data, file_path, or file_url")
 
+        # Chặn nộp lại đúng ảnh đã có. Su co 2026-12-05: keyframe shot 2 bị
+        # xoá vì vẽ sai (thùng phuy thay vì mảnh vỡ Skylab), muse up lại Y NGUYÊN
+        # bytes cũ. Không có luật này thì "vẽ lại từ ảnh thật" thành thao tác
+        # copy-paste, và cổng ảnh thật bị vô hiệu bằng một lần upload lại.
+        #
+        # Luật phải chạy TRƯỚC khi ghi đĩa. Trên đường re-upload, `dest_path`
+        # chính là file keyframe đang dùng: ghi trước rồi mới kiểm thì vừa ghi
+        # đè vừa unlink, xoá mất ảnh hiện hành trong khi `todo_images` vẫn trỏ
+        # vào nó.
+        #
+        # Trước đây luật chỉ chạy khi CHƯA có row `todo_images` (lần upload đầu),
+        # nên shot đã có keyframe vẫn nộp lại y nguyên bytes cũ được, và vẫn
+        # cascade xoá clip — upload lại một tấm ảnh y hệt lại phá được một clip
+        # đã đạt. Bỏ điều kiện đó.
+        if kind == "keyframe":
+            if raw_bytes is not None:
+                incoming_sha = hashlib.sha256(raw_bytes).hexdigest()
+            elif src_path is not None:
+                incoming_sha = sha256_file(resolved)
+            elif download_tmp is not None:
+                incoming_sha = sha256_file(download_tmp)
+            else:
+                incoming_sha = ""
+            if incoming_sha:
+                prefix = f"items/{item_id}/images/{kind}_{int(seq_num):04d}"
+                old = self.store.query_one(
+                    "SELECT id FROM assets WHERE sha256=? AND storage_key LIKE ? LIMIT 1",
+                    (incoming_sha, prefix + "%"),
+                )
+                if old:
+                    if download_tmp is not None:
+                        download_tmp.unlink(missing_ok=True)
+                    raise ValueError(
+                        "Ảnh này trùng sha256 với bản đã có của shot này. "
+                        "Mở ảnh reference rồi vẽ LẠI — nộp lại bản cũ không tính "
+                        "là đã sửa."
+                    )
+
         # Da qua kiem tra: gio moi duoc thay artefact. Xoa ban cu KHAC duoi
         # truoc khi ghi. Su co 2026-12-05: muse up lai keyframe shot 2 duoi dang
         # .webp, nhung file .png cu van nam do. `get_uploaded_image_path` thu
@@ -1493,27 +1570,6 @@ class TodoService:
         img_sha = sha256_file(dest_path)
         t = now()
 
-        # Chặn nộp lại đúng ảnh vừa bị bỏ. Su co 2026-12-05: keyframe shot 2 bị
-        # xoá vì vẽ sai (thùng phuy thay vì mảnh vỡ Skylab), muse up lại Y NGUYÊN
-        # bytes cũ. Không có luật này thì "vẽ lại từ ảnh thật" thành thao tác
-        # copy-paste, và cổng ảnh thật bị vô hiệu bằng một lần upload lại.
-        if kind == "keyframe" and not self.store.query_one(
-            "SELECT 1 FROM todo_images WHERE item_id=? AND kind=? AND seq_num=?",
-            (item_id, kind, int(seq_num)),
-        ):
-            prefix = f"items/{item_id}/images/{kind}_{int(seq_num):04d}"
-            old = self.store.query_one(
-                "SELECT id FROM assets WHERE sha256=? AND storage_key LIKE ? LIMIT 1",
-                (img_sha, prefix + "%"),
-            )
-            if old:
-                dest_path.unlink(missing_ok=True)
-                raise ValueError(
-                    "Ảnh này chính là bản đã bị bỏ trước đó (sha256 trùng). "
-                    "Mở ảnh reference rồi vẽ LẠI — nộp lại bản cũ không tính là "
-                    "đã sửa."
-                )
-
         ast_id = new_id("ast")
         storage_key = f"items/{item_id}/images/{dest_path.name}"
 
@@ -1521,6 +1577,7 @@ class TodoService:
         if shot_index and shot_index not in target_shots:
             target_shots.insert(0, int(shot_index))
 
+        killed_clips: list[dict] = []
         with self.store.transaction() as conn:
             conn.execute(
                 "INSERT INTO assets (id,item_id,kind,storage_key,sha256,size,"
@@ -1611,10 +1668,16 @@ class TodoService:
                             cov = []
                         if cov != [int(s_idx)]:
                             continue
+                        _old = conn.execute(
+                            "SELECT video_hash FROM shots WHERE item_id=? AND index_num=? "
+                            "AND status != 'superseded'", (item_id, int(s_idx))
+                        ).fetchone()
+                        _old_hash = (_old[0] if _old else "") or ""
+                        _clip_seq = int(clip["seq_num"] if hasattr(clip, "keys")
+                                        else clip[0])
                         conn.execute(
                             "DELETE FROM todo_videos WHERE item_id=? AND seq_num=?",
-                            (item_id, int(clip["seq_num"] if hasattr(clip, "keys")
-                                           else clip[0])),
+                            (item_id, _clip_seq),
                         )
                         conn.execute(
                             "UPDATE shots SET video_hash=NULL, video_asset_id=NULL, "
@@ -1623,6 +1686,23 @@ class TodoService:
                             "AND status != 'superseded'",
                             (t, item_id, int(s_idx)),
                         )
+                        killed_clips.append(
+                            {"shot_index": int(s_idx), "clip_seq": _clip_seq,
+                             "old_video_hash": _old_hash}
+                        )
+
+        # Cascade xoá clip là đúng, nhưng phải để lại dấu vết: trước đây nó chạy
+        # im lặng, người vừa chấm pass không biết bài của mình đã bị bỏ.
+        for _k in killed_clips:
+            try:
+                self.items.event(
+                    item_id, None, "shot.clip_killed_by_keyframe", actor,
+                    {"shot_index": _k["shot_index"], "clip_seq": _k["clip_seq"],
+                     "old_video_hash": _k["old_video_hash"],
+                     "reason": "keyframe_moi_thay_anh_neo"},
+                )
+            except Exception:  # noqa: BLE001 — event không được làm hỏng upload
+                logger.warning("khong ghi duoc event clip_killed (item=%s)", item_id)
 
         img_cnt = self.store.query_one(
             "SELECT COUNT(*) c FROM todo_images WHERE item_id=?", (item_id,)

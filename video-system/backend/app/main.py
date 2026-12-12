@@ -1232,6 +1232,8 @@ async def submit_todo_image(item_id: str, request: Request):
                 else:
                     covered = [int(x.strip()) for x in cov_str.split(",") if x.strip()]
             note = str(form.get("note") or "") or None
+            force_raw = str(form.get("force") or "").strip().lower()
+            force = force_raw in {"1", "true", "yes", "on"}
             res = await run_in_threadpool(
                 todos.submit_image,
                 item_id,
@@ -1245,6 +1247,7 @@ async def submit_todo_image(item_id: str, request: Request):
                 covered_shot_indexes=covered,
                 note=note,
                 uploaded_by=uploader,
+                force=force,
                 # Provenance cho ảnh thật: bắt buộc khi publish dùng ảnh của người
                 # khác. Muse tự thu thập reference thì phải khai nguồn ngay đây.
                 license=str(form.get("license") or "") or None,
@@ -1283,6 +1286,7 @@ async def submit_todo_image(item_id: str, request: Request):
                 prompt_used=body.prompt_used,
                 covered_shot_indexes=body.covered_shot_indexes,
                 note=body.note,
+                force=bool(body.force),
             )
     except KeyError:
         raise HTTPException(404, "todo item not found")
