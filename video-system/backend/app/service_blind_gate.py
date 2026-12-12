@@ -4,7 +4,7 @@ Luồng:
   owner tạo task từ artefact (item_id/seq/kind) + narration + must_show/must_not_show
   → muse gọi `GET /api/v1/muse/blind-gate/next` nhận payload MÙ
   → muse chấm `POST /api/v1/muse/blind-gate/{task_id}/score`
-  → server lấy min(3 judge), hard-fail = 0, lệch > 10 thì gọi thêm 2 judge.
+  → server lấy trung bình cộng (làm tròn) của 3 judge, hard-fail = 0.
 
 Muse chỉ thấy: task_id, narration, must_show/must_not_show, on_screen_text,
 duration, kind và URL artefact trung tính. Không thấy prompt, filename, model,
@@ -13,6 +13,7 @@ người upload, item_id, seq, hay điểm của judge khác.
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 from typing import Any
@@ -21,12 +22,12 @@ from . import service_contract as contract
 
 RUBRIC = "RUBRIC_100@v1"
 THUMBNAIL_RUBRIC = "THUMBNAIL_RUBRIC@v1"
-PASS_THRESHOLD = 95
+PASS_THRESHOLD = 92
 THUMBNAIL_PASS = 90
 DEFAULT_JUDGES = 3
-EXTRA_JUDGES = 2
+EXTRA_JUDGES = 0
 DISAGREEMENT_LIMIT = 10
-MAX_JUDGES = DEFAULT_JUDGES + EXTRA_JUDGES
+MAX_JUDGES = DEFAULT_JUDGES
 
 DIMENSIONS = {
     "fidelity": 30,
@@ -79,6 +80,13 @@ REALITY_CLAUSE = (
     "→ hard_fail, fidelity 0, tổng 0. "
     "Vẽ một vật CÓ THẬT mà không giống vật thật là lỗi nặng nhất, nặng hơn cả xấu."
 )
+ANIMATION_CLAUSE = (
+    "BẮT BUỘC ANIMATION THẬT (CẤM KEN BURNS): Clip phải có chuyển động chủ thể, "
+    "cơ chế hoặc vật lý thực sự giữa đầu–giữa–cuối (nhân vật cử động, vật thể xoay/trôi/tách lớp, "
+    "khói/lửa/sóng/ánh sáng động, parallax 3D thật). Nếu clip chỉ là ảnh tĩnh lia máy/zoom "
+    "(Ken Burns) hoặc chủ thể đứng yên hoàn toàn → hard_fail = true, craft = 0, tổng 0. "
+    "Evidence bắt buộc nêu rõ chủ thể đã dịch chuyển/biến đổi gì từ đầu tới cuối clip."
+)
 _DDL_SCORES = """
 CREATE TABLE IF NOT EXISTS blind_gate_scores (
   id TEXT PRIMARY KEY,
@@ -94,6 +102,7 @@ CREATE TABLE IF NOT EXISTS blind_gate_scores (
   total INTEGER NOT NULL,
   verdict TEXT NOT NULL,
   evidence TEXT NOT NULL,
+  fix_instruction TEXT,
   created_at REAL NOT NULL,
   UNIQUE(task_id, judge)
 )
@@ -126,6 +135,11 @@ def _ensure(store) -> None:
     # bytes thì dùng lại task (đỡ 3 lượt judge), vẽ lại thì task cũ phải void.
     if "artifact_sha" not in cols:
         store.execute("ALTER TABLE blind_gate_tasks ADD COLUMN artifact_sha TEXT")
+    if "circuit_counted" not in cols:
+        store.execute("ALTER TABLE blind_gate_tasks ADD COLUMN circuit_counted INTEGER NOT NULL DEFAULT 0")
+    scols = {r["name"] for r in store.query("PRAGMA table_info(blind_gate_scores)")}
+    if "fix_instruction" not in scols:
+        store.execute("ALTER TABLE blind_gate_scores ADD COLUMN fix_instruction TEXT")
 
 
 def _loads(value: str | None) -> list[str]:
@@ -287,21 +301,18 @@ def _facts_from_references(store, item_id: str, kind: str, seq: int) -> list[str
 
 
 def _available_reference_seqs(store, item_id: str, kind: str, seq: int) -> set[int]:
-    """Ảnh reference thật đang có cho shot của artefact này."""
-    row = store.query_one(
-        "SELECT shot_index FROM todo_images WHERE item_id=? AND kind=? AND seq_num=?",
-        (item_id, kind, int(seq)),
-    )
-    if not row or row["shot_index"] is None:
+    """Ảnh reference thật đang có cho shot của artefact này (hỗ trợ cả keyframe và clip)."""
+    shot_index = contract.shot_index_for_artifact(store, item_id, kind, int(seq))
+    if shot_index is None:
         return set()
     refs = store.query(
         "SELECT seq_num FROM todo_images WHERE item_id=? AND kind='reference' AND shot_index=?",
-        (item_id, int(row["shot_index"])),
+        (item_id, int(shot_index)),
     )
     return {int(r["seq_num"]) for r in refs}
 
 
-def _blind_payload(row: dict[str, Any]) -> dict[str, Any]:
+def _blind_payload(row: dict[str, Any], store: Any = None) -> dict[str, Any]:
     """Chỉ trả field được phép thấy — không item_id/seq/generator/score."""
     ref_ids = _loads(row.get("reference_ids_json"))
     payload = {
@@ -315,6 +326,10 @@ def _blind_payload(row: dict[str, Any]) -> dict[str, Any]:
         "rubric": row["rubric"],
         "artifact_url": f"/api/v1/blind-gate/tasks/{row['task_id']}/artifact",
         "score_endpoint": f"/api/v1/muse/blind-gate/{row['task_id']}/score",
+        "score_fields_hint": (
+            "Nếu chấm total < ngưỡng chuẩn hoặc hard_fail=true, hãy gửi kèm "
+            "`fix_instruction` nêu rõ lỗi cụ thể và cách sửa cho lần gen lại."
+        ),
     }
     if row.get("anchor_seq") is not None:
         payload["keyframe_url"] = f"/api/v1/blind-gate/tasks/{row['task_id']}/keyframe"
@@ -324,6 +339,28 @@ def _blind_payload(row: dict[str, Any]) -> dict[str, Any]:
             "hoặc đổi ánh sáng chủ đạo → `continuity` = 0 và hard_fail. "
             "Mở cả hai rồi mới chấm."
         )
+    if row["artifact_kind"] == "clip":
+        payload["animation_clause"] = ANIMATION_CLAUSE
+        if store is not None:
+            try:
+                vrow = store.query_one(
+                    "SELECT qc_meta_json FROM todo_videos WHERE item_id=? AND seq_num=?",
+                    (row["item_id"], int(row["artifact_seq"])),
+                )
+                if vrow and vrow.get("qc_meta_json"):
+                    qc_meta = json.loads(vrow["qc_meta_json"])
+                    if qc_meta.get("motion_warning"):
+                        payload["motion_qc_alert"] = {
+                            "warning": qc_meta["motion_warning"],
+                            "diff_start_end": qc_meta.get("diff_start_end"),
+                            "max_step_diff": qc_meta.get("max_step_diff"),
+                            "instruction": (
+                                "CẢNH BÁO TỰ ĐỘNG: Máy đo chuyển động rất thấp. "
+                                "Soi thật kỹ — nếu chỉ là Ken Burns/ảnh tĩnh lia máy → BẮT BUỘC hard_fail=true."
+                            ),
+                        }
+            except Exception:
+                pass
     if row["artifact_kind"] == "thumbnail":
         payload["dimension_meaning"] = THUMBNAIL_MEANING
         payload["pass_threshold"] = THUMBNAIL_PASS
@@ -346,11 +383,44 @@ def _blind_payload(row: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _artifact_author(store, row: dict[str, Any]) -> str | None:
+    """Resolve the true author of a blind-gate task (falling back to shots table when generator is NULL)."""
+    gen = str(row.get("generator") or "").strip()
+    if gen:
+        return gen
+    kind = row.get("artifact_kind")
+    item_id = row.get("item_id")
+    if not item_id:
+        return None
+    if kind == "keyframe":
+        sidx = _keyframe_shot_index(store, row)
+        if sidx is not None:
+            srow = store.query_one(
+                "SELECT keyframe_uploaded_by, uploaded_by FROM shots "
+                "WHERE item_id=? AND index_num=? AND status != 'superseded'",
+                (item_id, int(sidx)),
+            )
+            if srow:
+                return str(srow.get("keyframe_uploaded_by") or srow.get("uploaded_by") or "").strip() or None
+    elif kind == "clip":
+        sidxs = _clip_shot_indexes(store, row)
+        if sidxs:
+            srow = store.query_one(
+                "SELECT uploaded_by, declared_generator FROM shots "
+                "WHERE item_id=? AND index_num=? AND status != 'superseded'",
+                (item_id, int(sidxs[0])),
+            )
+            if srow:
+                return str(srow.get("uploaded_by") or srow.get("declared_generator") or "").strip() or None
+    return None
+
+
 def next_task(store, judge: str) -> dict[str, Any]:
     _ensure(store)
+    settle_stale_open_tasks(store)
     rows = store.query("SELECT * FROM blind_gate_tasks WHERE status='open' ORDER BY created_at")
     for row in rows:
-        if row.get("generator") == judge:
+        if _artifact_author(store, row) == judge:
             continue
         done = store.query_one(
             "SELECT 1 FROM blind_gate_scores WHERE task_id=? AND judge=?",
@@ -358,7 +428,7 @@ def next_task(store, judge: str) -> dict[str, Any]:
         )
         if done:
             continue
-        return {"task": _blind_payload(row), "reason": None}
+        return {"task": _blind_payload(row, store=store), "reason": None}
     return {"task": None, "reason": "no_judge_task"}
 
 
@@ -397,32 +467,225 @@ def reference_info(store, task_id: str, index: int) -> dict[str, Any]:
     return {"item_id": row["item_id"], "seq": int(ref_ids[index])}
 
 
-def _reject_keyframe(store, row: dict[str, Any]) -> None:
-    """Gate mù FAIL thì keyframe không còn là "đã duyệt".
-
-    Su co 2026-12-05: gate cho keyframe shot 1 **0 điểm**, nhưng
-    `shots.keyframe_status` vẫn là `approved` vì duyệt keyframe chạy bằng một
-    đường phiếu cũ (2 approve) tách rời gate mù. Kết quả: cổng 95 không có
-    răng — nó chỉ tạo ra báo cáo, còn pipeline vẫn đi tiếp.
-
-    Chỉ hạ, không bao giờ nâng. Gate pass không tự duyệt; duyệt vẫn là việc
-    của người.
-    """
+def _keyframe_shot_index(store, row: dict[str, Any]) -> int | None:
     if row.get("artifact_kind") != "keyframe":
-        return
+        return None
     img = store.query_one(
         "SELECT shot_index FROM todo_images WHERE item_id=? AND kind='keyframe' AND seq_num=?",
         (row["item_id"], int(row["artifact_seq"])),
     )
     shot_index = img["shot_index"] if img else int(row["artifact_seq"])
+    return int(shot_index) if shot_index is not None else None
+
+
+def _clip_shot_indexes(store, row: dict[str, Any]) -> list[int]:
+    if row.get("artifact_kind") != "clip":
+        return []
+    vid = store.query_one(
+        "SELECT covered_shot_indexes FROM todo_videos WHERE item_id=? AND seq_num=?",
+        (row["item_id"], int(row["artifact_seq"])),
+    )
+    if vid and vid.get("covered_shot_indexes"):
+        try:
+            cov = [int(x) for x in json.loads(vid["covered_shot_indexes"]) if int(x) >= 1]
+            if cov:
+                return cov
+        except (TypeError, ValueError):
+            pass
+    return [int(row["artifact_seq"])]
+
+
+def _item_pipeline_version(store, item_id: str) -> int:
+    try:
+        r = store.query_one("SELECT pipeline_version FROM items WHERE id=?", (item_id,))
+        return int((r or {}).get("pipeline_version") or 1)
+    except Exception:
+        return 1
+
+
+def _reset_shot_fail(store, item_id: str, shot_indexes: list[int]) -> None:
+    if _item_pipeline_version(store, item_id) < 2 or not shot_indexes:
+        return
+    try:
+        cols = {r["name"] for r in store.query("PRAGMA table_info(shots)")}
+        if "consecutive_gate_fails" not in cols:
+            return
+        t = time.time()
+        for idx in shot_indexes:
+            store.execute(
+                "UPDATE shots SET consecutive_gate_fails=0, updated_at=? "
+                "WHERE item_id=? AND index_num=? AND status != 'superseded'",
+                (t, item_id, int(idx)),
+            )
+    except Exception:
+        pass
+
+
+def _record_shot_fail_once(store, row: dict[str, Any]) -> None:
+    """3-Fail Circuit Breaker (Component 5): đếm tối đa 1 lần / task_id cho job v2."""
+    task_id = row["task_id"]
+    item_id = row["item_id"]
+    if _item_pipeline_version(store, item_id) < 2:
+        return
+    kind = row.get("artifact_kind")
+    if kind == "keyframe":
+        si = _keyframe_shot_index(store, row)
+        shot_indexes = [si] if si is not None else []
+    elif kind == "clip":
+        shot_indexes = _clip_shot_indexes(store, row)
+    else:
+        return
+    if not shot_indexes:
+        return
+
+    claimed = store.cas_update(
+        "UPDATE blind_gate_tasks SET circuit_counted=1 WHERE task_id=? AND COALESCE(circuit_counted,0)=0",
+        (task_id,),
+    )
+    if not claimed:
+        return
+
+    try:
+        cols = {r["name"] for r in store.query("PRAGMA table_info(shots)")}
+        if "consecutive_gate_fails" not in cols or "prompt_status" not in cols:
+            return
+    except Exception:
+        return
+
+    t = time.time()
+    for idx in shot_indexes:
+        srow = store.query_one(
+            "SELECT id, consecutive_gate_fails, prompt_revision_count, prompt_round "
+            "FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
+            (item_id, int(idx)),
+        )
+        if not srow:
+            continue
+        fails = int(srow.get("consecutive_gate_fails") or 0) + 1
+        rev_count = int(srow.get("prompt_revision_count") or 0)
+        if fails >= 3:
+            if rev_count < 1:
+                next_round = int(srow.get("prompt_round") or 1) + 1
+                store.execute(
+                    "UPDATE shots SET prompt_status='needs_revision', prompt_revision_count=1, "
+                    "consecutive_gate_fails=0, prompt_round=?, updated_at=? WHERE id=?",
+                    (next_round, t, srow["id"]),
+                )
+            else:
+                store.execute(
+                    "UPDATE shots SET prompt_status='needs_owner', consecutive_gate_fails=?, updated_at=? WHERE id=?",
+                    (fails, t, srow["id"]),
+                )
+        else:
+            store.execute(
+                "UPDATE shots SET consecutive_gate_fails=?, updated_at=? WHERE id=?",
+                (fails, t, srow["id"]),
+            )
+
+
+def _approve_keyframe(store, row: dict[str, Any]) -> None:
+    """Blind Gate 3 giám khảo đã PASS thì tự chốt keyframe_status='approved'."""
+    shot_index = _keyframe_shot_index(store, row)
+    if shot_index is None:
+        return
+    store.execute(
+        "UPDATE shots SET keyframe_status='approved', updated_at=? "
+        "WHERE item_id=? AND index_num=? AND status != 'superseded'",
+        (time.time(), row["item_id"], shot_index),
+    )
+    _reset_shot_fail(store, row["item_id"], [shot_index])
+
+
+def _approve_clip(store, row: dict[str, Any]) -> None:
+    """Unified Blind Gate v3 (Component 5): clip PASS tự chốt board_status='green'."""
+    if row.get("artifact_kind") != "clip":
+        return
+    shot_indexes = _clip_shot_indexes(store, row)
+    if not shot_indexes:
+        return
+    is_audit = (row.get("created_by") or "") == "owner-audit"
+    if _item_pipeline_version(store, row["item_id"]) < 2 and not is_audit:
+        return
+    try:
+        cols = {r["name"] for r in store.query("PRAGMA table_info(shots)")}
+        if "board_status" not in cols:
+            return
+    except Exception:
+        return
+    t = time.time()
+    for idx in shot_indexes:
+        store.execute(
+            "UPDATE shots SET board_status='green', updated_at=? "
+            "WHERE item_id=? AND index_num=? AND status != 'superseded'",
+            (t, row["item_id"], int(idx)),
+        )
+    _reset_shot_fail(store, row["item_id"], shot_indexes)
+
+
+def _reject_clip(store, row: dict[str, Any]) -> None:
+    """Unified Blind Gate v3 (Component 5): clip FAIL trả shot về làm lại."""
+    if row.get("artifact_kind") != "clip":
+        return
+    shot_indexes = _clip_shot_indexes(store, row)
+    if not shot_indexes:
+        return
+    is_v2 = _item_pipeline_version(store, row["item_id"]) >= 2
+    is_audit = (row.get("created_by") or "") == "owner-audit"
+    if not is_v2 and not is_audit:
+        return
+    try:
+        cols = {r["name"] for r in store.query("PRAGMA table_info(shots)")}
+        if "board_status" in cols:
+            t = time.time()
+            if is_v2:
+                for idx in shot_indexes:
+                    store.execute(
+                        "UPDATE shots SET board_status='red', red_open=0, updated_at=? "
+                        "WHERE item_id=? AND index_num=? AND status != 'superseded'",
+                        (t, row["item_id"], int(idx)),
+                    )
+            elif is_audit:
+                for idx in shot_indexes:
+                    store.execute(
+                        "UPDATE shot_reviews SET stale=1 WHERE item_id=? AND shot_index=? AND stale=0",
+                        (row["item_id"], int(idx)),
+                    )
+                    store.execute(
+                        "UPDATE shots SET video_hash=NULL, video_asset_id=NULL, board_status='pending', "
+                        "generated_duration_sec=NULL, claimed_by=NULL, claim_lease_until=NULL, updated_at=? "
+                        "WHERE item_id=? AND index_num=? AND status != 'superseded'",
+                        (t, row["item_id"], int(idx)),
+                    )
+                if len(shot_indexes) == 1:
+                    store.execute(
+                        "DELETE FROM todo_videos WHERE item_id=? AND seq_num=?",
+                        (row["item_id"], int(row["artifact_seq"])),
+                    )
+    except Exception:
+        pass
+    _record_shot_fail_once(store, row)
+
+
+def _reject_keyframe(store, row: dict[str, Any]) -> None:
+    """Gate mù FAIL thì keyframe không còn là "đã duyệt"."""
+    shot_index = _keyframe_shot_index(store, row)
     if shot_index is None:
         return
     t = time.time()
-    store.execute(
-        "UPDATE shots SET keyframe_status='rejected', updated_at=? "
-        "WHERE item_id=? AND index_num=? AND status != 'superseded'",
-        (t, row["item_id"], int(shot_index)),
-    )
+    is_audit = (row.get("created_by") or "") == "owner-audit"
+    if is_audit:
+        store.execute(
+            "UPDATE shots SET keyframe_status='rejected', keyframe_claimed_by=NULL, "
+            "keyframe_claim_lease_until=NULL, claimed_by=NULL, claim_lease_until=NULL, updated_at=? "
+            "WHERE item_id=? AND index_num=? AND status != 'superseded'",
+            (t, row["item_id"], int(shot_index)),
+        )
+    else:
+        store.execute(
+            "UPDATE shots SET keyframe_status='rejected', updated_at=? "
+            "WHERE item_id=? AND index_num=? AND status != 'superseded'",
+            (t, row["item_id"], int(shot_index)),
+        )
     store.execute(
         "UPDATE keyframe_reviews SET stale=1 WHERE item_id=? AND shot_index=? AND stale=0",
         (row["item_id"], int(shot_index)),
@@ -451,12 +714,32 @@ def _reject_keyframe(store, row: dict[str, Any]) -> None:
             "DELETE FROM todo_videos WHERE item_id=? AND seq_num=?",
             (row["item_id"], int(clip["seq_num"])),
         )
+        store.execute(
+            "UPDATE blind_gate_tasks SET status='void' "
+            "WHERE item_id=? AND artifact_kind='clip' AND artifact_seq=? AND status='open'",
+            (row["item_id"], int(clip["seq_num"])),
+        )
     store.execute(
         "UPDATE shots SET video_hash=NULL, video_asset_id=NULL, board_status='pending', "
         "generated_duration_sec=NULL, updated_at=? "
         "WHERE item_id=? AND index_num=? AND status != 'superseded'",
         (t, row["item_id"], int(shot_index)),
     )
+    _record_shot_fail_once(store, row)
+
+
+def _apply_task_outcome(store, row: dict[str, Any], verdict: str) -> None:
+    kind = row.get("artifact_kind")
+    if verdict == "fail":
+        if kind == "keyframe":
+            _reject_keyframe(store, row)
+        elif kind == "clip":
+            _reject_clip(store, row)
+    elif verdict == "pass":
+        if kind == "keyframe":
+            _approve_keyframe(store, row)
+        elif kind == "clip":
+            _approve_clip(store, row)
 
 
 def _recompute(store, task_id: str) -> None:
@@ -464,30 +747,98 @@ def _recompute(store, task_id: str) -> None:
     if not row or row["status"] != "open":
         return
     scores = store.query(
-        "SELECT total FROM blind_gate_scores WHERE task_id=?", (task_id,)
+        "SELECT total, hard_fail FROM blind_gate_scores WHERE task_id=?", (task_id,)
     )
     need = int(row["need_judges"])
-    if len(scores) < need:
-        return
     totals = [int(s["total"]) for s in scores]
-    spread = max(totals) - min(totals)
-    if spread > DISAGREEMENT_LIMIT and need < MAX_JUDGES:
-        store.execute(
-            "UPDATE blind_gate_tasks SET need_judges=? WHERE task_id=? AND status='open'",
-            (MAX_JUDGES, task_id),
-        )
-        return
-    final = min(totals)
     need_score = int(row["threshold"] or PASS_THRESHOLD)
-    verdict = "pass" if final >= need_score and spread <= DISAGREEMENT_LIMIT else "fail"
+
+    if len(scores) < need:
+        # Early Fail Closure (Component 5 — bật cho Pipeline v2):
+        # Từ 2 phiếu trở lên, nếu kể cả phiếu còn lại đều cho 100 mà trung bình
+        # vẫn < threshold → chốt fail ngay lập tức.
+        if len(scores) >= 2 and _item_pipeline_version(store, row["item_id"]) >= 2:
+            remaining = need - len(scores)
+            max_possible = round((sum(totals) + 100 * remaining) / need)
+            if max_possible < need_score:
+                early_avg = round(sum(totals) / len(totals))
+                store.execute(
+                    "UPDATE blind_gate_tasks SET status='failed', final_score=?, final_verdict='fail' "
+                    "WHERE task_id=? AND status='open'",
+                    (early_avg, task_id),
+                )
+                _apply_task_outcome(store, row, "fail")
+        return
+
+    final = round(sum(totals) / len(totals))
+    verdict = "pass" if final >= need_score else "fail"
     status = "passed" if verdict == "pass" else "failed"
     store.execute(
         "UPDATE blind_gate_tasks SET status=?, final_score=?, final_verdict=? "
         "WHERE task_id=? AND status='open'",
         (status, final, verdict, task_id),
     )
-    if verdict == "fail":
-        _reject_keyframe(store, row)
+    _apply_task_outcome(store, row, verdict)
+
+
+def settle_stale_open_tasks(
+    store, max_wait_sec: float | None = None, online_window_sec: float = 900.0
+) -> int:
+    """Dynamic Quorum Fallback: sau 30 phút chờ mà số muse online đủ điều kiện < 3
+    và task đã có >= 2 phiếu thì tự chốt bằng trung bình 2 phiếu để không deadlock."""
+    _ensure(store)
+    wait_sec = (
+        float(max_wait_sec)
+        if max_wait_sec is not None
+        else float(os.environ.get("VIDEO_BLIND_GATE_QUORUM_FALLBACK_SEC", "1800") or 1800)
+    )
+    now_ts = time.time()
+    cutoff_task = now_ts - wait_sec
+    cutoff_presence = now_ts - online_window_sec
+
+    try:
+        pres_rows = store.query(
+            "SELECT DISTINCT identity FROM muse_presence WHERE last_seen >= ?",
+            (cutoff_presence,),
+        )
+    except Exception:
+        return 0
+
+    online_identities = {str(r["identity"]) for r in pres_rows if r.get("identity")}
+    if not online_identities:
+        return 0
+
+    open_rows = store.query(
+        "SELECT * FROM blind_gate_tasks WHERE status='open' AND created_at <= ?",
+        (cutoff_task,),
+    )
+    settled = 0
+    for row in open_rows:
+        need = int(row.get("need_judges") or DEFAULT_JUDGES)
+        gen = (_artifact_author(store, row) or "").strip()
+        eligible_online = [m for m in online_identities if m != gen]
+        if len(eligible_online) >= need:
+            continue
+        scores = store.query(
+            "SELECT total FROM blind_gate_scores WHERE task_id=?", (row["task_id"],)
+        )
+        min_votes = 1 if len(eligible_online) <= 1 else 2
+        if len(scores) < min_votes:
+            continue
+        totals = [int(s["total"]) for s in scores]
+        final = round(sum(totals) / len(totals))
+        need_score = int(row.get("threshold") or PASS_THRESHOLD)
+        verdict = "pass" if final >= need_score else "fail"
+        status = "passed" if verdict == "pass" else "failed"
+        ok = store.cas_update(
+            "UPDATE blind_gate_tasks SET status=?, final_score=?, final_verdict=? "
+            "WHERE task_id=? AND status='open'",
+            (status, final, verdict, row["task_id"]),
+        )
+        if ok:
+            _apply_task_outcome(store, row, verdict)
+            settled += 1
+    return settled
 
 
 def submit_score(store, task_id: str, judge: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -497,7 +848,7 @@ def submit_score(store, task_id: str, judge: str, body: dict[str, Any]) -> dict[
         raise GateError(404, "Không tìm thấy task", "task_not_found")
     if row["status"] != "open":
         raise GateError(409, "Task đã đóng", "task_closed")
-    if row.get("generator") == judge:
+    if _artifact_author(store, row) == judge:
         raise GateError(403, "Không được chấm artefact do chính mình tạo", "self_judge_forbidden")
     exists = store.query_one(
         "SELECT 1 FROM blind_gate_scores WHERE task_id=? AND judge=?", (task_id, judge)
@@ -521,6 +872,7 @@ def submit_score(store, task_id: str, judge: str, body: dict[str, Any]) -> dict[
 
     hard_fail = bool(body.get("hard_fail"))
     reason = str(body.get("hard_fail_reason") or "").strip()
+    fix_instruction = str(body.get("fix_instruction") or "").strip() or None
     if hard_fail and not reason:
         raise GateError(422, "Hard fail phải kèm hard_fail_reason", "invalid_score")
     if hard_fail:
@@ -534,20 +886,24 @@ def submit_score(store, task_id: str, judge: str, body: dict[str, Any]) -> dict[
 
     store.execute(
         "INSERT INTO blind_gate_scores (id,task_id,judge,fidelity,specificity,continuity,"
-        "readability,craft,hard_fail,hard_fail_reason,total,verdict,evidence,created_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "readability,craft,hard_fail,hard_fail_reason,total,verdict,evidence,fix_instruction,created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             "bgs_" + uuid.uuid4().hex[:12], task_id, judge,
             dims["fidelity"], dims["specificity"], dims["continuity"],
             dims["readability"], dims["craft"],
-            1 if hard_fail else 0, reason or None, total, verdict, evidence, time.time(),
+            1 if hard_fail else 0, reason or None, total, verdict, evidence,
+            fix_instruction, time.time(),
         ),
     )
     # Hard fail là tuyệt đối, không phải chuyện trung bình cộng: một judge nói
-    # "vẽ sai vật thật" là đủ để keyframe mất trạng thái đã duyệt, không cần chờ
-    # đủ 3 phiếu. Chờ đủ phiếu thì pipeline đã kịp ráp bằng ảnh sai.
+    # "vẽ sai vật thật" là đủ để keyframe/clip mất trạng thái đã duyệt, không cần chờ
+    # đủ 3 phiếu. Chờ đủ phiếu thì pipeline đã kịp ráp bằng ảnh/clip sai.
     if hard_fail:
-        _reject_keyframe(store, row)
+        if row.get("artifact_kind") == "keyframe":
+            _reject_keyframe(store, row)
+        elif row.get("artifact_kind") == "clip":
+            _reject_clip(store, row)
     _recompute(store, task_id)
     task = store.query_one("SELECT * FROM blind_gate_tasks WHERE task_id=?", (task_id,))
     count = store.query_one(
@@ -571,7 +927,7 @@ def result(store, task_id: str) -> dict[str, Any]:
         raise GateError(404, "Không tìm thấy task", "task_not_found")
     scores = store.query(
         "SELECT judge,fidelity,specificity,continuity,readability,craft,hard_fail,"
-        "hard_fail_reason,total,verdict,evidence,created_at "
+        "hard_fail_reason,total,verdict,evidence,fix_instruction,created_at "
         "FROM blind_gate_scores WHERE task_id=? ORDER BY created_at",
         (task_id,),
     )
@@ -604,7 +960,7 @@ def list_tasks(store) -> list[dict[str, Any]]:
 def close_task(store, task_id: str, verdict: str, actor: str) -> dict[str, Any]:
     """Owner chốt tay khi đã đủ phiếu nhưng judge không chạy tiếp.
 
-    Không cho phép đổi verdict pass nếu min thực tế < 95 — tránh owner lách luật.
+    Không cho phép đổi verdict pass nếu trung bình thực tế < ngưỡng — tránh owner lách luật.
     """
     _ensure(store)
     if verdict not in {"pass", "fail"}:
@@ -615,18 +971,191 @@ def close_task(store, task_id: str, verdict: str, actor: str) -> dict[str, Any]:
     scores = store.query("SELECT total FROM blind_gate_scores WHERE task_id=?", (task_id,))
     if not scores:
         raise GateError(409, "Chưa có phiếu nào để chốt", "no_scores")
-    actual_min = min(int(s["total"]) for s in scores)
+    actual_avg = round(sum(int(s["total"]) for s in scores) / len(scores))
     need_score = int(row["threshold"] or PASS_THRESHOLD)
-    if verdict == "pass" and actual_min < need_score:
-        raise GateError(422, f"min thực tế {actual_min} < {need_score} — không thể chốt pass",
+    if verdict == "pass" and actual_avg < need_score:
+        raise GateError(422, f"trung bình thực tế {actual_avg} < {need_score} — không thể chốt pass",
                         "verdict_conflict")
-    final = actual_min if verdict == "pass" else (row["final_score"] if row["final_score"] is not None else actual_min)
+    final = actual_avg if verdict == "pass" else (row["final_score"] if row["final_score"] is not None else actual_avg)
     store.execute(
         "UPDATE blind_gate_tasks SET status=?, final_score=?, final_verdict=? WHERE task_id=?",
         ("passed" if verdict == "pass" else "failed", final, verdict, task_id),
     )
-    if verdict == "fail":
-        _reject_keyframe(store, row)
+    _apply_task_outcome(store, row, verdict)
     res = result(store, task_id)
     res["closed_by"] = actor
     return res
+
+
+def _seqs_for_shot(store, item_id: str, shot_index: int, kind: str) -> set[int]:
+    """Resolve artifact_seq values associated with `shot_index` for `keyframe` or `clip`."""
+    idx = int(shot_index)
+    seqs: set[int] = {idx}
+    if kind == "keyframe":
+        rows = store.query(
+            "SELECT seq_num FROM todo_images WHERE item_id=? AND kind='keyframe' AND shot_index=?",
+            (item_id, idx),
+        )
+        for r in rows:
+            if r.get("seq_num") is not None:
+                seqs.add(int(r["seq_num"]))
+    elif kind == "clip":
+        rows = store.query(
+            "SELECT seq_num, covered_shot_indexes FROM todo_videos WHERE item_id=?",
+            (item_id,),
+        )
+        for r in rows:
+            if r.get("seq_num") is None:
+                continue
+            try:
+                cov = [int(x) for x in json.loads(r.get("covered_shot_indexes") or "[]")]
+            except (TypeError, ValueError):
+                cov = []
+            if idx in cov:
+                seqs.add(int(r["seq_num"]))
+    return seqs
+
+
+def latest_failed_feedback(
+    store,
+    item_id: str,
+    shot_index: int,
+    artifact_kind: str | None = None,
+) -> dict[str, Any] | None:
+    """Return anonymized feedback from judges below threshold on the latest failed gate task.
+
+    Covers both `keyframe` and `clip` tasks, plus the latest `keyframe_reviews` reject if any.
+    """
+    _ensure(store)
+    idx = int(shot_index)
+    kinds = [artifact_kind] if artifact_kind in {"keyframe", "clip"} else ["keyframe", "clip"]
+
+    candidates: list[dict[str, Any]] = []
+    for k in kinds:
+        seqs = sorted(_seqs_for_shot(store, item_id, idx, k))
+        if not seqs:
+            continue
+        ph = ",".join("?" for _ in seqs)
+        row = store.query_one(
+            f"SELECT * FROM blind_gate_tasks WHERE item_id=? AND artifact_kind=? "
+            f"AND status='failed' AND artifact_seq IN ({ph}) "
+            f"ORDER BY created_at DESC LIMIT 1",
+            (item_id, k, *seqs),
+        )
+        if row:
+            candidates.append(row)
+
+    candidates.sort(key=lambda r: float(r.get("created_at") or 0), reverse=True)
+    task = candidates[0] if candidates else None
+
+    kf_reject = None
+    if artifact_kind in (None, "keyframe"):
+        rev = store.query_one(
+            "SELECT defect_code, reason FROM keyframe_reviews "
+            "WHERE item_id=? AND shot_index=? AND verdict='reject' "
+            "ORDER BY created_at DESC LIMIT 1",
+            (item_id, idx),
+        )
+        if rev:
+            kf_reject = {
+                "defect_code": rev.get("defect_code"),
+                "reason": rev.get("reason"),
+            }
+
+    critiques: list[dict[str, Any]] = []
+    weak_dimensions: list[dict[str, Any]] = []
+    threshold = PASS_THRESHOLD
+    if task:
+        threshold = int(task.get("threshold") or PASS_THRESHOLD)
+        scores = store.query(
+            "SELECT fidelity,specificity,continuity,readability,craft,"
+            "hard_fail,hard_fail_reason,total,verdict,evidence,fix_instruction "
+            "FROM blind_gate_scores WHERE task_id=? ORDER BY total ASC, created_at ASC",
+            (task["task_id"],),
+        )
+        below = [
+            s for s in scores
+            if int(s["total"]) < threshold or int(s["hard_fail"]) == 1
+        ]
+        for s in below:
+            critiques.append({
+                "total": int(s["total"]),
+                "hard_fail": bool(s["hard_fail"]),
+                "hard_fail_reason": s.get("hard_fail_reason"),
+                "evidence": s.get("evidence"),
+                "fix_instruction": s.get("fix_instruction"),
+                "dims": {dim: int(s[dim]) for dim in DIMENSIONS},
+            })
+        if below:
+            for dim, cap in DIMENSIONS.items():
+                avg_dim = sum(int(s[dim]) for s in below) / len(below)
+                ratio = avg_dim / cap
+                if ratio < 0.90:
+                    weak_dimensions.append({
+                        "dimension": dim,
+                        "avg": round(avg_dim, 1),
+                        "max": cap,
+                        "ratio": round(ratio, 2),
+                    })
+            weak_dimensions.sort(key=lambda d: d["ratio"])
+
+    if not critiques and not kf_reject:
+        return None
+
+    return {
+        "task_id": task["task_id"] if task else None,
+        "artifact_kind": task["artifact_kind"] if task else (artifact_kind or "keyframe"),
+        "final_score": task.get("final_score") if task else None,
+        "threshold": threshold,
+        "weak_dimensions": weak_dimensions,
+        "critiques": critiques,
+        "keyframe_review_reject": kf_reject,
+    }
+
+
+def judge_stats(store, days: int = 7) -> dict[str, Any]:
+    """Telemetry đo độ lệch (peer_bias) và hiệu chỉnh giữa các giám khảo."""
+    _ensure(store)
+    days = max(1, min(365, int(days)))
+    cutoff = time.time() - days * 86400
+    rows = store.query(
+        "SELECT task_id, judge, total, hard_fail, created_at "
+        "FROM blind_gate_scores WHERE created_at >= ? ORDER BY created_at ASC",
+        (cutoff,),
+    )
+    by_task: dict[str, list[dict[str, Any]]] = {}
+    by_judge: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        by_task.setdefault(r["task_id"], []).append(r)
+        by_judge.setdefault(r["judge"], []).append(r)
+
+    judges_out: list[dict[str, Any]] = []
+    for judge, votes in sorted(by_judge.items()):
+        n = len(votes)
+        avg_score = sum(int(v["total"]) for v in votes) / n
+        hard_fails = sum(1 for v in votes if int(v["hard_fail"]) == 1)
+        passes_92 = sum(1 for v in votes if int(v["total"]) >= PASS_THRESHOLD)
+        biases: list[float] = []
+        for v in votes:
+            peers = [int(p["total"]) for p in by_task.get(v["task_id"], []) if p["judge"] != judge]
+            if peers:
+                peer_mean = sum(peers) / len(peers)
+                biases.append(int(v["total"]) - peer_mean)
+        peer_bias = round(sum(biases) / len(biases), 2) if biases else 0.0
+        flag = "ok"
+        if len(biases) >= 3 and peer_bias < -8.0:
+            flag = "outlier_strict"
+        elif len(biases) >= 3 and peer_bias > 8.0:
+            flag = "outlier_lenient"
+        judges_out.append({
+            "judge": judge,
+            "votes": n,
+            "avg_score": round(avg_score, 2),
+            "peer_bias": peer_bias,
+            "hard_fail_rate": round(hard_fails / n, 3),
+            "pass_rate_92": round(passes_92 / n, 3),
+            "compared_tasks": len(biases),
+            "flag": flag,
+        })
+    judges_out.sort(key=lambda j: (-j["votes"], j["judge"]))
+    return {"days": days, "total_votes": len(rows), "judges": judges_out}

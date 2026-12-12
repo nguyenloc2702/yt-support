@@ -56,6 +56,22 @@ def _safe_file(path: Path) -> Path | None:
     return rp
 
 
+# Ảnh trên đĩa KHÔNG mang tên gốc lúc upload. `todo_images.filename` chỉ là tên
+# file người dùng gửi lên; nơi lưu thật là `<kind>_<seq:04d>.<ext>` — cùng quy
+# ước với `service_todos.get_uploaded_image_path()`. Dùng `filename` để dựng
+# đường dẫn thì mọi ảnh đều "không tìm thấy" và janitor im lặng bỏ qua hết.
+_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+
+
+def _keyframe_file(item_id: str, seq: int) -> Path | None:
+    images_dir = _objects_root() / item_id / "images"
+    for ext in _IMAGE_EXTS:
+        fp = _safe_file(images_dir / f"keyframe_{int(seq):04d}{ext}")
+        if fp is not None and fp.exists():
+            return fp
+    return None
+
+
 def _safe_item_dir(path: Path) -> Path | None:
     """Chỉ chấp nhận thư mục là CON TRỰC TIẾP của objects (objects/<item_id>)."""
     try:
@@ -309,10 +325,10 @@ def purge_rejected_artefacts(
                     {"kind": "keyframe", "id": r["id"], "reason": "open_gate_task"}
                 )
                 continue
-            # filename chỉ lấy basename — chặn "../" thoát khỏi images/.
-            fn = Path(str(r.get("filename") or f"keyframe_{seq:04d}.png")).name
-            fp = _safe_file(_objects_root() / iid / "images" / fn)
-            if fp is None or not fp.exists():
+            # Tên file trên đĩa là keyframe_<seq:04d>.<ext>, KHÔNG phải
+            # `filename` (tên gốc lúc upload) — xem `_keyframe_file`.
+            fp = _keyframe_file(iid, seq)
+            if fp is None:
                 skipped.append(
                     {"kind": "keyframe", "id": r["id"], "reason": "unsafe_or_missing_file"}
                 )

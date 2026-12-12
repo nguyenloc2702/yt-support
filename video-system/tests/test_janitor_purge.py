@@ -80,7 +80,13 @@ def test_item_with_enabled_production_queue_is_never_touched(store, tmp_path):
     )
 
 
-def _rejected_keyframe(store, tmp_path, item_id="itm_kf", filename="keyframe_0001.png"):
+def _rejected_keyframe(store, tmp_path, item_id="itm_kf", filename="shot1-upload-name.png"):
+    """`filename` là tên GỐC lúc upload — cố ý khác tên file trên đĩa.
+
+    Nơi lưu thật là `keyframe_<seq:04d>.png` (cùng quy ước với
+    `service_todos.get_uploaded_image_path`). Test dùng tên khác để bắt được
+    lỗi "dựng đường dẫn từ filename" — lỗi đó làm janitor bỏ qua mọi ảnh.
+    """
     _item(store, item_id, status="draft", updated_at=time.time())
     store.execute(
         "INSERT INTO shots (id,item_id,script_version,index_num,shot_type,narration,"
@@ -93,7 +99,7 @@ def _rejected_keyframe(store, tmp_path, item_id="itm_kf", filename="keyframe_000
         "filename,created_at,updated_at) VALUES (?,?, 'keyframe',1,1,'kf',?,?,?,?)",
         (f"timg_{item_id}", item_id, f"ast_{item_id}", filename, OLD, OLD),
     )
-    return _write(_objects(tmp_path) / item_id / "images" / filename, 777)
+    return _write(_objects(tmp_path) / item_id / "images" / "keyframe_0001.png", 777)
 
 
 def test_keyframe_with_open_gate_task_is_skipped(store, tmp_path):
@@ -121,13 +127,20 @@ def test_rejected_keyframe_without_open_task_is_purged(store, tmp_path):
     assert store.query_one("SELECT id FROM todo_images WHERE id='timg_itm_kf_ok'") is not None
 
 
-def test_path_escape_filename_is_refused(store, tmp_path):
+def test_filename_cannot_redirect_deletion(store, tmp_path):
+    """`todo_images.filename` không được dùng để dựng đường dẫn xoá.
+
+    Tên đó là tên gốc lúc upload; nếu tin nó thì (a) mọi ảnh thật đều "không
+    tìm thấy" nên janitor không dọn được gì, (b) một filename kiểu ../ có thể
+    trỏ ra ngoài. File thật phải bị dọn, file ngoài kia phải còn nguyên.
+    """
     outside = _write(tmp_path / "outside.txt", 100)
-    _rejected_keyframe(store, tmp_path, "itm_escape", filename="../../../../outside.txt")
+    f = _rejected_keyframe(store, tmp_path, "itm_escape", filename="../../../../outside.txt")
 
     report = janitor.purge_rejected_artefacts(store, older_than_days=7, dry_run=False)
     assert outside.exists()
-    assert any(s["kind"] == "keyframe" for s in report["skipped"])
+    assert not f.exists()
+    assert any(k["image_id"] == "timg_itm_escape" for k in report["keyframes"])
 
 
 def test_symlinked_keyframe_is_refused(store, tmp_path):

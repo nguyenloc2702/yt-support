@@ -1,0 +1,74 @@
+# script_factory.yaml — Automated Long-Form Script Factory (Component 0)
+# Mọi URL & YouTube channel ID đều đã kiểm chứng HTTP 200 từ VPS (2026-12-09).
+version: 1
+
+buffer:
+  max_ready_scripts: 2
+  long_proposal_pass_score: 9.0
+  min_retention_score: 90
+  scan_interval_sec: 21600  # 6 giờ quét 1 lần
+
+youtube_channels:
+  3d_exploded:
+    outlier_multiplier: 1.8
+    min_views: 100000
+    channels:
+      - name: "Exploded Works"
+        rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCbtcMFuRIpCfgLI9rHwRCXw"
+      - name: "Veritasium"
+        rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCHnyfMqiRRG1u-2MsSQLbXA"
+      - name: "Real Engineering"
+        rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCR1IuLEqb6UEA_zQ81kwXfg"
+      - name: "Lesics"
+        rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCqZQJ4600a9wIfMPbYc60OQ"
+      - name: "Jared Owen"
+        rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCbsfyGlrjrKQC0gbzK0-EiA"
+      - name: "Animagraffs"
+        rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCnZeeKO8qVdtkrA4-uKhtTw"
+      - name: "Branch Education"
+        rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCdp4_l1vPmpN-gDbUwhaRUQ"
+  stick_hero:
+    outlier_multiplier: 1.8
+    min_views: 100000
+    channels:
+      - name: "Fern"
+        rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCODHrzPMGbNv67e84WDZhQQ"
+      - name: "MagnatesMedia"
+        rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCE4Gn00XZbpWvGUfIslT-tA"
+      - name: "ColdFusion"
+        rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UC4QZ_LsYcvcq7qOsOhpAX4A"
+      - name: "Johnny Harris"
+        rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCmGSJVG3mCRXVOP4yZrU1Dw"
+      - name: "PolyMatter"
+        rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UCgNg3vwj3xt7QOrcIDaHdFg"
+      - name: "Wendover Productions"
+        rss: "https://www.youtube.com/feeds/videos.xml?channel_id=UC9RM-iSvTu1uPJb8X5yp3EQ"
+
+primary_feeds:
+  - name: "NASA Breaking News"
+    url: "https://www.nasa.gov/news-release/feed/"
+    style_profile: "3d_exploded"
+  - name: "Spaceflight Now"
+    url: "https://spaceflightnow.com/feed/"
+    style_profile: "3d_exploded"
+  - name: "IEEE Spectrum"
+    url: "https://spectrum.ieee.org/feeds/feed.rss"
+    style_profile: "3d_exploded"
+  - name: "Quanta Magazine"
+    url: "https://www.quantamagazine.org/feed/"
+    style_profile: "3d_exploded"
+  - name: "Ars Technica"
+    url: "https://feeds.arstechnica.com/arstechnica/index"
+    style_profile: "3d_exploded"
+  - name: "MIT Tech Review"
+    url: "https://www.technologyreview.com/feed/"
+    style_profile: "3d_exploded"
+  - name: "Wikipedia Featured"
+    url: "https://en.wikipedia.org/w/api.php?action=featuredfeed&feed=featured&feedformat=atom"
+    style_profile: "stick_hero"
+  - name: "Smithsonian Magazine"
+    url: "https://www.smithsonianmag.com/rss/latest_articles/"
+    style_profile: "stick_hero"
+  - name: "Hacker News Best"
+    url: "https://hnrss.org/best"
+    style_profile: "stick_hero"

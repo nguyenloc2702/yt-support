@@ -1,3 +1,5 @@
+> **[DEPRECATED / LEGACY REFERENCE]** Nguồn chân lý duy nhất cho Pipeline v2 & Script Factory đã chuyển về [docs/MUSE_PLAYBOOK_V2.md](./MUSE_PLAYBOOK_V2.md).
+
 # MUSE OPS CONTRACT — v1.0
 
 > Hợp đồng **vận hành sản xuất** của muse (agent sản xuất). Đọc hết trước khi nhận việc đầu tiên.
@@ -181,6 +183,7 @@ Hệ quả cần nhớ: **tối đa 2 mã −0.2 vẫn pass** (9.6); **3 mã −
 
 | Mã | Trừ | Mức | Nghĩa |
 |---|---|---|---|
+| `STATIC_PAN_ONLY` | −10.0 | FAIL | Chỉ lia máy/zoom (Ken Burns) trên ảnh tĩnh, không có animation chủ thể thật |
 | `INVENTED_ACTION` | −10.0 | FAIL | Hành động bịa, trái narration |
 | `CAMERA_WRONG_DIRECTION` | −1.0 | FAIL | Camera sai hướng |
 | `FACE_REFLECTION` | −0.4 | FAIL | Mặt/người phản chiếu trong kính, visor |
@@ -259,7 +262,7 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 #   preflight_required → blind_gate → red_regen → script_pending
 #   → waiting_review → keyframe_review → needs_keyframe → empty_ready → missing_info
 # Server TỰ GIỮ CHỖ mọi loại việc gen/chấm cũ — trả kèm claim_lease_until.
-# Việc chấm mù 95 KHÔNG có lease: mỗi muse chấm 1 phiếu, server lấy min(3).
+# Việc chấm mù 95 KHÔNG có lease: mỗi muse chấm 1 phiếu, server lấy trung bình cộng 3 phiếu.
 # Không cần biết item_id: gọi /api/v1/work/next là nhận việc ở bất kỳ job nào.
 curl -s -H "$H" "https://vidfac.gacdero.vn/api/v1/work/next"
 ```

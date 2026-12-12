@@ -48,3 +48,10 @@ def test_correct_ack_passes_and_expires(store):
     st2 = pf.status(store, "muse-01")
     assert st2["ok"] is False
     assert set(st2["missing"]) == set(pf.REQUIRED)
+
+
+def test_playbook_v2_single_line_ack(store):
+    st = pf.ack(store, "muse-02", {"playbook": pf.PLAYBOOK_V2})
+    assert st["ok"] is True
+    assert st["playbook"] == pf.PLAYBOOK_V2
+    assert st["missing"] == []

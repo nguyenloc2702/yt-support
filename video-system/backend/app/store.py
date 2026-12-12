@@ -118,6 +118,7 @@ CREATE TABLE IF NOT EXISTS todo_videos (
   sha256 TEXT, duration_sec REAL NOT NULL,
   width INTEGER, height INTEGER, fps REAL,
   covered_shot_indexes TEXT, note TEXT,
+  qc_meta_json TEXT,
   created_at REAL, updated_at REAL,
   UNIQUE(item_id, seq_num)
 );
@@ -791,6 +792,18 @@ CREATE TABLE IF NOT EXISTS keyframe_reviews (
 );
 CREATE INDEX IF NOT EXISTS idx_keyframe_reviews_shot
   ON keyframe_reviews(item_id, shot_index, keyframe_round);
+
+-- Cooldown skip tam thoi khi muse chu dong nha gen-claim (DELETE /gen-claim),
+-- tranh work/next nhet lai dung shot do trong vong lap vo han.
+CREATE TABLE IF NOT EXISTS shot_gen_skips (
+  item_id TEXT NOT NULL,
+  shot_index INTEGER NOT NULL,
+  caller TEXT NOT NULL,
+  skip_until REAL NOT NULL,
+  PRIMARY KEY (item_id, shot_index, caller)
+);
+CREATE INDEX IF NOT EXISTS idx_shot_gen_skips_until
+  ON shot_gen_skips(caller, item_id, skip_until);
 """
 
 _FEEDBACK_MIGRATION_COLS = [
@@ -894,6 +907,8 @@ _SHOT_MIGRATION_COLS = [
     # shot đỏ — hai ngữ nghĩa khác nhau, không dùng chung cột).
     ("review_claimed_by", "TEXT"),
     ("review_claim_lease_until", "REAL"),
+    # 1 = shot red da duoc mo cho moi muse (chu cu da nha claim / het timeout / offline).
+    ("red_open", "INTEGER DEFAULT 0"),
 ]
 
 _SHORTS_MIGRATION_COLS = [
@@ -950,6 +965,11 @@ _MUSE_PROPOSALS_MIGRATION_COLS = [
     ("brief_id", "TEXT"),  # link sang job_briefs khi script-writer convert (Q6)
     ("claimed_by", "TEXT"),  # B1: soft-claim lease khi dispatch review
     ("claim_lease_until", "REAL"),
+    ("style_profile", "TEXT"),
+    ("paradox", "TEXT"),
+    ("key_numbers_json", "TEXT"),
+    ("visual_scenes_json", "TEXT"),
+    ("signal_id", "TEXT"),
 ]
 
 

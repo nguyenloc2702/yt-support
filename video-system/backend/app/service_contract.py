@@ -27,7 +27,7 @@ import json
 import re
 from typing import Any
 
-from .config import STYLE_LOCK
+from .config import STYLE_LOCK, resolve_style_profile
 
 CONTRACT_VERSION = "CONTRACT@v1"
 MAX_FACTS = 8
@@ -111,18 +111,23 @@ def terms(text: str) -> list[str]:
     return out
 
 
-def style_block() -> str:
-    return _norm((STYLE_LOCK or {}).get("style_block") or "")
+def style_block(style_lock_version: str | None = None) -> str:
+    return _norm(resolve_style_profile(style_lock_version).get("style_block") or "")
 
 
-def _tail_after_style(command: str) -> str:
+def _item_style_lock_version(store, item_id: str) -> str | None:
+    row = store.query_one("SELECT style_lock_version FROM items WHERE id=?", (item_id,))
+    return row.get("style_lock_version") if row else None
+
+
+def _tail_after_style(command: str, style_lock_version: str | None = None) -> str:
     """Phần lệnh sau style block — nơi chứa nội dung riêng của shot.
 
     Style block chứa sẵn năm "NOT …" (photorealistic, live action, 2D
     illustration, anime, stick figure). Nếu cắt không sạch, chúng sẽ trôi vào
     `must_not_show` của shot và judge đi tìm những thứ chẳng liên quan.
     """
-    block = style_block()
+    block = style_block(style_lock_version)
     if block and block in command:
         return command.split(block, 1)[1]
     # Lệnh có thể đã bị chuẩn hoá khoảng trắng khác đi. Style block luôn kết thúc
@@ -404,14 +409,14 @@ def banned_term_used(command: str, term: str) -> bool:
     return False
 
 
-def not_clauses(command: str) -> list[str]:
+def not_clauses(command: str, style_lock_version: str | None = None) -> list[str]:
     """Các điều lệnh CẤM — đọc từ chính lệnh, không viết tay lần hai.
 
     Nhận cả hai cách viết mà lệnh gen thật đang dùng: "NOT open hatch" và
     "no open hatch". Vế "no …" chỉ được nhận khi có từ 2 từ nội dung trở lên,
     để "no point", "no text" không trôi vào thang chấm.
     """
-    tail = _tail_after_style(command)
+    tail = _tail_after_style(command, style_lock_version)
     out: list[str] = []
     for piece in _NOT_SPLIT.split(tail):
         p = _norm(piece).strip(" -—:")
@@ -466,13 +471,17 @@ def build(store, item_id: str, shot_index: int,
     def add(code: str, detail: str, blocking: bool = True, **extra: Any) -> None:
         violations.append({"code": code, "detail": detail, "blocking": blocking, **extra})
 
+    slv = _item_style_lock_version(store, item_id)
+    profile = resolve_style_profile(slv)
+    block = _norm(profile.get("style_block") or "")
+    banned_list = profile.get("banned_terms") or []
+
     # Chưa có hàng `shots` thì không có lệnh để đối chiếu — đó là chuyện của
     # luồng khác, không phải lý do chặn chấm. Chỉ soi khi shot tồn tại thật.
     if exists:
         if not command:
             add("command_missing", "Shot chưa có lệnh gen (visual_prompt rỗng).")
         else:
-            block = style_block()
             if block and block not in command:
                 add("style_block_missing",
                     "Lệnh gen không chứa nguyên văn style block — ảnh sẽ trôi "
@@ -481,7 +490,7 @@ def build(store, item_id: str, shot_index: int,
                 add("command_truncated",
                     "Lệnh gen kết thúc giữa câu (không có dấu chấm) — "
                     f"160 ký tự cuối: …{command[-160:]}")
-            for term in (STYLE_LOCK or {}).get("banned_terms") or []:
+            for term in banned_list:
                 if banned_term_used(command, term):
                     add("banned_term_in_command",
                         f'Lệnh gen đòi cụm bị cấm: "{term}".')
@@ -517,13 +526,14 @@ def build(store, item_id: str, shot_index: int,
         "shot_exists": exists,
         "command": command,
         "command_chars": len(command),
-        "style_block_present": bool(style_block()) and style_block() in command,
+        "style_profile": profile["id"],
+        "style_block_present": bool(block) and block in command,
         "reference_ids": [r["seq_num"] for r in refs],
         "references": refs,
         "facts": usable,
         "must_show": covered,
         "omitted_facts": omitted,
-        "must_not_show": not_clauses(command),
+        "must_not_show": not_clauses(command, slv),
         "violations": violations,
         "blocking_codes": sorted({v["code"] for v in violations if v["blocking"]}),
         "valid": not blocking,

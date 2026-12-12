@@ -1,6 +1,6 @@
 # RUBRIC 100 — chấm mù artefact vs narration
 
-> Mục tiêu: 95/100 = 9,5/10 mới pass.
+> Mục tiêu: 92/100 = 9,2/10 mới pass.
 > Chỉ chấm **nội dung**, không chấm “đẹp” hay “style”.
 
 ---
@@ -90,6 +90,18 @@ Tay, mặt, chữ, vật thể, ánh sáng, vật lý.
 Chuyển động (ví dụ “22 động cơ cùng phun”) thuộc `must_show` của **clip**, không
 được dùng để hard-fail keyframe.
 
+### Clip Animation Gate (BẮT BUỘC — CẤM KEN BURNS)
+
+Clip gửi qua gate **phải có animation thật** của chủ thể, cơ chế hoặc vật lý
+giữa đầu – giữa – cuối clip (nhân vật cử động, tàu/vật thể xoay/trôi/tách lớp,
+cắt lớp mở rộng, khói/lửa/sóng/ánh sáng động, parallax 3D thật).
+
+- **CẤM tuyệt đối Ken Burns:** lấy ảnh tĩnh (keyframe) rồi chỉ lia máy, zoom,
+  pan/tilt mà chủ thể và bối cảnh đứng yên như ảnh chết → **`hard_fail = true`,
+  `craft = 0`, tổng 0 điểm ngay lập tức**.
+- `evidence` của clip bắt buộc ghi rõ **chủ thể đã dịch chuyển/biến đổi gì**
+  từ đầu tới cuối clip.
+
 ## Không hard-fail vì thứ không có trong contract
 
 Chỉ hard-fail theo `must_show` / `must_not_show` đã ghi. Không tự thêm yêu cầu
@@ -138,6 +150,7 @@ solar. Judge cũ cho 97–99 vì chỉ so với chữ trong thoại. Đúng ph�
 - Chữ/watermark ngoài `on_screen_text`.
 - Sai nhân vật / sai nhận dạng.
 - Nội dung không an toàn.
+- **Clip chỉ lia máy/zoom (Ken Burns) trên ảnh tĩnh, không có animation chủ thể thật.**
 
 ---
 
@@ -152,11 +165,13 @@ shot,fidelity,specificity,continuity,readability,craft,total,verdict,evidence
 `total = fidelity + specificity + continuity + readability + craft`
 
 `verdict`:
-- `pass` nếu total ≥ 95
-- `weak` nếu 80–94
-- `fail` nếu < 80
+- `pass` nếu total ≥ 92
+- `weak` nếu 77–91
+- `fail` nếu < 77
 
 `evidence`: 1 câu nêu **cái nhìn thấy** đối chiếu với **cụm từ trong thoại**. Không viết “đẹp”, “ổn”, “không khớp” chung chung.
+
+`fix_instruction` (**bắt buộc khi `total < 92` hoặc `hard_fail = true`**): 1 câu chỉ rõ lỗi cần sửa và hướng sửa cho muse gen lại (áp dụng cho cả **keyframe** lẫn **clip**). Server tự gửi các phiếu dưới chuẩn này vào `shot.last_gate_feedback` ở lượt `work/next` kế tiếp.
 
 ---
 

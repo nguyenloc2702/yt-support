@@ -292,12 +292,12 @@ def submit_review(
     if verdict == "reject":
         defect_code, reason = _reject_payload(body)
 
-    # Nguoi ve ra anh khong duoc tu duyet anh minh (ca hai cot deu la "nguoi
-    # ve": declared_generator khai luc import, uploaded_by nguoi bam upload).
-    # `keyframe_uploaded_by` là người VẼ ảnh — đúng đối tượng cần chặn.
-    # `uploaded_by`/`declared_generator` là của CLIP, giữ lại để chặn luôn
-    # người sắp gen clip đó (không thể vừa đặt prompt vừa duyệt ảnh).
-    for column in ("keyframe_uploaded_by", "uploaded_by", "declared_generator"):
+    # Nếu đã ghi rõ `keyframe_uploaded_by` (người VẼ ảnh hiện tại), chỉ chặn chính
+    # người đó — tránh chặn nhầm người từng upload CLIP cũ (`uploaded_by`).
+    # Chỉ fallback sang `uploaded_by` / `declared_generator` khi `keyframe_uploaded_by` rỗng.
+    kf_author = _text(shot.get("keyframe_uploaded_by"))
+    check_cols = ("keyframe_uploaded_by",) if kf_author else ("uploaded_by", "declared_generator")
+    for column in check_cols:
         owner = _text(shot.get(column))
         if owner and owner == who:
             raise KeyframeGateError(

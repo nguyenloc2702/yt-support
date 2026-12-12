@@ -25,6 +25,7 @@ import re
 import sqlite3
 from typing import Any
 
+from .config import STYLE_LOCK, resolve_style_profile
 from .service_briefs import BriefService
 from .store import Store, new_id, now
 
@@ -104,8 +105,17 @@ def validate(brief: dict, shots: list[dict[str, Any]],
         warnings.append({"code": "unknown_language_wpm",
                          "message": f"language={brief.get('language')!r} — dùng WPM mặc định {wpm:.0f}"})
 
-    if str(brief.get("style_lock_version") or "v3") != "v3":
-        errors.append({"code": "bad_style_lock", "message": "style_lock_version phải là v3"})
+    raw_slv = str(brief.get("style_lock_version") or "v3").strip().lower()
+    valid_slv = set()
+    for _pid, _cfg in ((STYLE_LOCK or {}).get("profiles") or {}).items():
+        valid_slv.add(str(_pid).strip().lower())
+        for _al in (_cfg or {}).get("aliases") or []:
+            valid_slv.add(str(_al).strip().lower())
+    if raw_slv not in valid_slv:
+        errors.append({
+            "code": "bad_style_lock",
+            "message": f"style_lock_version không hợp lệ ({raw_slv}); hợp lệ: {sorted(valid_slv)}",
+        })
 
     indexes = [int(s["index"]) for s in shots]
     if len(indexes) != len(set(indexes)):

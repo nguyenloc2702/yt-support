@@ -28,6 +28,7 @@ from typing import Any
 logger = logging.getLogger("service_todos")
 
 from . import domain
+from . import service_video_qc as video_qc
 from .config import RENDER_SPEC, data_dir
 from .pipeline_en.audio_generator_en import (
     probe_media_duration,
@@ -2039,11 +2040,49 @@ class TodoService:
             else:
                 raise ValueError("Must provide video file upload, file_path, or file_url")
 
-            info = self._probe_submitted_video(staging if staging is not None else dest_path)
+            candidate_path = staging if staging is not None else dest_path
+            info = self._probe_submitted_video(candidate_path)
             dur_sec = float(info["duration_sec"])
             if dur_sec <= 0:
                 raise ValueError("Submitted video has invalid duration <= 0s")
             _require_16x9(info.get("width"), info.get("height"), "video clip")
+
+            # Component 4: Hard Upload QC & Anti-Ken-Burns Gate (bật cứng cho pipeline_version >= 2)
+            video_qc.ensure(self.store)
+            item_pipeline_version = int(item.get("pipeline_version") or 1)
+            qc_strict = (item_pipeline_version >= 2) or (os.environ.get("VIDEO_CLIP_QC_ENFORCE") == "1")
+            target_shots_pre = [int(x) for x in (covered_shot_indexes or []) if int(x) >= 1] or [seq_num]
+            exp_rows = self.store.query(
+                "SELECT index_num, audio_start_sec, audio_end_sec FROM shots "
+                "WHERE item_id=? AND status != 'superseded'",
+                (item_id,),
+            )
+            exp_map = {
+                int(r["index_num"]): max(0.0, float(r["audio_end_sec"] or 0.0) - float(r["audio_start_sec"] or 0.0))
+                for r in exp_rows
+            }
+            matched_exp = [exp_map[ix] for ix in target_shots_pre if ix in exp_map and exp_map[ix] > 0]
+            expected_dur = sum(matched_exp) if matched_exp else None
+
+            qc_meta: dict[str, Any] | None = None
+            if video_qc.is_real_video_file(candidate_path):
+                if qc_strict:
+                    qc_meta = video_qc.inspect_clip(
+                        candidate_path,
+                        expected_duration_sec=expected_dur,
+                        enforce_motion=True,
+                        enforce_duration=bool(expected_dur),
+                    )
+                else:
+                    try:
+                        qc_meta = video_qc.inspect_clip(
+                            candidate_path,
+                            expected_duration_sec=expected_dur,
+                            enforce_motion=False,
+                            enforce_duration=False,
+                        )
+                    except Exception:
+                        qc_meta = None
 
             if staging is not None:
                 os.chmod(staging, 0o644)
@@ -2056,6 +2095,7 @@ class TodoService:
         t = now()
         ast_id = new_id("ast")
         storage_key = f"items/{item_id}/videos/seq_{seq_num:04d}.mp4"
+        qc_meta_str = json.dumps(qc_meta, ensure_ascii=False) if qc_meta else None
 
         with self.store.transaction() as conn:
             conn.execute(
@@ -2075,27 +2115,27 @@ class TodoService:
                 conn.execute(
                     "UPDATE todo_videos SET video_asset_id=?, filename=?, sha256=?, "
                     "duration_sec=?, width=?, height=?, fps=?, covered_shot_indexes=?, "
-                    "note=?, updated_at=? WHERE item_id=? AND seq_num=?",
+                    "note=?, qc_meta_json=?, updated_at=? WHERE item_id=? AND seq_num=?",
                     (
                         ast_id, filename or dest_path.name, v_sha,
                         dur_sec, info.get("width", 1280), info.get("height", 720),
                         info.get("fps", 24.0),
                         json.dumps(covered_shot_indexes or []),
-                        note, t, item_id, seq_num,
+                        note, qc_meta_str, t, item_id, seq_num,
                     ),
                 )
             else:
                 conn.execute(
                     "INSERT INTO todo_videos (id,item_id,seq_num,video_asset_id,filename,"
                     "sha256,duration_sec,width,height,fps,covered_shot_indexes,note,"
-                    "created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "qc_meta_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         new_id("tvid"), item_id, seq_num, ast_id,
                         filename or dest_path.name, v_sha,
                         dur_sec, info.get("width", 1280), info.get("height", 720),
                         info.get("fps", 24.0),
                         json.dumps(covered_shot_indexes or []),
-                        note, t, t,
+                        note, qc_meta_str, t, t,
                     ),
                 )
 
@@ -2157,6 +2197,7 @@ class TodoService:
             "item_id": item_id,
             "seq_num": seq_num,
             "video": next(v for v in videos if int(v["seq_num"]) == seq_num),
+            "qc_meta": qc_meta,
             "video_progress": progress,
             "shot_checklist": checklist,
         }

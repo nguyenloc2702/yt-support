@@ -1,14 +1,14 @@
 version: 2
 status: ACTIVE_2026-12-04
-pass_threshold: 95          # 95/100 = 9.5/10
+pass_threshold: 92          # 92/100 = 9.2/10
 scale: 100
 hard_fail_wins: true
 
 judges:
   count: 3
-  aggregation: min          # ca 3 phai >= 95
+  aggregation: average        # trung bình cộng 3 phiếu
   disagreement_threshold: 10
-  extra_judges_on_disagreement: 2
+  extra_judges_on_disagreement: 0
 
 calibration:
   samples: 10
@@ -29,6 +29,8 @@ keyframe:
 clip:
   candidates_per_shot: 3
   max_rounds: 3
+  require_real_animation: true
+  ban_ken_burns: true
 
 forbidden_judge_inputs:
   - visual_prompt

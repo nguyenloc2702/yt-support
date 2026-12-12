@@ -1,0 +1,524 @@
+"""Muse Prompt & Motion Authoring + 2-Judge Cross-Review (Pipeline v2 — Component 2).
+
+Quy trình chính thức hóa từ Shadow Prompt Pilot (thắng 9/10 shot):
+  needs_draft / needs_revision
+    → Muse nộp (visual_prompt, motion_prompt, callout_spec)
+    → 2 Muse khác chấm mù trên 4 trục boolean
+    → 2 approve → prompt_status = 'approved' (mở khóa keyframe)
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+import uuid
+from typing import Any
+
+from . import service_contract as contract
+from . import service_overlays as overlays
+from . import service_show_bible as show_bible
+from .config import resolve_style_profile
+from .store import Store
+
+PROMPT_STATUSES = frozenset({
+    "needs_draft", "needs_review", "approved", "needs_revision", "needs_owner",
+})
+REQUIRED_CHECKS = (
+    "matches_narration",
+    "matches_reference",
+    "real_animation_not_ken_burns",
+    "fits_style_and_era",
+)
+PROMPT_APPROVALS_NEEDED = 2
+DEFAULT_PROMPT_LEASE_SEC = 900
+
+# Động từ chuyển động vật lý / chủ thể hợp lệ cho clip animation thật
+_MOTION_VERBS = (
+    "move", "moves", "moving", "walk", "walks", "walking", "run", "runs", "running",
+    "rotate", "rotates", "rotating", "spin", "spins", "spinning",
+    "open", "opens", "opening", "close", "closes", "closing",
+    "rise", "rises", "rising", "fall", "falls", "falling",
+    "flow", "flows", "flowing", "expand", "expands", "expanding",
+    "explode", "explodes", "exploding", "detach", "detaches", "detaching",
+    "ignite", "ignites", "igniting", "pulse", "pulses", "pulsing",
+    "illuminate", "illuminates", "slide", "slides", "sliding",
+    "shift", "shifts", "bend", "bends", "crack", "cracks", "glow", "glows",
+    "turn", "turns", "extend", "extends", "retract", "retracts",
+    "lift", "lifts", "drop", "drops", "accelerate", "accelerates",
+    "separate", "separates", "compress", "compresses", "orbit", "orbits",
+    "drift", "drifts", "swing", "swings", "tilt", "tilts", "pump", "pumps",
+    "spray", "sprays", "flash", "flashes", "glide", "glides", "ripple", "ripples",
+    "vibrate", "vibrates", "march", "marches", "reach", "reaches",
+    "point", "points", "nod", "nods", "write", "writes", "type", "types",
+    "launch", "launches", "dock", "docks", "undock", "undocks",
+    "unfold", "unfolds", "fold", "folds", "disassemble", "disassembles",
+    "assemble", "assembles", "fly", "flies", "flying", "float", "floats",
+    "assemble", "burst", "bursts", "rush", "rushes", "pour", "pours",
+    "cutaway", "animate", "animates", "animated",
+    # Tiếng Việt (nếu muse viết song ngữ)
+    "di chuyển", "xoay", "mở ra", "đóng lại", "trôi", "tách rời", "phóng", "chảy",
+    "bật sáng", "rung", "nhấp nháy", "gật", "chỉ tay", "bước", "bay", "lắp ghép",
+)
+
+_KEN_BURNS_ONLY_RE = re.compile(
+    r"\b(?:only\s+(?:pan|zoom|tilt)|static\s+(?:image|frame|camera\s+pan)|ken\s*burns|no\s+movement|frozen)\b",
+    re.IGNORECASE,
+)
+
+# Số liệu đo lường đáng kể cần callout overlay
+_SIGNIFICANT_NUMBER_RE = re.compile(
+    r"(?:"
+    r"[$€£]\s?\d+(?:[.,]\d+)?"
+    r"|\d+(?:[.,]\d+)?\s?%"
+    r"|\b\d+(?:[.,]\d+)?\s?(?:million|billion|trillion|thousand|tonnes?|tons?|kg|km/h|mph|km|meters?|watts?|mw|gw|kw|volts?|db|bar|psi|years?|months?|days?|hours?|minutes?)\b"
+    r"|\b\d{1,3}(?:,\d{3})+\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_TEXT_REQUEST_RE = re.compile(
+    r"\b(?:add\s+text|render\s+text|on[- ]screen\s+text|with\s+subtitles?|with\s+watermark|readable\s+label|floating\s+words)\b",
+    re.IGNORECASE,
+)
+
+_DDL_REVIEWS = """
+CREATE TABLE IF NOT EXISTS shot_prompt_reviews (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL,
+  shot_index INTEGER NOT NULL,
+  prompt_round INTEGER NOT NULL,
+  reviewer TEXT NOT NULL,
+  verdict TEXT NOT NULL,
+  checks_json TEXT,
+  reason TEXT,
+  stale INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL
+)
+"""
+
+_INDEX_REVIEWS = """
+CREATE INDEX IF NOT EXISTS idx_shot_prompt_reviews_lookup
+  ON shot_prompt_reviews(item_id, shot_index, prompt_round, stale)
+"""
+
+
+class PromptAuthoringError(Exception):
+    def __init__(self, status_code: int, message: str, code: str = "prompt_authoring_error") -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+        self.code = code
+
+
+def _table_columns(store: Store, table: str) -> set[str]:
+    rows = store.query(f"PRAGMA table_info({table})")
+    return {str(r["name"]) for r in rows}
+
+
+def _add_column_if_missing(store: Store, table: str, column: str, col_def: str) -> None:
+    if column not in _table_columns(store, table):
+        store.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
+
+
+def ensure(store: Store) -> None:
+    _add_column_if_missing(store, "items", "pipeline_version", "INTEGER NOT NULL DEFAULT 1")
+    for col, cdef in (
+        ("motion_prompt", "TEXT"),
+        ("callout_spec_json", "TEXT"),
+        ("prompt_status", "TEXT"),
+        ("prompt_author", "TEXT"),
+        ("prompt_round", "INTEGER NOT NULL DEFAULT 1"),
+        ("prompt_revision_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("consecutive_gate_fails", "INTEGER NOT NULL DEFAULT 0"),
+        ("prompt_claimed_by", "TEXT"),
+        ("prompt_claim_lease_until", "REAL"),
+    ):
+        _add_column_if_missing(store, "shots", col, cdef)
+    store.execute(_DDL_REVIEWS)
+    store.execute(_INDEX_REVIEWS)
+
+
+def _has_motion_verb(text: str) -> bool:
+    low = f" {text.lower()} "
+    for v in _MOTION_VERBS:
+        if " " in v:
+            if v in low:
+                return True
+        else:
+            if re.search(rf"\b{re.escape(v)}\b", low):
+                return True
+    return False
+
+
+def narration_needs_callout(narration: str) -> bool:
+    return bool(_SIGNIFICANT_NUMBER_RE.search(narration or ""))
+
+
+def set_item_pipeline_version(store: Store, item_id: str, pipeline_version: int) -> dict[str, Any]:
+    ensure(store)
+    if pipeline_version not in (1, 2):
+        raise PromptAuthoringError(422, "pipeline_version phải là 1 hoặc 2.", "invalid_pipeline_version")
+    row = store.query_one("SELECT id, style_lock_version FROM items WHERE id=?", (item_id,))
+    if not row:
+        raise PromptAuthoringError(404, f"Không tìm thấy item {item_id}.", "item_not_found")
+    now_ts = time.time()
+    store.execute(
+        "UPDATE items SET pipeline_version=?, updated_at=? WHERE id=?",
+        (pipeline_version, now_ts, item_id),
+    )
+    initialized = 0
+    if pipeline_version == 2:
+        cur = store.execute(
+            "UPDATE shots SET prompt_status='needs_draft', updated_at=? "
+            "WHERE item_id=? AND status != 'superseded' "
+            "AND (prompt_status IS NULL OR prompt_status='') "
+            "AND COALESCE(board_status, 'empty') != 'green'",
+            (now_ts, item_id),
+        )
+        initialized = cur.rowcount or 0
+    return {
+        "item_id": item_id,
+        "pipeline_version": pipeline_version,
+        "initialized_shots": initialized,
+    }
+
+
+def try_prompt_claim(
+    store: Store, shot: dict[str, Any], caller: str, lease_sec: int = DEFAULT_PROMPT_LEASE_SEC
+) -> float | None:
+    ensure(store)
+    t_now = time.time()
+    lease_until = t_now + max(60, int(lease_sec))
+    ok = store.cas_update(
+        "UPDATE shots SET prompt_claimed_by=?, prompt_claim_lease_until=? "
+        "WHERE id=? AND (prompt_claim_lease_until IS NULL OR prompt_claim_lease_until < ? OR prompt_claimed_by=?)",
+        (caller, lease_until, shot["id"], t_now, caller),
+    )
+    return lease_until if ok else None
+
+
+def latest_prompt_rejection(store: Store, item_id: str, shot_index: int) -> dict[str, Any] | None:
+    ensure(store)
+    row = store.query_one(
+        "SELECT prompt_round, reason, checks_json, created_at FROM shot_prompt_reviews "
+        "WHERE item_id=? AND shot_index=? AND verdict='reject' ORDER BY created_at DESC LIMIT 1",
+        (item_id, int(shot_index)),
+    )
+    if not row:
+        return None
+    try:
+        checks = json.loads(row.get("checks_json") or "{}")
+    except (TypeError, ValueError):
+        checks = {}
+    return {
+        "prompt_round": row["prompt_round"],
+        "reason": row.get("reason"),
+        "checks": checks,
+        "created_at": row.get("created_at"),
+    }
+
+
+def get_prompt_context(store: Store, item_id: str, shot_index: int) -> dict[str, Any]:
+    ensure(store)
+    idx = int(shot_index)
+    item = store.query_one("SELECT id, title, style_lock_version, pipeline_version FROM items WHERE id=?", (item_id,))
+    if not item:
+        raise PromptAuthoringError(404, f"Không tìm thấy item {item_id}.", "item_not_found")
+    shot = store.query_one(
+        "SELECT * FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
+        (item_id, idx),
+    )
+    if not shot:
+        raise PromptAuthoringError(404, f"Không tìm thấy shot {idx}.", "shot_not_found")
+
+    prev_row = store.query_one(
+        "SELECT narration FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
+        (item_id, idx - 1),
+    )
+    next_row = store.query_one(
+        "SELECT narration FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
+        (item_id, idx + 1),
+    )
+
+    from . import service_blind_gate as blind_gate
+
+    profile = resolve_style_profile(item.get("style_lock_version"))
+    bible_excerpt = show_bible.excerpt_for_shot(store, item_id, idx)
+    refs = contract.references_for_shot(store, item_id, idx)
+    last_rej = latest_prompt_rejection(store, item_id, idx)
+    gate_fb = blind_gate.latest_failed_feedback(store, item_id, idx)
+
+    callout_spec = None
+    if shot.get("callout_spec_json"):
+        try:
+            callout_spec = json.loads(shot["callout_spec_json"])
+        except (TypeError, ValueError):
+            callout_spec = None
+
+    return {
+        "item_id": item_id,
+        "shot_index": idx,
+        "narration": shot.get("narration") or "",
+        "prev_narration": (prev_row or {}).get("narration"),
+        "next_narration": (next_row or {}).get("narration"),
+        "style_profile": profile["id"],
+        "style_block": profile["style_block"],
+        "show_bible_excerpt": bible_excerpt,
+        "references": refs,
+        "visual_prompt": shot.get("visual_prompt"),
+        "motion_prompt": shot.get("motion_prompt"),
+        "callout_spec": callout_spec,
+        "prompt_status": shot.get("prompt_status"),
+        "prompt_author": shot.get("prompt_author"),
+        "prompt_round": int(shot.get("prompt_round") or 1),
+        "last_prompt_rejection": last_rej,
+        "last_gate_feedback": gate_fb,
+    }
+
+
+def submit_prompt_draft(
+    store: Store, item_id: str, shot_index: int, author: str, body: dict[str, Any]
+) -> dict[str, Any]:
+    ensure(store)
+    idx = int(shot_index)
+    item = store.query_one("SELECT * FROM items WHERE id=?", (item_id,))
+    if not item:
+        raise PromptAuthoringError(404, f"Không tìm thấy item {item_id}.", "item_not_found")
+    shot = store.query_one(
+        "SELECT * FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
+        (item_id, idx),
+    )
+    if not shot:
+        raise PromptAuthoringError(404, f"Không tìm thấy shot {idx}.", "shot_not_found")
+    if shot.get("prompt_status") == "needs_owner":
+        raise PromptAuthoringError(
+            409, "Shot đang ở trạng thái `needs_owner` sau Circuit Breaker — cần owner xử lý.", "shot_needs_owner"
+        )
+
+    from . import service_blind_gate as blind_gate
+
+    profile = resolve_style_profile(item.get("style_lock_version"))
+    style_prefix = " ".join(profile["style_block"].split())
+    visual_raw = " ".join(str(body.get("visual_prompt") or "").split())
+    if not visual_raw:
+        raise PromptAuthoringError(422, "Thiếu `visual_prompt`.", "invalid_visual_prompt")
+    if not visual_raw.startswith(style_prefix):
+        raise PromptAuthoringError(
+            422,
+            f"`visual_prompt` PHẢI bắt đầu nguyên văn bằng style_block của job ({profile['id']}).",
+            "style_block_missing",
+        )
+    if _TEXT_REQUEST_RE.search(visual_raw[len(style_prefix):]):
+        raise PromptAuthoringError(
+            422,
+            "`visual_prompt` không được yêu cầu AI vẽ chữ/logo/watermark. Hãy chuyển chữ/số sang `callout_spec`.",
+            "text_request_in_visual_prompt",
+        )
+
+    # Kiểm tra từ cấm của profile
+    tail = visual_raw[len(style_prefix):].lower()
+    for term in profile.get("banned_terms") or []:
+        t_low = str(term).strip().lower()
+        if t_low and re.search(rf"\b{re.escape(t_low)}\b", tail):
+            # Ngoại trừ ngữ cảnh phủ định rõ ràng "NOT <term>"
+            if f"not {t_low}" not in tail and f"no {t_low}" not in tail:
+                raise PromptAuthoringError(
+                    422,
+                    f"`visual_prompt` chứa từ cấm của style `{profile['id']}`: {term!r}.",
+                    "banned_style_term",
+                )
+
+    motion_raw = " ".join(str(body.get("motion_prompt") or "").split())
+    if len(motion_raw) < 25:
+        raise PromptAuthoringError(
+            422,
+            "`motion_prompt` phải tối thiểu 25 ký tự, mô tả rõ chuyển động đầu → giữa → cuối clip.",
+            "motion_prompt_too_short",
+        )
+    if not _has_motion_verb(motion_raw) or (_KEN_BURNS_ONLY_RE.search(motion_raw) and not _has_motion_verb(
+        _KEN_BURNS_ONLY_RE.sub("", motion_raw)
+    )):
+        raise PromptAuthoringError(
+            422,
+            "`motion_prompt` phải có động từ chuyển động vật lý/chủ thể thật (không chấp nhận chỉ pan/zoom kiểu Ken Burns).",
+            "motion_prompt_static_or_ken_burns",
+        )
+
+    try:
+        validated_callout = overlays.validate_callout_spec(body.get("callout_spec"))
+    except overlays.OverlayError as exc:
+        raise PromptAuthoringError(exc.status_code, exc.message, exc.code)
+
+    narration = shot.get("narration") or ""
+    if narration_needs_callout(narration) and not validated_callout["items"]:
+        if not str(body.get("no_callout_reason") or "").strip():
+            raise PromptAuthoringError(
+                422,
+                "Lời thoại shot có số liệu/đơn vị cụ thể — hãy khai `callout_spec` (hoặc giải thích `no_callout_reason`).",
+                "callout_spec_required_for_numbers",
+            )
+
+    # Kiểm tra hợp đồng với ảnh reference nếu shot có ảnh thật
+    refs = contract.references_for_shot(store, item_id, idx)
+    facts = contract.facts_for_shot(store, item_id, idx)
+    if refs and facts:
+        bad = contract.must_show_violations(visual_raw, facts)
+        # Chấp nhận nếu nhắc được ít nhất 1 mệnh đề vật thật, chặn khi bỏ sót toàn bộ
+        if len(bad) == len(facts):
+            raise PromptAuthoringError(
+                422,
+                f"Shot có ảnh thật nhưng `visual_prompt` không nhắc tới chi tiết hình khối nào từ reference ({bad[0]['item']}).",
+                "reference_facts_missing",
+            )
+
+    t_now = time.time()
+    prev_status = shot.get("prompt_status")
+    cur_round = int(shot.get("prompt_round") or 1)
+    next_round = cur_round + 1 if prev_status in {"needs_revision", "needs_review"} and shot.get("visual_prompt") else cur_round
+
+    with store.transaction() as conn:
+        conn.execute(
+            "UPDATE shot_prompt_reviews SET stale=1 WHERE item_id=? AND shot_index=? AND stale=0",
+            (item_id, idx),
+        )
+        conn.execute(
+            "UPDATE shots SET visual_prompt=?, motion_prompt=?, callout_spec_json=?, "
+            "prompt_status='needs_review', prompt_author=?, prompt_round=?, "
+            "prompt_claimed_by=NULL, prompt_claim_lease_until=NULL, updated_at=? "
+            "WHERE id=?",
+            (
+                visual_raw,
+                motion_raw,
+                json.dumps(validated_callout, ensure_ascii=False),
+                author,
+                next_round,
+                t_now,
+                shot["id"],
+            ),
+        )
+
+    return {
+        "ok": True,
+        "item_id": item_id,
+        "shot_index": idx,
+        "prompt_status": "needs_review",
+        "prompt_round": next_round,
+        "prompt_author": author,
+        "callout_count": len(validated_callout["items"]),
+    }
+
+
+def submit_prompt_review(
+    store: Store, item_id: str, shot_index: int, reviewer: str, body: dict[str, Any]
+) -> dict[str, Any]:
+    ensure(store)
+    idx = int(shot_index)
+    shot = store.query_one(
+        "SELECT * FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
+        (item_id, idx),
+    )
+    if not shot:
+        raise PromptAuthoringError(404, f"Không tìm thấy shot {idx}.", "shot_not_found")
+    if shot.get("prompt_status") != "needs_review":
+        raise PromptAuthoringError(
+            409,
+            f"Shot {idx} không ở trạng thái `needs_review` (hiện: {shot.get('prompt_status')}).",
+            "prompt_not_in_review",
+        )
+    if (shot.get("prompt_author") or "") == reviewer:
+        raise PromptAuthoringError(403, "Không được tự chấm prompt của chính mình.", "self_review_forbidden")
+
+    p_round = int(shot.get("prompt_round") or 1)
+    dup = store.query_one(
+        "SELECT 1 FROM shot_prompt_reviews "
+        "WHERE item_id=? AND shot_index=? AND prompt_round=? AND reviewer=? AND stale=0",
+        (item_id, idx, p_round, reviewer),
+    )
+    if dup:
+        raise PromptAuthoringError(409, "Bạn đã chấm prompt vòng này rồi.", "already_reviewed")
+
+    verdict = str(body.get("verdict") or "").strip().lower()
+    if verdict not in {"approve", "reject"}:
+        raise PromptAuthoringError(422, "verdict phải là `approve` hoặc `reject`.", "invalid_verdict")
+
+    raw_checks = body.get("checks")
+    if not isinstance(raw_checks, dict):
+        raise PromptAuthoringError(
+            422, f"Thiếu `checks` gồm 4 boolean: {list(REQUIRED_CHECKS)}", "missing_checks"
+        )
+    checks: dict[str, bool] = {}
+    for k in REQUIRED_CHECKS:
+        if k not in raw_checks or not isinstance(raw_checks[k], bool):
+            raise PromptAuthoringError(422, f"Thiếu boolean `checks.{k}`.", "missing_checks")
+        checks[k] = raw_checks[k]
+
+    if verdict == "approve" and not all(checks.values()):
+        raise PromptAuthoringError(
+            422, "Không thể `approve` khi còn tiêu chí trong `checks` là False.", "approve_with_failed_checks"
+        )
+
+    reason = str(body.get("reason") or "").strip()
+    if verdict == "reject" and len(reason) < 25:
+        raise PromptAuthoringError(
+            422, "Phiếu `reject` phải kèm `reason` >= 25 ký tự để người viết sửa.", "reason_too_short"
+        )
+
+    t_now = time.time()
+    rid = "spr_" + uuid.uuid4().hex[:12]
+    with store.transaction() as conn:
+        conn.execute(
+            "INSERT INTO shot_prompt_reviews "
+            "(id,item_id,shot_index,prompt_round,reviewer,verdict,checks_json,reason,stale,created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,0,?)",
+            (rid, item_id, idx, p_round, reviewer, verdict,
+             json.dumps(checks, ensure_ascii=False), reason or None, t_now),
+        )
+        if verdict == "reject":
+            conn.execute(
+                "UPDATE shot_prompt_reviews SET stale=1 "
+                "WHERE item_id=? AND shot_index=? AND prompt_round=? AND verdict='approve' AND stale=0",
+                (item_id, idx, p_round),
+            )
+            conn.execute(
+                "UPDATE shots SET prompt_status='needs_revision', prompt_round=?, "
+                "prompt_claimed_by=NULL, prompt_claim_lease_until=NULL, updated_at=? WHERE id=?",
+                (p_round + 1, t_now, shot["id"]),
+            )
+            new_status = "needs_revision"
+            approvals = 0
+        else:
+            row_cnt = conn.execute(
+                "SELECT COUNT(DISTINCT reviewer) AS c FROM shot_prompt_reviews "
+                "WHERE item_id=? AND shot_index=? AND prompt_round=? AND verdict='approve' AND stale=0",
+                (item_id, idx, p_round),
+            ).fetchone()
+            approvals = int(row_cnt[0] if row_cnt else 0)
+            if approvals >= PROMPT_APPROVALS_NEEDED:
+                conn.execute(
+                    "UPDATE shots SET prompt_status='approved', prompt_claimed_by=NULL, "
+                    "prompt_claim_lease_until=NULL, updated_at=? WHERE id=?",
+                    (t_now, shot["id"]),
+                )
+                new_status = "approved"
+            else:
+                new_status = "needs_review"
+
+    return {
+        "ok": True,
+        "item_id": item_id,
+        "shot_index": idx,
+        "verdict": verdict,
+        "prompt_status": new_status,
+        "approvals": approvals,
+        "approvals_needed": PROMPT_APPROVALS_NEEDED,
+    }
+
+
+def has_reviewed_round(store: Store, item_id: str, shot_index: int, prompt_round: int, reviewer: str) -> bool:
+    ensure(store)
+    row = store.query_one(
+        "SELECT 1 FROM shot_prompt_reviews "
+        "WHERE item_id=? AND shot_index=? AND prompt_round=? AND reviewer=? AND stale=0",
+        (item_id, int(shot_index), int(prompt_round), reviewer),
+    )
+    return row is not None

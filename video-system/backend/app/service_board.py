@@ -11,12 +11,15 @@ from . import new_id, now, service_flags
 from . import service_contract as contract
 from .service_items import ItemService
 from . import service_cast as cast
+from . import service_blind_gate as blind_gate
 from . import service_keyframe as keyframe_gate
+from . import service_prompt_authoring as prompt_authoring
 from . import service_script_claim as script_claim
 from .store import Store
 
 # Bảng trừ điểm §4.2 — nguồn chân lý duy nhất trên server (C-1).
 DEFECT_TABLE: dict[str, tuple[float, bool, str]] = {
+    "STATIC_PAN_ONLY": (10.0, True, "Chỉ lia máy/zoom (Ken Burns) trên ảnh tĩnh, không có animation chủ thể thật"),
     "FACE_REFLECTION": (0.4, True, "Mặt/người phản chiếu trong kính/visor"),
     "SUBJECT_OUT_OF_FRAME": (0.4, True, "Subject chính ra khỏi khung khi drift"),
     "CAMERA_WRONG_DIRECTION": (1.0, True, "Camera sai hướng"),
@@ -160,38 +163,43 @@ def review_sort_key(shot: dict) -> tuple[int, int, int]:
 
 
 def review_claim_lease_sec() -> float:
-    """B1: thời hạn giữ chỗ khi dispatch nhả việc chấm — đủ cho SOP download
-    video + trích frame + xem (xem AGENT_API_GUIDE mục 9). Hết lease tự trả
-    lại hàng chờ; reviewer chấm muộn vẫn được nhận (already_reviewed bảo vệ)."""
+    """B1: thời hạn giữ chỗ khi dispatch nhả việc chấm. Hết lease tự trả lại hàng chờ."""
     try:
-        return float(os.environ.get("VIDEO_REVIEW_CLAIM_LEASE_SEC") or 900)
+        return float(os.environ.get("VIDEO_REVIEW_CLAIM_LEASE_SEC") or 600)
+    except (TypeError, ValueError):
+        return 600.0
+
+
+def keyframe_claim_lease_sec() -> float:
+    """Thời hạn giữ chỗ khi giao việc vẽ / duyệt keyframe (mặc định 15 phút)."""
+    try:
+        return float(os.environ.get("VIDEO_KEYFRAME_CLAIM_LEASE_SEC") or 900)
     except (TypeError, ValueError):
         return 900.0
 
 
-def keyframe_claim_lease_sec() -> float:
-    """Thời hạn giữ chỗ khi giao việc vẽ / duyệt keyframe.
-
-    Vẽ ảnh lâu hơn chấm clip (model ảnh chậm, có thể phải vẽ lại), nên mặc định
-    rộng hơn: 30 phút. Hết lease tự trả lại hàng chờ.
-    """
-    try:
-        return float(os.environ.get("VIDEO_KEYFRAME_CLAIM_LEASE_SEC") or 1800)
-    except (TypeError, ValueError):
-        return 1800.0
-
-
 def gen_claim_lease_sec() -> float:
-    """3c.1: thời hạn giữ chỗ khi nhận việc gen/upload.
-
-    Dài hơn lease review vì gen ngoài hệ thống mất hàng chục phút (ảnh → video
-    → tải lên), không phải vài phút đọc frame. 20 phút là mốc owner chốt; muse
-    gen lâu hơn thì claim lại để gia hạn.
-    """
+    """3c.1: thời hạn giữ chỗ khi nhận việc gen/upload (mặc định 10 phút)."""
     try:
-        return float(os.environ.get("VIDEO_GEN_CLAIM_LEASE_SEC") or 1200)
+        return float(os.environ.get("VIDEO_GEN_CLAIM_LEASE_SEC") or 600)
     except (TypeError, ValueError):
-        return 1200.0
+        return 600.0
+
+
+def idle_claim_timeout_sec() -> float:
+    """Thời gian im lặng tối đa của một muse đang giữ claim trước khi bị thu hồi."""
+    try:
+        return float(os.environ.get("VIDEO_IDLE_CLAIM_TIMEOUT_SEC") or 600)
+    except (TypeError, ValueError):
+        return 600.0
+
+
+def gen_release_skip_sec() -> float:
+    """Cooldown bỏ qua shot vừa tự tay nhả (DELETE /gen-claim) để tránh lặp vô hạn."""
+    try:
+        return float(os.environ.get("VIDEO_GEN_RELEASE_SKIP_SEC") or 900)
+    except (TypeError, ValueError):
+        return 900.0
 
 
 def safe_identity(identity: str | None) -> str:
@@ -245,11 +253,19 @@ def defect_codes_public() -> list[dict[str, Any]]:
     ]
 
 
-def _style_block() -> str:
+def _style_profile_id(style_lock_version: str | None = None) -> str:
+    try:
+        from .config import resolve_style_profile
+        return str(resolve_style_profile(style_lock_version).get("id") or "3d_exploded")
+    except Exception:  # noqa: BLE001
+        return "3d_exploded"
+
+
+def _style_block(style_lock_version: str | None = None) -> str:
     """Khối style đã verified — nguồn duy nhất cho mọi bước vẽ."""
     try:
-        from .config import STYLE_LOCK
-        return str((STYLE_LOCK or {}).get("style_block") or "").strip()
+        from .config import resolve_style_profile
+        return str(resolve_style_profile(style_lock_version).get("style_block") or "").strip()
     except Exception:  # noqa: BLE001
         return ""
 
@@ -498,6 +514,15 @@ class BoardService:
             if bs == "red"
             else None
         )
+        last_gate_feedback = None
+        if bs == "red":
+            last_gate_feedback = blind_gate.latest_failed_feedback(
+                self.store, shot["item_id"], shot["index_num"], artifact_kind="clip"
+            )
+        elif shot.get("keyframe_status") == "rejected":
+            last_gate_feedback = blind_gate.latest_failed_feedback(
+                self.store, shot["item_id"], shot["index_num"], artifact_kind="keyframe"
+            )
         shot_refs = self._references_for_shot(shot["item_id"], shot["index_num"])
         # Hợp đồng: lệnh gen này có tự nhất quán không (style block, câu không
         # cụt, mệnh đề ảnh thật có được nêu). Muse thấy trước khi vẽ, không phải
@@ -540,6 +565,7 @@ class BoardService:
                 "violations": ct["violations"],
             },
             "regen_brief": regen_brief,
+            "last_gate_feedback": last_gate_feedback,
             "feedback": self._actionable_feedback(shot["item_id"], shot["index_num"]),
             "scores_summary": scores_summary,
             "reviews": reviews,
@@ -601,6 +627,159 @@ class BoardService:
             shot.get("uploaded_by"),
             shot.get("claimed_by"),
         }
+
+    def _presence_map(self) -> dict[str, dict[str, Any]]:
+        try:
+            rows = self.store.query(
+                "SELECT identity, state, last_seen FROM muse_presence"
+            )
+            return {str(r["identity"]): r for r in rows if r.get("identity")}
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def _owner_unavailable(
+        self, shot: dict, presence_map: dict[str, dict[str, Any]], t_now: float
+    ) -> bool:
+        """True nếu chủ shot đỏ từng báo danh và hiện đang idle/blocked hoặc im lặng quá hạn."""
+        owners = [
+            x
+            for x in (shot.get("uploaded_by"), shot.get("declared_generator"))
+            if isinstance(x, str) and x.strip()
+        ]
+        # Chỉ kết luận unavailable nếu ít nhất một owner có mặt trong muse_presence
+        # (giữ nguyên behavior cho unit test không gọi heartbeat).
+        tracked = [presence_map[o] for o in owners if o in presence_map]
+        if not tracked:
+            return False
+        idle_cutoff = t_now - idle_claim_timeout_sec()
+        for p in tracked:
+            st = (p.get("state") or "").strip().lower()
+            last_seen = float(p.get("last_seen") or 0.0)
+            if st == "working" and last_seen >= idle_cutoff:
+                return False
+        return True
+
+    def _skipped_gen_shots(self, item_id: str, caller: str, t_now: float) -> set[int]:
+        if not caller:
+            return set()
+        try:
+            rows = self.store.query(
+                "SELECT shot_index FROM shot_gen_skips "
+                "WHERE item_id=? AND caller=? AND skip_until > ?",
+                (item_id, caller, t_now),
+            )
+            return {int(r["shot_index"]) for r in rows}
+        except Exception:  # noqa: BLE001
+            return set()
+
+    def sweep_expired_claims(self, item_id: str | None = None) -> dict[str, int]:
+        """Tự động nhả claim đã quá hạn timeout hoặc đang bị muse idle/treo giữ."""
+        t = now()
+        idle_cutoff = t - idle_claim_timeout_sec()
+        scope_sql = " AND item_id=?" if item_id else ""
+        scope_args = (item_id,) if item_id else ()
+        counts = {"gen": 0, "review": 0, "keyframe": 0, "red_opened": 0}
+        stale_holder_sub = (
+            "SELECT identity FROM muse_presence "
+            "WHERE state IN ('idle', 'blocked') OR last_seen < ?"
+        )
+        with self.store.transaction() as conn:
+            cur_red = conn.execute(
+                "UPDATE shots SET red_open=1, updated_at=? "
+                "WHERE status != 'superseded' AND COALESCE(board_status,'')='red' "
+                "AND claimed_by IS NOT NULL "
+                "AND ((claim_lease_until IS NOT NULL AND claim_lease_until < ?) "
+                f"OR claimed_by IN ({stale_holder_sub}))" + scope_sql,
+                (t, t, idle_cutoff, *scope_args),
+            )
+            counts["red_opened"] = int(cur_red.rowcount or 0)
+            cur_gen = conn.execute(
+                "UPDATE shots SET claimed_by=NULL, claim_lease_until=NULL "
+                "WHERE claimed_by IS NOT NULL "
+                "AND ((claim_lease_until IS NOT NULL AND claim_lease_until < ?) "
+                f"OR claimed_by IN ({stale_holder_sub}))" + scope_sql,
+                (t, idle_cutoff, *scope_args),
+            )
+            counts["gen"] = int(cur_gen.rowcount or 0)
+            cur_rev = conn.execute(
+                "UPDATE shots SET review_claimed_by=NULL, review_claim_lease_until=NULL "
+                "WHERE review_claimed_by IS NOT NULL "
+                "AND ((review_claim_lease_until IS NOT NULL AND review_claim_lease_until < ?) "
+                f"OR review_claimed_by IN ({stale_holder_sub}))" + scope_sql,
+                (t, idle_cutoff, *scope_args),
+            )
+            counts["review"] = int(cur_rev.rowcount or 0)
+            cur_kf = conn.execute(
+                "UPDATE shots SET keyframe_claimed_by=NULL, keyframe_claim_lease_until=NULL "
+                "WHERE keyframe_claimed_by IS NOT NULL "
+                "AND ((keyframe_claim_lease_until IS NOT NULL AND keyframe_claim_lease_until < ?) "
+                f"OR keyframe_claimed_by IN ({stale_holder_sub}))" + scope_sql,
+                (t, idle_cutoff, *scope_args),
+            )
+            counts["keyframe"] = int(cur_kf.rowcount or 0)
+            try:
+                conn.execute(
+                    "UPDATE shots SET prompt_claimed_by=NULL, prompt_claim_lease_until=NULL "
+                    "WHERE prompt_claimed_by IS NOT NULL AND prompt_claim_lease_until IS NOT NULL "
+                    "AND prompt_claim_lease_until < ?" + scope_sql,
+                    (t, *scope_args),
+                )
+                conn.execute(
+                    "UPDATE shots SET script_claimed_by=NULL, script_claim_lease_until=NULL "
+                    "WHERE script_claimed_by IS NOT NULL AND script_claim_lease_until IS NOT NULL "
+                    "AND script_claim_lease_until < ?" + scope_sql,
+                    (t, *scope_args),
+                )
+                conn.execute("DELETE FROM shot_gen_skips WHERE skip_until <= ?", (t,))
+            except Exception:  # noqa: BLE001
+                pass
+        return counts
+
+    def release_claims_for_actor(self, caller: str) -> dict[str, int]:
+        """Giải phóng toàn bộ claim đang treo của `caller` (khi heartbeat báo idle/blocked)."""
+        if not caller:
+            return {"gen": 0, "review": 0, "keyframe": 0, "red_opened": 0}
+        t = now()
+        counts = {"gen": 0, "review": 0, "keyframe": 0, "red_opened": 0}
+        with self.store.transaction() as conn:
+            cur_red = conn.execute(
+                "UPDATE shots SET red_open=1, updated_at=? "
+                "WHERE status != 'superseded' AND COALESCE(board_status,'')='red' "
+                "AND claimed_by=?",
+                (t, caller),
+            )
+            counts["red_opened"] = int(cur_red.rowcount or 0)
+            cur_gen = conn.execute(
+                "UPDATE shots SET claimed_by=NULL, claim_lease_until=NULL WHERE claimed_by=?",
+                (caller,),
+            )
+            counts["gen"] = int(cur_gen.rowcount or 0)
+            cur_rev = conn.execute(
+                "UPDATE shots SET review_claimed_by=NULL, review_claim_lease_until=NULL "
+                "WHERE review_claimed_by=?",
+                (caller,),
+            )
+            counts["review"] = int(cur_rev.rowcount or 0)
+            cur_kf = conn.execute(
+                "UPDATE shots SET keyframe_claimed_by=NULL, keyframe_claim_lease_until=NULL "
+                "WHERE keyframe_claimed_by=?",
+                (caller,),
+            )
+            counts["keyframe"] = int(cur_kf.rowcount or 0)
+            try:
+                conn.execute(
+                    "UPDATE shots SET prompt_claimed_by=NULL, prompt_claim_lease_until=NULL "
+                    "WHERE prompt_claimed_by=?",
+                    (caller,),
+                )
+                conn.execute(
+                    "UPDATE shots SET script_claimed_by=NULL, script_claim_lease_until=NULL "
+                    "WHERE script_claimed_by=?",
+                    (caller,),
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        return counts
 
     def _has_info(self, shot: dict) -> bool:
         has_prompt = bool((shot.get("visual_prompt") or "").strip())
@@ -724,6 +903,9 @@ class BoardService:
         if mode and mode != "review":
             raise BoardError(422, f"Unknown dispatch mode: {mode}", "invalid_mode")
         item = self._require_item(item_id)
+        pipeline_version = int(item.get("pipeline_version") or 1)
+        if pipeline_version >= 2:
+            prompt_authoring.ensure(self.store)
         # Đọc cờ MỘT lần cho cả lượt dispatch (không query theo từng shot).
         gate_enabled = bool(int(item.get("script_gate_enabled") or 0))
         # 3c.3: freeze chặn GIAO VIỆC MỚI, không chặn đọc/sửa. Trả lý do để vòng
@@ -732,11 +914,18 @@ class BoardService:
         if frozen:
             return {"shot": None, "reason": "system_frozen",
                     "frozen_reason": frozen, "retry_after_sec": 300}
+        self.sweep_expired_claims(item_id)
         shots = self.store.query(
             "SELECT * FROM shots WHERE item_id=? AND status != 'superseded' ORDER BY index_num ASC",
             (item_id,),
         )
         if mode == "review":
+            if pipeline_version >= 2:
+                return {
+                    "shot": None,
+                    "reason": "no_review_work",
+                    "retry_after_sec": REVIEW_RETRY_AFTER_SEC,
+                }
             reviewable = self._review_bucket(
                 caller, shots, self._group_active_reviews(item_id)
             )
@@ -772,7 +961,11 @@ class BoardService:
             # Góp ý đã yêu cầu re-gen đứng đầu: đây là phản hồi mới nhất từ
             # người xem, để lâu thì gen tiếp vẫn lặp lỗi cũ.
             "feedback_regen": [],
+            "prompt_review": [],
+            "needs_prompt_revision": [],
+            "needs_prompt_draft": [],
             "red_regen": [],
+            "red_unclaimed": [],
             "script_pending": [],
             "waiting_review": [],
             "keyframe_review": [],
@@ -802,6 +995,10 @@ class BoardService:
             except Exception:  # noqa: BLE001
                 cast_hashes = {}
 
+        t_now = now()
+        skipped_gen = self._skipped_gen_shots(item_id, caller, t_now)
+        presence_map = self._presence_map()
+
         for s in shots:
             bs = self._board_status(s)
             ready = self._script_ready(s, gate_enabled)
@@ -809,6 +1006,57 @@ class BoardService:
             # feedback có thể đến khi shot đang xanh hoặc đang chờ duyệt.
             if self._actionable_feedback(item_id, s["index_num"]):
                 buckets["feedback_regen"].append(s)
+
+            if pipeline_version >= 2:
+                if bs == "green":
+                    continue
+                pstat = (s.get("prompt_status") or "").strip()
+                if pstat == "needs_owner":
+                    continue
+                if pstat in {"", "needs_draft"}:
+                    buckets["needs_prompt_draft"].append(s)
+                    continue
+                if pstat == "needs_revision":
+                    buckets["needs_prompt_revision"].append(s)
+                    continue
+                if pstat == "needs_review":
+                    if ((s.get("prompt_author") or "") != caller
+                            and not prompt_authoring.has_reviewed_round(
+                                self.store, item_id, s["index_num"],
+                                int(s.get("prompt_round") or 1), caller)):
+                        buckets["prompt_review"].append(s)
+                    continue
+
+                # pstat == "approved": kiểm nhân vật -> keyframe -> clip (Blind Gate v3 là cổng duy nhất)
+                if not self._has_info(s):
+                    buckets["missing_info"].append(s)
+                    continue
+                if not ready:
+                    buckets["script_pending"].append(s)
+                    continue
+                char_state = self._character_state(
+                    s, item_id, approved=cast_status, locked=cast_locked)
+                if char_state == "needs_sheet":
+                    buckets["needs_character_sheet"].append(s)
+                    continue
+                if char_state == "review":
+                    buckets["character_review"].append(s)
+                    continue
+                kf = self._keyframe_status(s, cast_hashes)
+                if kf != "approved":
+                    if kf != "pending_review":
+                        buckets["needs_keyframe"].append(s)
+                    # kf == "pending_review": chờ ở Blind Gate v3
+                    continue
+                if bs == "red":
+                    if s["index_num"] not in skipped_gen:
+                        buckets["red_regen"].append(s)
+                elif bs == "empty":
+                    if s["index_num"] not in skipped_gen:
+                        buckets["empty_ready"].append(s)
+                # bs == "generated": chờ clip ở Blind Gate v3
+                continue
+
             if bs == "red":
                 if not ready:
                     # Gate bật + script chưa duyệt: không được là việc gen lại.
@@ -817,8 +1065,12 @@ class BoardService:
                         buckets["script_pending"].append(s)
                     else:
                         buckets["missing_info"].append(s)
-                elif self._is_owner_of_red(s, caller):
+                elif s["index_num"] in skipped_gen:
+                    pass
+                elif self._is_owner_of_red(s, caller) and not int(s.get("red_open") or 0):
                     buckets["red_regen"].append(s)
+                elif int(s.get("red_open") or 0) or self._owner_unavailable(s, presence_map, t_now):
+                    buckets["red_unclaimed"].append(s)
             elif bs == "empty":
                 if not self._has_info(s):
                     buckets["missing_info"].append(s)
@@ -844,7 +1096,8 @@ class BoardService:
                     if kf == "approved" or (kf == "pending_review" and gate_closed):
                         # Đủ phiếu rồi thì coi như đã duyệt, dù cột status chưa
                         # kịp đổi — nếu không, shot đã xong vẫn chiếm hàng chấm.
-                        buckets["empty_ready"].append(s)
+                        if s["index_num"] not in skipped_gen:
+                            buckets["empty_ready"].append(s)
                     elif kf == "pending_review":
                         # Không giao lại chính ảnh mình vừa vẽ: chấm sẽ ăn 403
                         # self_review, phí một lượt gọi của muse.
@@ -855,7 +1108,12 @@ class BoardService:
                         # shot đó (ăn 409), trong khi 8 muse khác nhận `no_work`
                         # vì lease chưa nhả. Cổng cần HAI người khác nhau, nên
                         # người đã bỏ phiếu phải rời khỏi hàng chờ ngay.
-                        if ((s.get("keyframe_uploaded_by") or "") != caller
+                        kf_author = (
+                            (s.get("keyframe_uploaded_by") or "").strip()
+                            or (s.get("uploaded_by") or "").strip()
+                            or (s.get("declared_generator") or "").strip()
+                        )
+                        if (kf_author != caller
                                 and not self._keyframe_voted_by(
                                     item_id, s["index_num"],
                                     s.get("keyframe_hash"), caller)):
@@ -863,9 +1121,10 @@ class BoardService:
                     else:  # missing | rejected ⇒ phải vẽ (lại)
                         buckets["needs_keyframe"].append(s)
 
-        buckets["waiting_review"] = self._review_bucket(
-            caller, shots, self._group_active_reviews(item_id)
-        )
+        if pipeline_version == 1:
+            buckets["waiting_review"] = self._review_bucket(
+                caller, shots, self._group_active_reviews(item_id)
+            )
 
         # Uu tien trong TUNG nhom: priority lon truoc, cung priority thi index
         # nho truoc. Khong doi thu tu cac nhom (red_regen van truoc empty_ready)
@@ -884,30 +1143,41 @@ class BoardService:
         # 3c.1: việc gen phải GIỮ CHỖ trước khi trả, nếu không 2 muse cùng nhận
         # 1 shot và cùng tiêu tiền gen. Việc chấm đã tự giữ chỗ trong
         # _review_bucket (mode=review + nhánh waiting_review bên dưới).
-        for reason in (
-            "feedback_regen",
-            "red_regen",
-            "script_pending",
-            "waiting_review",
-            # Nhân vật đứng TRƯỚC keyframe: ảnh nhân vật là điều kiện của
-            # keyframe. Để keyframe trước thì job nào còn shot không có nhân
-            # vật sẽ luôn phát việc keyframe, và việc vẽ nhân vật không bao
-            # giờ tới lượt — cổng nhân vật chết đói.
-            "character_review",
-            "needs_character_sheet",
-            "keyframe_review",
-            # `empty_ready` đứng TRƯỚC `needs_keyframe`: shot đã có keyframe
-            # duyệt là artefact đã qua cổng, gen clip từ nó không hạ chuẩn.
-            # Để ngược lại thì một shot index nhỏ còn phải vẽ lại keyframe
-            # chặn đầu cả job — clip đủ điều kiện không bao giờ được gen.
-            # Việc vẽ lại vẫn còn đó, chỉ không chặn clip đã đủ điều kiện.
-            "empty_ready",
-            "needs_keyframe",
-            "missing_info",
-        ):
+        reason_order = (
+            (
+                "feedback_regen",
+                "prompt_review",
+                "needs_prompt_revision",
+                "needs_prompt_draft",
+                "character_review",
+                "needs_character_sheet",
+                "red_regen",
+                "empty_ready",
+                "needs_keyframe",
+                "script_pending",
+                "missing_info",
+            )
+            if pipeline_version >= 2
+            else (
+                "feedback_regen",
+                "red_regen",
+                "script_pending",
+                "waiting_review",
+                "character_review",
+                "needs_character_sheet",
+                "keyframe_review",
+                "red_unclaimed",
+                "empty_ready",
+                "needs_keyframe",
+                "missing_info",
+            )
+        )
+        for reason in reason_order:
             if not buckets[reason]:
                 continue
-            if reason in {"feedback_regen", "red_regen", "empty_ready", "waiting_review",
+            if reason in {"feedback_regen", "prompt_review", "needs_prompt_revision",
+                          "needs_prompt_draft", "red_regen", "red_unclaimed",
+                          "empty_ready", "waiting_review",
                           "keyframe_review", "needs_keyframe", "script_pending",
                           "character_review", "needs_character_sheet"}:
                 shot = None
@@ -917,6 +1187,8 @@ class BoardService:
                         lease = self._try_review_claim(cand, caller)
                     elif reason == "script_pending":
                         lease = script_claim.try_claim(self.store, cand, caller)
+                    elif reason in {"needs_prompt_draft", "needs_prompt_revision", "prompt_review"}:
+                        lease = prompt_authoring.try_prompt_claim(self.store, cand, caller)
                     elif reason in {"keyframe_review", "needs_keyframe"}:
                         lease = self._try_keyframe_claim(cand, caller)
                     else:
@@ -946,23 +1218,67 @@ class BoardService:
                     payload["characters_to_draw"] = self._characters_to_draw(
                         item_id, shot, cast_status)
                 if reason in {"feedback_regen", "needs_character_sheet", "needs_keyframe",
-                              "empty_ready", "red_regen"}:
+                              "empty_ready", "red_regen", "red_unclaimed",
+                              "needs_prompt_draft", "needs_prompt_revision", "prompt_review"}:
                     # Style phải đi kèm việc vẽ. Không có nó, muse vẽ theo phong
                     # cách của model — đo 2026-12-02: ra hoạt hình 2D trong khi
                     # chuẩn là 3D render, và 2 phiếu vẫn duyệt vì không ai có
                     # tiêu chí style để chấm.
-                    payload["style_block"] = _style_block()
-                return {
+                    slv = item.get("style_lock_version")
+                    payload["style_profile"] = _style_profile_id(slv)
+                    payload["style_block"] = _style_block(slv)
+                if pipeline_version >= 2:
+                    pctx = prompt_authoring.get_prompt_context(
+                        self.store, item_id, shot["index_num"]
+                    )
+                    payload["show_bible_excerpt"] = pctx["show_bible_excerpt"]
+                    payload["motion_prompt"] = pctx["motion_prompt"]
+                    payload["callout_spec"] = pctx["callout_spec"]
+                    payload["references"] = pctx["references"]
+                    payload["prev_narration"] = pctx["prev_narration"]
+                    payload["next_narration"] = pctx["next_narration"]
+                    payload["prompt_draft_endpoint"] = (
+                        f"/api/v1/todos/{item_id}/shots/{shot['index_num']}/prompt-draft"
+                    )
+                    payload["prompt_review_endpoint"] = (
+                        f"/api/v1/todos/{item_id}/shots/{shot['index_num']}/prompt-review"
+                    )
+                    if pctx.get("last_prompt_rejection"):
+                        payload["last_prompt_rejection"] = pctx["last_prompt_rejection"]
+                if reason in {"needs_keyframe", "empty_ready", "red_regen", "red_unclaimed",
+                              "feedback_regen", "needs_prompt_revision"}:
+                    fb_kind = (
+                        "keyframe" if reason == "needs_keyframe"
+                        else ("clip" if reason in {"empty_ready", "red_regen", "red_unclaimed"} else None)
+                    )
+                    gate_fb = blind_gate.latest_failed_feedback(
+                        self.store, item_id, shot["index_num"], artifact_kind=fb_kind
+                    )
+                    if gate_fb:
+                        payload["last_gate_feedback"] = gate_fb
+                        payload["gate_feedback_instruction"] = (
+                            "LẦN TRƯỚC SHOT NÀY BỊ FAIL Ở BLIND GATE — BẮT BUỘC đọc kỹ "
+                            "`last_gate_feedback` (weak_dimensions, hard_fail_reason, evidence, "
+                            "fix_instruction của các phiếu dưới chuẩn) và sửa triệt để mọi lỗi đó "
+                            "trước khi gen lại."
+                        )
+                out_reason = "red_regen" if reason == "red_unclaimed" else reason
+                resp = {
                     "shot": payload,
-                    "reason": reason,
+                    "reason": out_reason,
                     "claim_lease_until": lease,
                     "claim_lease_sec": (
                         script_claim.script_lease_sec() if reason == "script_pending"
+                        else prompt_authoring.DEFAULT_PROMPT_LEASE_SEC
+                        if reason in {"needs_prompt_draft", "needs_prompt_revision", "prompt_review"}
                         else review_claim_lease_sec() if reason == "waiting_review"
                         else keyframe_claim_lease_sec()
                         if reason in {"keyframe_review", "needs_keyframe"}
                         else gen_claim_lease_sec()),
                 }
+                if reason == "red_unclaimed":
+                    resp["red_unclaimed"] = True
+                return resp
             return {
                 "shot": self._format_shot(
                     buckets[reason][0], caller=caller, privileged=privileged
@@ -984,6 +1300,7 @@ class BoardService:
         liệt kê shot đủ text nhưng script chưa được duyệt để muse duyệt script
         nhận việc. Gate tắt ⇒ hai key này luôn rỗng, các key cũ không đổi.
         """
+        self.sweep_expired_claims()
         rows = self.store.query(
             "SELECT s.*, i.script_gate_enabled AS item_script_gate_enabled "
             "FROM shots s JOIN items i ON s.item_id = i.id "
@@ -1007,7 +1324,7 @@ class BoardService:
                         script_pending_shots.append(
                             self._format_shot(s, include_reviews=False)
                         )
-                elif self._is_owner_of_red(s, caller):
+                elif self._is_owner_of_red(s, caller) and not int(s.get("red_open") or 0):
                     red_regen_shots.append(self._format_shot(s, include_reviews=False))
                 elif not s.get("claimed_by"):
                     red_unclaimed.append(self._format_shot(s, include_reviews=False))
@@ -1258,6 +1575,7 @@ class BoardService:
         frozen = service_flags.frozen_error(self.store)
         if frozen:
             raise BoardError(409, f"Hệ thống đang đóng băng nhận việc: {frozen}", "system_frozen")
+        self.sweep_expired_claims(item_id)
         shot = self.store.query_one(
             "SELECT * FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
             (item_id, shot_index),
@@ -1283,13 +1601,43 @@ class BoardService:
         }
 
     def release_gen_claim(self, item_id: str, shot_index: int, caller: str) -> dict[str, Any]:
-        """Nhả chỗ sớm (muse bỏ việc). Chỉ người đang giữ mới nhả được."""
+        """Nhả chỗ sớm (muse bỏ việc). Nếu là shot đỏ do chủ cũ nhả, tự mở cho muse khác."""
+        t = now()
+        shot = self.store.query_one(
+            "SELECT id, board_status, uploaded_by, declared_generator, claimed_by "
+            "FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
+            (item_id, shot_index),
+        )
         released = self.store.cas_update(
             "UPDATE shots SET claimed_by=NULL, claim_lease_until=NULL, updated_at=? "
             "WHERE item_id=? AND index_num=? AND claimed_by=?",
-            (now(), item_id, shot_index, caller),
+            (t, item_id, shot_index, caller),
         )
-        return {"released": bool(released), "shot_index": shot_index}
+        red_opened = False
+        skip_until = None
+        if released:
+            if shot and (shot.get("board_status") or "") == "red" and self._is_owner_of_red(shot, caller):
+                self.store.execute(
+                    "UPDATE shots SET red_open=1, updated_at=? WHERE id=?",
+                    (t, shot["id"]),
+                )
+                red_opened = True
+            skip_until = t + gen_release_skip_sec()
+            try:
+                self.store.execute(
+                    "INSERT INTO shot_gen_skips (item_id, shot_index, caller, skip_until) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(item_id, shot_index, caller) DO UPDATE SET skip_until=excluded.skip_until",
+                    (item_id, int(shot_index), caller, skip_until),
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        return {
+            "released": bool(released),
+            "shot_index": shot_index,
+            "red_opened": red_opened,
+            "skip_until": skip_until,
+        }
 
     def preflight_upload(
         self,
@@ -1394,11 +1742,19 @@ class BoardService:
                 (item_id, shot_index),
             )
             conn.execute(
-                "UPDATE shots SET board_status='generated', grandfathered=0, video_hash=?, video_version=?, "
+                "UPDATE shots SET board_status='generated', grandfathered=0, red_open=0, "
+                "video_hash=?, video_version=?, "
                 "uploaded_by=?, declared_generator=?, claimed_by=NULL, claim_lease_until=NULL, "
                 "updated_at=? WHERE id=?",
                 (video_hash, new_ver, caller, gen, t, shot["id"]),
             )
+            try:
+                conn.execute(
+                    "DELETE FROM shot_gen_skips WHERE item_id=? AND shot_index=?",
+                    (item_id, int(shot_index)),
+                )
+            except Exception:  # noqa: BLE001
+                pass
         return self.get_shot(item_id, shot_index, caller=caller)
 
     def preflight_upload_covered(self, item_id: str, covered_indexes: list[int], caller: str) -> None:
@@ -1639,7 +1995,7 @@ class BoardService:
             else:
                 new_status = "generated"
             conn.execute(
-                "UPDATE shots SET board_status=?, updated_at=? WHERE id=?",
+                "UPDATE shots SET board_status=?, red_open=0, updated_at=? WHERE id=?",
                 (new_status, t, shot["id"]),
             )
 

@@ -1,4 +1,4 @@
-"""Blind gate 95: giao task mù, chặn self-judge, lấy min, xử lý bất đồng."""
+"""Blind gate 95: giao task mù, chặn self-judge, lấy trung bình 3 giám khảo."""
 from __future__ import annotations
 
 import pytest
@@ -49,7 +49,7 @@ def test_next_task_is_blind_and_skips_generator(store):
     assert payload["artifact_url"] == f"/api/v1/blind-gate/tasks/{tid}/artifact"
 
 
-def test_three_scores_take_min_and_close(store):
+def test_three_scores_take_average_and_close(store):
     tid = _task(store)["task_id"]
     bg.submit_score(store, tid, "muse-02", _score(98))
     bg.submit_score(store, tid, "muse-03", _score(99))
@@ -57,7 +57,7 @@ def test_three_scores_take_min_and_close(store):
     assert out["status"] == "passed"
     assert out["judges_submitted"] == 3
     res = bg.result(store, tid)
-    assert res["final_score"] == 97
+    assert res["final_score"] == 98
     assert res["final_verdict"] == "pass"
     assert len(res["scores"]) == 3
 
@@ -73,13 +73,16 @@ def test_self_judge_and_duplicate_rejected(store):
     assert e.value.code == "already_scored"
 
 
-def test_disagreement_adds_two_judges(store):
+def test_disagreement_stays_at_three_judges_and_uses_average(store):
     tid = _task(store)["task_id"]
     bg.submit_score(store, tid, "muse-02", _score(88))
     bg.submit_score(store, tid, "muse-03", _score(100))
     out = bg.submit_score(store, tid, "muse-04", _score(100))
-    assert out["need_judges"] == 5
-    assert out["status"] == "open"
+    assert out["need_judges"] == 3
+    assert out["status"] == "passed"
+    res = bg.result(store, tid)
+    assert res["final_score"] == 95
+    assert res["final_verdict"] == "pass"
 
 
 def test_hard_fail_forces_zero(store):
@@ -204,15 +207,22 @@ def test_thumbnail_gate_uses_90_not_95(store):
     bg.submit_score(store, tid, "muse-12", score(91))
     out = bg.submit_score(store, tid, "muse-13", score(90))
     assert out["status"] == "passed", out
-    assert bg.result(store, tid)["final_score"] == 90
+    assert bg.result(store, tid)["final_score"] == 91
 
 
-def test_keyframe_gate_still_requires_95(store):
+def test_keyframe_gate_requires_92(store):
     tid = _task(store)["task_id"]
-    bg.submit_score(store, tid, "muse-02", _score(92))
-    bg.submit_score(store, tid, "muse-03", _score(93))
-    out = bg.submit_score(store, tid, "muse-04", _score(94))
+    bg.submit_score(store, tid, "muse-02", _score(90))
+    bg.submit_score(store, tid, "muse-03", _score(91))
+    out = bg.submit_score(store, tid, "muse-04", _score(91))
     assert out["status"] == "failed"
+
+    tid2 = _task(store)["task_id"]
+    bg.submit_score(store, tid2, "muse-02", _score(92))
+    bg.submit_score(store, tid2, "muse-03", _score(93))
+    out2 = bg.submit_score(store, tid2, "muse-04", _score(94))
+    assert out2["status"] == "passed"
+    assert bg.result(store, tid2)["final_score"] == 93
 
 
 def test_clip_gate_hands_judge_the_keyframe_to_compare(store):
@@ -238,6 +248,8 @@ def test_clip_gate_hands_judge_the_keyframe_to_compare(store):
     payload = bg.next_task(store, "muse-21")["task"]
     assert payload["keyframe_url"] == f"/api/v1/blind-gate/tasks/{tid}/keyframe"
     assert "TIẾP NỐI" in payload["continuity_clause"]
+    assert "animation_clause" in payload
+    assert "KEN BURNS" in payload["animation_clause"]
     assert bg.keyframe_info(store, tid)["seq"] == 1
 
 
@@ -267,7 +279,7 @@ def test_failed_gate_rejects_the_keyframe(store):
     assert row["keyframe_status"] == "rejected"
 
 
-def test_passing_gate_does_not_auto_approve(store):
+def test_passing_gate_auto_approves_keyframe(store):
     _seed_shot_with_refs(store)
     _seed_shot_row(store, "pending_review")
     task = bg.create_task(store, {
@@ -279,7 +291,7 @@ def test_passing_gate_does_not_auto_approve(store):
         bg.submit_score(store, tid, who, _score(98))
     row = store.query_one(
         "SELECT keyframe_status FROM shots WHERE item_id='itm_test' AND index_num=1")
-    assert row["keyframe_status"] == "pending_review"
+    assert row["keyframe_status"] == "approved"
 
 
 def test_rejecting_keyframe_also_drops_its_clip(store):
@@ -320,3 +332,200 @@ def test_gate_inherits_must_show_from_reference_facts(store):
     }, "owner")
     assert any("truncated cone" in m for m in task["must_show"]), task["must_show"]
     assert any("docking hatch" in m for m in task["must_show"])
+
+
+def test_board_defect_table_bans_static_pan_only():
+    from backend.app import service_board as sb
+
+    assert "STATIC_PAN_ONLY" in sb.DEFECT_TABLE
+    deduction, fail_level, _ = sb.DEFECT_TABLE["STATIC_PAN_ONLY"]
+    assert deduction == 10.0
+    assert fail_level is True
+    score, verdict = sb.compute_score_and_verdict(["STATIC_PAN_ONLY"], pairing_ok=True)
+    assert score == 0.0
+    assert verdict == "fail"
+
+
+def test_latest_failed_feedback_filters_below_threshold_for_keyframe_and_clip(store):
+    # Keyframe failed task: 1 pass judge (95), 2 below-threshold judges (80, 0 hard_fail)
+    tid_kf = _task(store)["task_id"]
+    bg.submit_score(store, tid_kf, "muse-02", _score(95))
+    b1 = _score(80, evidence="Glovebox ring missing on right port.")
+    b1["fix_instruction"] = "Draw two clear round glove ports and route gloved arm through the right ring."
+    bg.submit_score(store, tid_kf, "muse-03", b1)
+    b2 = _score(90, evidence="Visible text PORT on blue panel.")
+    b2.update({
+        "hard_fail": True,
+        "hard_fail_reason": "TEXT_LEAK: PORT on panel",
+        "fix_instruction": "Remove all lettering on the rack panel.",
+    })
+    bg.submit_score(store, tid_kf, "muse-04", b2)
+
+    fb_kf = bg.latest_failed_feedback(store, "itm_test", 1, artifact_kind="keyframe")
+    assert fb_kf is not None
+    assert fb_kf["task_id"] == tid_kf
+    assert fb_kf["artifact_kind"] == "keyframe"
+    assert len(fb_kf["critiques"]) == 2
+    assert all(c["total"] < 92 or c["hard_fail"] for c in fb_kf["critiques"])
+    assert "judge" not in str(fb_kf["critiques"])
+    assert any("glove ports" in (c.get("fix_instruction") or "") for c in fb_kf["critiques"])
+    assert len(fb_kf["weak_dimensions"]) > 0
+
+    # Clip failed task (e.g. STATIC_PAN_ONLY hard_fail)
+    store.execute(
+        "INSERT INTO shots (id,item_id,index_num,status,keyframe_status,visual_prompt) "
+        "VALUES ('s1','itm_test',1,'pending','approved',?)",
+        (STYLE + " An empty capsule undocking in orbit, smooth 3D drift.",),
+    )
+    store.execute(
+        "INSERT INTO todo_videos (id,item_id,seq_num,video_asset_id,duration_sec,covered_shot_indexes) "
+        "VALUES ('v1','itm_test',5,'ast_v1',7.0,'[1]')"
+    )
+    tid_clip = bg.create_task(store, {
+        "item_id": "itm_test",
+        "artifact_kind": "clip",
+        "artifact_seq": 5,
+        "narration": "Capsule undocks cleanly.",
+        "must_show": ["empty capsule"],
+        "must_not_show": ["text"],
+    }, "owner")["task_id"]
+    bg.submit_score(store, tid_clip, "muse-02", _score(95))
+    c1 = _score(85, evidence="Only slow camera zoom, capsule is frozen.")
+    c1.update({
+        "hard_fail": True,
+        "hard_fail_reason": "STATIC_PAN_ONLY: Ken Burns zoom on still image",
+        "fix_instruction": "Animate capsule undocking drift + thruster pulse, not still pan.",
+    })
+    bg.submit_score(store, tid_clip, "muse-03", c1)
+    c2 = _score(88, evidence="No subject movement between start and end.")
+    c2["fix_instruction"] = "Add real 3D drift separation from docking ring."
+    bg.submit_score(store, tid_clip, "muse-04", c2)
+
+    fb_clip = bg.latest_failed_feedback(store, "itm_test", 1, artifact_kind="clip")
+    assert fb_clip is not None
+    assert fb_clip["task_id"] == tid_clip
+    assert fb_clip["artifact_kind"] == "clip"
+    assert len(fb_clip["critiques"]) == 2
+    assert any("STATIC_PAN_ONLY" in (c.get("hard_fail_reason") or "") for c in fb_clip["critiques"])
+    assert any("undocking drift" in (c.get("fix_instruction") or "") for c in fb_clip["critiques"])
+
+
+def _seed_v2_item_and_shot(store, item_id="itm_v2_bg"):
+    from backend.app import service_prompt_authoring as pa
+    from backend.app import service_video_qc as vqc
+    import time
+
+    pa.ensure(store)
+    vqc.ensure(store)
+    store.execute(
+        "INSERT INTO items (id,title,type,status,style_lock_version,pipeline_version) "
+        "VALUES (?,'V2 BG','long_video','todo','3d_exploded',2)",
+        (item_id,),
+    )
+    store.execute(
+        "INSERT INTO shots (id,item_id,script_version,index_num,status,keyframe_status,"
+        "prompt_status,visual_prompt,motion_prompt,board_status,updated_at) "
+        "VALUES ('s_v2',?,1,1,'pending','pending_review','approved',?,'Solar wing rotates smoothly.',"
+        "'empty',?)",
+        (item_id, PROMPT, time.time()),
+    )
+    store.execute(
+        "INSERT INTO todo_images (id,item_id,kind,seq_num,shot_index,image_asset_id) "
+        "VALUES ('kf_v2',?,'keyframe',1,1,'ast_kf_v2')",
+        (item_id,),
+    )
+
+
+def test_early_fail_closure_and_3fail_circuit_breaker_on_v2(store):
+    _seed_v2_item_and_shot(store, "itm_v2_cb")
+
+    # Fails 1..3 on keyframe -> 3-fail circuit breaker flips prompt_status -> needs_revision
+    for fail_num in range(1, 4):
+        tid = bg.create_task(store, {
+            "item_id": "itm_v2_cb",
+            "artifact_kind": "keyframe",
+            "artifact_seq": 1,
+            "generator": "muse-01",
+            "narration": "This one goes up empty.",
+            "must_show": ["empty seats"],
+            "must_not_show": ["astronaut"],
+        }, "auto")["task_id"]
+        # 2 scores of 70 & 75 -> (70+75+100)/3 = 82 < 92 -> Early Fail Closure at 2/3!
+        bg.submit_score(store, tid, "muse-02", _score(80))
+        out = bg.submit_score(store, tid, "muse-03", _score(85))
+        assert out["status"] == "failed"
+
+    srow = store.query_one(
+        "SELECT prompt_status, prompt_revision_count, consecutive_gate_fails "
+        "FROM shots WHERE item_id='itm_v2_cb' AND index_num=1"
+    )
+    assert srow["prompt_status"] == "needs_revision"
+    assert srow["prompt_revision_count"] == 1
+    assert srow["consecutive_gate_fails"] == 0
+
+    # Fail 3 more times after prompt_revision -> needs_owner
+    store.execute("UPDATE shots SET prompt_status='approved' WHERE item_id='itm_v2_cb' AND index_num=1")
+    for fail_num in range(1, 4):
+        tid = bg.create_task(store, {
+            "item_id": "itm_v2_cb",
+            "artifact_kind": "keyframe",
+            "artifact_seq": 1,
+            "generator": "muse-01",
+            "narration": "This one goes up empty.",
+            "must_show": ["empty seats"],
+        }, "auto")["task_id"]
+        bg.submit_score(store, tid, "muse-02", _score(80))
+        bg.submit_score(store, tid, "muse-03", _score(85))
+    srow2 = store.query_one("SELECT prompt_status FROM shots WHERE item_id='itm_v2_cb' AND index_num=1")
+    assert srow2["prompt_status"] == "needs_owner"
+
+
+def test_clip_pass_fail_dynamic_quorum_and_judge_stats(store):
+    import json
+    import time
+    _seed_v2_item_and_shot(store, "itm_v2_clip")
+    store.execute("UPDATE shots SET keyframe_status='approved' WHERE item_id='itm_v2_clip' AND index_num=1")
+    store.execute(
+        "INSERT INTO todo_videos (id,item_id,seq_num,video_asset_id,duration_sec,covered_shot_indexes,qc_meta_json) "
+        "VALUES ('v_v2','itm_v2_clip',1,'ast_v_v2',7.0,'[1]',?)",
+        (json.dumps({"diff_start_end": 8.4, "max_step_diff": 5.2, "motion_warning": "SUSPECTED_LOW_MOTION_OR_KEN_BURNS"}),),
+    )
+
+    tid = bg.create_task(store, {
+        "item_id": "itm_v2_clip",
+        "artifact_kind": "clip",
+        "artifact_seq": 1,
+        "generator": "muse-01",
+        "narration": "This one goes up empty.",
+        "must_show": ["empty seats"],
+    }, "auto")["task_id"]
+
+    payload = bg.next_task(store, "muse-02")["task"]
+    assert "motion_qc_alert" in payload
+    assert payload["motion_qc_alert"]["diff_start_end"] == 8.4
+
+    # 2 online judges (muse-02, muse-03) submit passing scores, age task > 30m -> Dynamic Quorum closes as passed -> board_status='green'!
+    bg.submit_score(store, tid, "muse-02", _score(98))
+    bg.submit_score(store, tid, "muse-03", _score(96))
+    now_ts = time.time()
+    store.execute("UPDATE blind_gate_tasks SET created_at=? WHERE task_id=?", (now_ts - 2400, tid))
+    store.execute(
+        "CREATE TABLE IF NOT EXISTS muse_presence (identity TEXT PRIMARY KEY, state TEXT, item_id TEXT, shot_index INTEGER, note TEXT, last_seen REAL)"
+    )
+    store.execute("INSERT OR REPLACE INTO muse_presence VALUES ('muse-02','working',NULL,NULL,NULL,?)", (now_ts,))
+    store.execute("INSERT OR REPLACE INTO muse_presence VALUES ('muse-03','working',NULL,NULL,NULL,?)", (now_ts,))
+
+    settled = bg.settle_stale_open_tasks(store)
+    assert settled == 1
+    assert store.query_one("SELECT board_status FROM shots WHERE item_id='itm_v2_clip' AND index_num=1")["board_status"] == "green"
+
+    # Judge stats telemetry detects bias
+    for i in range(3):
+        t_b = _task(store, generator="muse-99")["task_id"]
+        bg.submit_score(store, t_b, "muse-strict", _score(78))  # strict outlier
+        bg.submit_score(store, t_b, "muse-fair1", _score(98))
+        bg.submit_score(store, t_b, "muse-fair2", _score(99))
+    stats = bg.judge_stats(store, days=7)
+    strict_row = next(j for j in stats["judges"] if j["judge"] == "muse-strict")
+    assert strict_row["flag"] == "outlier_strict"
+    assert strict_row["peer_bias"] < -8.0

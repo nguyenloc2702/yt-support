@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Any
 
 from . import domain
+from . import service_overlays as overlays
+from . import service_prompt_authoring as prompt_authoring
 from .config import RENDER_SPEC, data_dir
 from .pipeline_en.audio_generator_en import probe_media_duration
 from .service_import import sha256_file
@@ -503,6 +505,21 @@ class AssemblerService:
             if use_real_ffmpeg:
                 norm_clips: list[Path] = [norm_dir / f"norm_{idx:04d}.mp4" for idx in range(len(plan_layers))]
 
+                prompt_authoring.ensure(self.store)
+                shot_callouts: dict[int, dict[str, Any]] = {}
+                for s_row in self.store.query(
+                    "SELECT index_num, callout_spec_json FROM shots WHERE item_id=? AND status != 'superseded'",
+                    (item_id,),
+                ):
+                    raw_cs = s_row.get("callout_spec_json")
+                    if raw_cs:
+                        try:
+                            validated = overlays.validate_callout_spec(raw_cs)
+                            if validated["items"]:
+                                shot_callouts[int(s_row["index_num"])] = validated
+                        except Exception:
+                            pass
+
                 def _normalize_one_layer(idx_and_layer: tuple[int, dict[str, Any]]) -> None:
                     idx, lyr = idx_and_layer
                     v = lyr["video"]
@@ -540,7 +557,6 @@ class AssemblerService:
                         "setsar=1",
                         tpad_expr,
                         f"fps={fps}",
-                        "format=yuv420p",
                     ])
 
                     if _norm_is_complete(norm_file, target_frames):
@@ -548,16 +564,73 @@ class AssemblerService:
                         # đường) — giữ nguyên, không làm lại. 385 shot thì tiết
                         # kiệm này là khác biệt giữa "thử lại 2 phút" và "20 phút".
                         return
-                    cmd_norm = [
-                        "ffmpeg", "-y", "-v", "error",
-                        "-threads", "1",
-                        "-i", str(src_file),
-                        "-vf", ",".join(vf_parts),
-                        "-frames:v", str(target_frames),
-                        "-an",
-                        "-c:v", "libx264", "-preset", "veryfast", "-crf", crf_str,
-                        str(norm_file),
-                    ]
+
+                    # Render programmatic Exploded Works overlays (stat_card, gauge, progress_bar, ...)
+                    layer_callout_items: list[dict[str, Any]] = []
+                    for six in lyr.get("shot_indexes") or []:
+                        cs = shot_callouts.get(int(six))
+                        if cs:
+                            layer_callout_items.extend(cs["items"])
+                    layer_dur_sec = max(0.5, target_frames / float(fps))
+                    overlay_assets = (
+                        overlays.render_overlay_assets(
+                            {"items": layer_callout_items[:overlays.MAX_ITEMS_PER_SHOT]},
+                            width=width,
+                            height=height,
+                            out_dir=norm_dir / f"overlays_{idx:04d}",
+                            shot_duration=layer_dur_sec,
+                        )
+                        if layer_callout_items
+                        else []
+                    )
+
+                    if overlay_assets:
+                        base_chain = ",".join(vf_parts)
+                        fc_parts = [f"[0:v]{base_chain},format=rgba[v0]"]
+                        extra_inputs: list[str] = []
+                        cur_stream = "[v0]"
+                        for o_idx, ov in enumerate(overlay_assets, start=1):
+                            extra_inputs.extend(["-loop", "1", "-t", f"{layer_dur_sec:.3f}", "-i", str(ov["path"])])
+                            st = float(ov["start_sec"])
+                            en = float(ov["end_sec"])
+                            fd = max(0.1, float(ov["fade_sec"]))
+                            fade_out_st = max(st, en - fd)
+                            ov_in = f"[ov{o_idx}]"
+                            ov_out = f"[v{o_idx}]"
+                            fc_parts.append(
+                                f"[{o_idx}:v]format=rgba,"
+                                f"fade=t=in:st={st:.3f}:d={fd:.3f}:alpha=1,"
+                                f"fade=t=out:st={fade_out_st:.3f}:d={fd:.3f}:alpha=1{ov_in}"
+                            )
+                            fc_parts.append(
+                                f"{cur_stream}{ov_in}overlay=0:0:enable='between(t,{st:.3f},{en:.3f})':shortest=1{ov_out}"
+                            )
+                            cur_stream = ov_out
+                        fc_parts.append(f"{cur_stream}format=yuv420p[vout]")
+                        cmd_norm = [
+                            "ffmpeg", "-y", "-v", "error",
+                            "-threads", "1",
+                            "-i", str(src_file),
+                            *extra_inputs,
+                            "-filter_complex", ";".join(fc_parts),
+                            "-map", "[vout]",
+                            "-frames:v", str(target_frames),
+                            "-an",
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", crf_str,
+                            str(norm_file),
+                        ]
+                    else:
+                        vf_parts.append("format=yuv420p")
+                        cmd_norm = [
+                            "ffmpeg", "-y", "-v", "error",
+                            "-threads", "1",
+                            "-i", str(src_file),
+                            "-vf", ",".join(vf_parts),
+                            "-frames:v", str(target_frames),
+                            "-an",
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", crf_str,
+                            str(norm_file),
+                        ]
                     res = subprocess.run(
                         cmd_norm, check=False, capture_output=True, text=True, timeout=180,
                     )

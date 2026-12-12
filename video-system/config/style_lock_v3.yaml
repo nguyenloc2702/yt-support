@@ -33,3 +33,29 @@ banned_terms:
 # phải gợi ý — ảnh 2D/người que là SAI.
 style_block: |
   Stylized 3D animated film still, feature-quality render, soft rounded forms, matte surfaces, subsurface skin shading, volumetric lighting, shallow depth of field, cinematic wide 16:9, rich cinematic colour grade, NOT photorealistic, NOT live action, NOT 2D illustration, NOT anime, NOT stick figure, no text, no letters, no numbers, no watermark.
+
+# ---- PHẦN (3): TÁCH RÕ 2 STYLE CHO TỪNG JOB (style_lock_version) ----
+default_profile: 3d_exploded
+profiles:
+  3d_exploded:
+    label: "3D Technical Animation (Exploded Works)"
+    aliases: ["v3", "3", "3d", "3d_v3"]
+    style_block: |
+      Stylized 3D animated film still, feature-quality render, soft rounded forms, matte surfaces, subsurface skin shading, volumetric lighting, shallow depth of field, cinematic wide 16:9, rich cinematic colour grade, NOT photorealistic, NOT live action, NOT 2D illustration, NOT anime, NOT stick figure, no text, no letters, no numbers, no watermark.
+    banned_terms:
+      - "soft gradient"
+      - "rounded cheerful"
+      - "crayon"
+      - "hand-drawn"
+      - "watercolor"
+      - "stick figure"
+      - "stick man"
+  stick_hero:
+    label: "Stick-Hero in Epic 3D World (StickSto)"
+    aliases: ["stick", "stick_man", "stick_v3", "stickman"]
+    style_block: |
+      Stick-Hero in epic cinematic 3D world, StickSto style: peach round-headed minimalist stick-figure protagonist with 2-3 clear traits (hair, jacket, glasses) integrated into a detailed cinematic 3D environment with realistic rim-lighting and grounded floor shadows, crowd uses plain white round heads, dramatic volumetric lighting, 16:9 wide frame, NOT photorealistic human anatomy on stick characters, NOT empty white 2D void, NOT anime, no text, no letters, no numbers, no watermark.
+    banned_terms:
+      - "photorealistic human"
+      - "realistic face"
+      - "watercolor"

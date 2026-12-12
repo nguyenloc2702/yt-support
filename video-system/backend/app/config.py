@@ -51,6 +51,34 @@ def _load(name: str) -> dict:
 RENDER_SPEC = _load("render_spec.yaml")
 AUDIO_CONFIG = _load("audio_config.yaml")
 STYLE_LOCK = _load("style_lock_v3.yaml")
+
+
+def resolve_style_profile(style_lock_version: str | None = None) -> dict:
+    """Resolve style profile (`3d_exploded` vs `stick_hero`) from item's `style_lock_version`."""
+    lock = STYLE_LOCK or {}
+    profiles = lock.get("profiles") or {}
+    default_id = str(lock.get("default_profile") or "3d_exploded").strip()
+    raw = str(style_lock_version or "").strip().lower()
+
+    matched_id = None
+    if raw:
+        for pid, cfg in profiles.items():
+            aliases = [str(a).strip().lower() for a in (cfg or {}).get("aliases") or []]
+            if raw == str(pid).strip().lower() or raw in aliases:
+                matched_id = str(pid)
+                break
+    if matched_id is None:
+        matched_id = default_id if default_id in profiles else (next(iter(profiles), "3d_exploded"))
+
+    cfg = profiles.get(matched_id) or {}
+    block = str(cfg.get("style_block") or lock.get("style_block") or "").strip()
+    banned = list(cfg.get("banned_terms") or lock.get("banned_terms") or [])
+    return {
+        "id": matched_id,
+        "label": str(cfg.get("label") or matched_id),
+        "style_block": block,
+        "banned_terms": banned,
+    }
 # Phụ lục G — Short Studio (9:16). File mới, không đụng render_spec.yaml.
 RENDER_SPEC_SHORT = _load("render_spec_short.yaml")
 SHORT_CONFIG = _load("short_config.yaml")

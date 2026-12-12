@@ -1,3 +1,5 @@
+> **[LEGACY REFERENCE]** Luồng Pipeline v2 & Nhà Máy Kịch Bản đã được hợp nhất về [docs/MUSE_PLAYBOOK_V2.md](../docs/MUSE_PLAYBOOK_V2.md).
+
 # CONTRACT — Muse ↔ vidfac: Brief → Script Agreement
 
 **Version:** `2026-11-24` · **Status:** Phase 1 (live) · **Base URL:** `https://vidfac.gacdero.vn/api/v1`

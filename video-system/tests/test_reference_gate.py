@@ -552,7 +552,8 @@ def test_uploading_a_keyframe_creates_the_blind_gate_task_automatically(
               "reference_ids": "101", "prompt_used": prompt},
     )
     assert res.status_code == 201, res.text
+    from backend.app import service_blind_gate as _bg
     gate = res.json().get("blind_gate")
-    assert gate and gate["threshold"] == 95, res.json()
+    assert gate and gate["threshold"] == _bg.PASS_THRESHOLD, res.json()
     assert gate["must_show"] >= 1
     assert gate["reference_ids"] == [101]
