@@ -64,7 +64,34 @@ def _ensure(store) -> None:
         store.execute("ALTER TABLE muse_preflight ADD COLUMN topic_rubric TEXT")
 
 
-def required_payload() -> dict[str, Any]:
+def _topic_rubric_doc_id(store) -> str | None:
+    """id của TOPIC_RUBRIC trong knowledge index, nếu đã được index.
+
+    Payload preflight liệt kê docs kèm `id` cho những tài liệu sống trong kho
+    tri thức — muse tải bằng `GET /api/v1/knowledge/docs/{id}`. Thiếu id thì nó
+    phải tự dò theo path, và ack một guide không tìm thấy là ack suông.
+    """
+    try:
+        row = store.query_one(
+            "SELECT id FROM knowledge_docs WHERE rel_path=? AND deleted_at IS NULL "
+            "ORDER BY version_no DESC LIMIT 1",
+            ("TOPIC_RUBRIC.md",),
+        )
+        return (row or {}).get("id")
+    except Exception:  # noqa: BLE001 — index chưa có cũng không được làm sập preflight
+        return None
+
+
+def required_payload(store=None) -> dict[str, Any]:
+    rubric_doc = {
+        "path": TOPIC_RUBRIC_DOC,
+        "version": TOPIC_RUBRIC,
+        "required_for": "cham_de_xuat",
+        "note": "Bắt buộc trước khi chấm đề xuất; không cần cho việc gen/chấm artefact.",
+    }
+    doc_id = _topic_rubric_doc_id(store) if store is not None else None
+    if doc_id:
+        rubric_doc["id"] = doc_id
     return {
         "ok": False,
         "required": dict(REQUIRED),
@@ -78,12 +105,7 @@ def required_payload() -> dict[str, Any]:
             {"id": "knd_bfc9a33b23606c28", "path": "08_muse_contract.md", "version": "v4"},
             {"path": "docs/QUALITY_GATE_V2.md", "version": "2"},
             {"path": "docs/RUBRIC_100.md", "version": "1"},
-            {
-                "path": TOPIC_RUBRIC_DOC,
-                "version": TOPIC_RUBRIC,
-                "required_for": "cham_de_xuat",
-                "note": "Bắt buộc trước khi chấm đề xuất; không cần cho việc gen/chấm artefact.",
-            },
+            rubric_doc,
         ],
     }
 
@@ -106,7 +128,7 @@ def status(store, identity: str) -> dict[str, Any]:
         if strict_v2:
             if has_v2:
                 return {
-                    **required_payload(),
+                    **required_payload(store),
                     "ok": True,
                     "playbook": PLAYBOOK_V2,
                     "topic_rubric_acked": tr_acked,
@@ -119,7 +141,7 @@ def status(store, identity: str) -> dict[str, Any]:
             missing = [] if has_v2 else [k for k, v in REQUIRED.items() if row.get(k) != v]
             if not missing:
                 return {
-                    **required_payload(),
+                    **required_payload(store),
                     "ok": True,
                     "playbook": row.get("playbook") or PLAYBOOK_V2,
                     # Báo rõ còn nợ guide chấm đề tài hay không — thiếu field này
@@ -130,7 +152,7 @@ def status(store, identity: str) -> dict[str, Any]:
                     "missing": [] if tr_acked else ["topic_rubric"],
                 }
     return {
-        **required_payload(),
+        **required_payload(store),
         "ok": False,
         "topic_rubric_acked": tr_acked,
         "acked_at": (row or {}).get("acked_at"),

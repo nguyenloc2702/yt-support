@@ -6,6 +6,15 @@
 - Đăng nhập lấy token bằng `POST /api/v1/auth/login` (`{"code":"<MÃ 6 SỐ>"}`) → gửi `Authorization: Bearer <token>`.
 - Xác nhận Playbook trước khi nhận việc:
   `POST /api/v1/muse/preflight` với body `{"playbook": "MUSE_PLAYBOOK@v2"}`.
+- **Trước khi CHẤM ĐỀ XUẤT**, phải ack thêm guide chấm đề tài (một lần, dùng
+  chung lượt preflight ở trên):
+  `POST /api/v1/muse/preflight` với body
+  `{"playbook": "MUSE_PLAYBOOK@v2", "topic_rubric": "TOPIC_RUBRIC@v1"}`.
+  Đọc `docs/TOPIC_RUBRIC.md` trước — mốc điểm từng trục, sàn `hook` 2,5, cách
+  dùng `evidence.outlier_ratio`, và luật phản biện chéo. Thiếu ack thì
+  `GET /api/v1/muse-proposals/next` và `POST /api/v1/muse-proposals/{id}/reviews`
+  trả **428 `topic_rubric_required`**. Guide này chỉ cần cho khâu đề xuất — vẽ
+  ảnh, gen clip, chấm artefact không bị chặn.
 
 ## 2. Bảng điều phối `GET /api/v1/work/next` (`reason` → hành động)
 | `reason` | Vai trò & Việc cần làm | Endpoint nộp |
