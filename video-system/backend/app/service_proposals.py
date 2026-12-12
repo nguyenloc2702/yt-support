@@ -27,6 +27,7 @@ from typing import Any
 import httpx
 
 from . import new_id, now
+from .config import resolve_style_profile
 from .store import Store
 
 logger = logging.getLogger("video-system.proposals")
@@ -35,7 +36,7 @@ PROPOSAL_STATUSES = (
     "proposed", "under_review", "awaiting_owner", "needs_script",
     "in_production", "rejected", "expired",
 )
-ALLOWED_MODES = ("news", "decode", "trailer")
+ALLOWED_MODES = ("news", "decode", "trailer", "long_video")
 ALLOWED_LANGS = ("vi", "en")
 
 DEDUPE_WINDOW_SEC = 72 * 3600
@@ -47,6 +48,13 @@ DIMENSION_LIMITS: dict[str, float] = {
     "topicality": 3.0,
     "freshness": 2.0,
     "feasibility": 2.0,
+}
+
+LONG_DIMENSION_LIMITS: dict[str, float] = {
+    "paradox_hook": 3.0,
+    "visualizability": 3.0,
+    "data_richness": 2.0,
+    "evergreen_appeal": 2.0,
 }
 
 
@@ -66,6 +74,10 @@ def _env_int(name: str, default: int) -> int:
 
 def pass_score() -> float:
     return _env_float("VIDEO_PROPOSAL_PASS_SCORE", 9.5)
+
+
+def long_pass_score() -> float:
+    return _env_float("VIDEO_LONG_PROPOSAL_PASS_SCORE", 9.0)
 
 
 def reviews_required() -> int:
@@ -109,6 +121,24 @@ class ProposalService:
     def __init__(self, store: Store, briefs=None) -> None:
         self.store = store
         self.briefs = briefs  # BriefService — cần cho convert_to_brief (Q6)
+        self._ensure_long_columns()
+
+    def _ensure_long_columns(self) -> None:
+        try:
+            cols = {r["name"] for r in self.store.query("PRAGMA table_info(muse_proposals)")}
+            if not cols:
+                return
+            for col, col_def in (
+                ("style_profile", "TEXT"),
+                ("paradox", "TEXT"),
+                ("key_numbers_json", "TEXT"),
+                ("visual_scenes_json", "TEXT"),
+                ("signal_id", "TEXT"),
+            ):
+                if col not in cols:
+                    self.store.execute(f"ALTER TABLE muse_proposals ADD COLUMN {col} {col_def}")
+        except Exception:
+            pass
 
     # -- helpers ---------------------------------------------------------------
 
@@ -119,6 +149,55 @@ class ProposalService:
         if not row:
             raise ProposalError(404, f"Proposal {proposal_id} not found.", "proposal_not_found")
         return row
+
+    def _claim_signal(self, signal_id: str, proposal_id: str, t: float) -> None:
+        """CAS signal `new` → `proposed` và gắn proposal_id (xoá lease).
+
+        Phải gọi BÊN TRONG transaction của proposal: CAS hỏng → raise để rollback
+        luôn proposal vừa insert, không bao giờ có 2 proposal trên cùng signal.
+        Idempotent: signal đã trỏ đúng proposal này thì bỏ qua.
+        """
+        sig = self.store.query_one(
+            "SELECT id, status, proposal_id FROM topic_signals WHERE id=?", (signal_id,)
+        )
+        if not sig:
+            raise ProposalError(404, f"Signal {signal_id} không tồn tại.", "signal_not_found")
+        if sig["status"] == "proposed" and sig.get("proposal_id") == proposal_id:
+            return
+        ok = self.store.cas_update(
+            "UPDATE topic_signals SET status='proposed', proposal_id=?, "
+            "claimed_by=NULL, claim_lease_until=NULL, updated_at=? "
+            "WHERE id=? AND status='new'",
+            (proposal_id, t, signal_id),
+        )
+        if not ok:
+            raise ProposalError(
+                409,
+                f"Signal {signal_id} đã thuộc proposal khác (status={sig['status']}).",
+                "signal_taken",
+            )
+
+    def _close_signal_rejected(
+        self, proposal_id: str, signal_id: str | None, t: float
+    ) -> None:
+        """Đóng signal khi proposal bị từ chối: status='rejected', GIỮ proposal_id
+        để audit, nhả lease. Chỉ đụng signal còn thuộc proposal này (hoặc chưa gắn)
+        — không giật signal của proposal khác. Idempotent. Gọi trong transaction."""
+        sid = signal_id
+        if not sid:
+            row = self.store.query_one(
+                "SELECT id FROM topic_signals WHERE proposal_id=? LIMIT 1", (proposal_id,)
+            )
+            sid = (row or {}).get("id")
+        if not sid:
+            return
+        self.store.execute(
+            "UPDATE topic_signals SET status='rejected', "
+            "proposal_id=COALESCE(proposal_id, ?), claimed_by=NULL, "
+            "claim_lease_until=NULL, updated_at=? "
+            "WHERE id=? AND (proposal_id IS NULL OR proposal_id=?)",
+            (proposal_id, t, sid, proposal_id),
+        )
 
     def _reviews(self, proposal_id: str) -> list[dict]:
         rows = self.store.query(
@@ -166,6 +245,15 @@ class ProposalService:
                     "verdict": None,
                     "comment": None,
                 })
+        def _json_list(raw_val: Any) -> list[Any]:
+            if not raw_val:
+                return []
+            try:
+                parsed = json.loads(raw_val)
+                return parsed if isinstance(parsed, list) else []
+            except (TypeError, ValueError):
+                return []
+
         return {
             "id": row["id"],
             "proposer": row["proposer"],
@@ -177,6 +265,11 @@ class ProposalService:
             "mode": row["mode"],
             "lang": row["lang"],
             "target_seconds": float(row["target_seconds"] or 60.0),
+            "style_profile": row.get("style_profile"),
+            "paradox": row.get("paradox"),
+            "key_numbers": _json_list(row.get("key_numbers_json")),
+            "visual_scenes": _json_list(row.get("visual_scenes_json")),
+            "signal_id": row.get("signal_id"),
             "status": row["status"],
             "priority": int(row["priority"] or 3),
             "signals": int(row["signals"] or 1),
@@ -210,12 +303,30 @@ class ProposalService:
         lang = (payload.get("lang") or "en").strip()
         if lang not in ALLOWED_LANGS:
             raise ProposalError(422, f"lang phải là 1 trong {ALLOWED_LANGS}.", "validation_error")
-        target_seconds = float(payload.get("target_seconds") or 60.0)
-        if not (10.0 <= target_seconds <= 300.0):
+        target_seconds = float(
+            payload.get("target_seconds") or (720.0 if mode == "long_video" else 60.0)
+        )
+        if mode == "long_video":
+            if not (180.0 <= target_seconds <= 2400.0):
+                raise ProposalError(422, "long_video target_seconds trong khoảng 180-2400.", "validation_error")
+        elif not (10.0 <= target_seconds <= 300.0):
             raise ProposalError(422, "target_seconds trong khoảng 10-300.", "validation_error")
         source_url = (payload.get("source_url") or "").strip() or None
         angle = (payload.get("angle") or "").strip() or None
         source_note = (payload.get("source_note") or "").strip() or None
+        paradox = (payload.get("paradox") or "").strip() or None
+        signal_id = (payload.get("signal_id") or "").strip() or None
+        raw_sp = (payload.get("style_profile") or "").strip() or None
+        style_profile = resolve_style_profile(raw_sp)["id"] if (raw_sp or mode == "long_video") else None
+        key_numbers = payload.get("key_numbers")
+        visual_scenes = payload.get("visual_scenes")
+        if mode == "long_video":
+            if not paradox:
+                raise ProposalError(422, "long_video proposal bắt buộc có `paradox` (nghịch lý trung tâm).", "validation_error")
+            if not isinstance(key_numbers, list) or len(key_numbers) < 2:
+                raise ProposalError(422, "long_video proposal cần ít nhất 2 `key_numbers` có nguồn.", "validation_error")
+            if not isinstance(visual_scenes, list) or len(visual_scenes) < 2:
+                raise ProposalError(422, "long_video proposal cần ít nhất 2 `visual_scenes`.", "validation_error")
 
         cutoff = now() - DEDUPE_WINDOW_SEC
         title_norm = _normalize_title(title)
@@ -229,10 +340,17 @@ class ProposalService:
             (cutoff, source_url or "\0none", title_norm),
         )
         if existing:
-            self.store.execute(
-                "UPDATE muse_proposals SET signals = signals + 1, updated_at = ? WHERE id = ?",
-                (now(), existing["id"]),
-            )
+            t = now()
+            with self.store.transaction() as conn:
+                conn.execute(
+                    "UPDATE muse_proposals SET signals = signals + 1, updated_at = ? WHERE id = ?",
+                    (t, existing["id"]),
+                )
+                # Đóng luôn signal vào proposal cũ — nếu signal đã trỏ đúng
+                # proposal này thì no-op (vẫn deduped=True); nếu signal đã bị
+                # proposal khác giữ thì 409 và rollback signals+1.
+                if signal_id:
+                    self._claim_signal(signal_id, existing["id"], t)
             return {
                 "deduped": True,
                 "proposal_id": existing["id"],
@@ -244,12 +362,21 @@ class ProposalService:
         with self.store.transaction() as conn:
             conn.execute(
                 "INSERT INTO muse_proposals (id,proposer,title,title_norm,hook,angle,"
-                "source_url,source_note,mode,lang,target_seconds,status,priority,"
+                "source_url,source_note,mode,lang,target_seconds,style_profile,paradox,"
+                "key_numbers_json,visual_scenes_json,signal_id,status,priority,"
                 "signals,created_at,updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,'proposed',3,1,?,?)",
-                (pid, caller, title, title_norm, hook, angle, source_url, source_note,
-                 mode, lang, target_seconds, t, t),
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'proposed',3,1,?,?)",
+                (
+                    pid, caller, title, title_norm, hook, angle, source_url, source_note,
+                    mode, lang, target_seconds, style_profile, paradox,
+                    json.dumps(key_numbers, ensure_ascii=False) if key_numbers else None,
+                    json.dumps(visual_scenes, ensure_ascii=False) if visual_scenes else None,
+                    signal_id, t, t,
+                ),
             )
+            # Một signal chỉ thuộc một proposal. CAS hỏng → raise → rollback insert.
+            if signal_id:
+                self._claim_signal(signal_id, pid, t)
         return {"deduped": False, "proposal": self.get_proposal(pid, caller=caller)}
 
     # -- review dispatch ---------------------------------------------------------
@@ -332,17 +459,23 @@ class ProposalService:
             raise ProposalError(403, "Người đề xuất không chấm proposal của chính mình.", "self_review")
         if self._has_reviewed(proposal_id, caller):
             raise ProposalError(409, "Caller đã chấm proposal này rồi.", "already_reviewed")
+        is_long = row.get("mode") == "long_video"
+        limits = (
+            LONG_DIMENSION_LIMITS
+            if (is_long and any(k in (dimensions or {}) for k in LONG_DIMENSION_LIMITS))
+            else DIMENSION_LIMITS
+        )
         if not isinstance(dimensions, dict) or not dimensions:
             raise ProposalError(
-                422, f"dimensions bắt buộc đủ 4 trục: {sorted(DIMENSION_LIMITS)}.",
+                422, f"dimensions bắt buộc đủ 4 trục: {sorted(limits)}.",
                 "validation_error",
             )
         total = 0.0
         clean_dims: dict[str, float] = {}
-        for key, limit in DIMENSION_LIMITS.items():
+        for key, limit in limits.items():
             if key not in dimensions:
                 raise ProposalError(
-                    422, f"Thiếu trục '{key}' — dimensions phải đủ {sorted(DIMENSION_LIMITS)}.",
+                    422, f"Thiếu trục '{key}' — dimensions phải đủ {sorted(limits)}.",
                     "validation_error",
                 )
             try:
@@ -358,7 +491,8 @@ class ProposalService:
         score = round(total, 1)
         if comment and len(comment) > 2000:
             raise ProposalError(422, "comment quá 2000 ký tự.", "comment_too_long")
-        verdict = "pass" if score >= pass_score() else "fail"
+        threshold = long_pass_score() if is_long else pass_score()
+        verdict = "pass" if score >= threshold else "fail"
 
         rv_id = new_id("prv")
         t = now()
@@ -403,6 +537,12 @@ class ProposalService:
                      _priority_from_avg(avg) if new_status == "awaiting_owner" else row["priority"],
                      t, t, proposal_id),
                 )
+                # Chấm trượt → proposal rejected: đóng signal luôn, cùng nhánh với
+                # reject_proposal. Không đóng thì signal kẹt 'proposed' và không
+                # bao giờ được pitch lại, còn nếu thả về 'new' thì nội dung chết
+                # lại quay về — cả hai đều sai.
+                if new_status == "rejected":
+                    self._close_signal_rejected(proposal_id, row.get("signal_id"), t)
             if new_status == "awaiting_owner":
                 self._notify_owner(proposal_id)
         else:
@@ -435,10 +575,25 @@ class ProposalService:
                 "WHERE id=?",
                 (prio, t, proposal_id),
             )
-        return self.get_proposal(proposal_id)
+        out = self.get_proposal(proposal_id)
+        if row.get("mode") == "long_video":
+            try:
+                from . import service_script_factory as script_factory
+                job = script_factory.create_job_from_proposal(self.store, proposal_id, actor="owner")
+                out["script_factory_job"] = job
+            except Exception as exc:
+                logger.warning("Failed to auto-create script_factory job for %s: %s", proposal_id, exc)
+        return out
 
     def reject_proposal(self, proposal_id: str, reason: str | None = None) -> dict[str, Any]:
         row = self._get(proposal_id)
+        # Idempotent: gọi lại trên proposal đã rejected chỉ cần bảo đảm signal
+        # vẫn đóng (trường hợp lần trước chết giữa chừng), không raise.
+        if row["status"] == "rejected":
+            t = now()
+            with self.store.transaction() as conn:
+                self._close_signal_rejected(proposal_id, row.get("signal_id"), t)
+            return self.get_proposal(proposal_id)
         if row["status"] not in {"awaiting_owner", "under_review", "proposed"}:
             raise ProposalError(
                 409, f"Không từ chối được proposal ở trạng thái {row['status']}.",
@@ -451,6 +606,9 @@ class ProposalService:
                 "WHERE id=?",
                 (t, t, proposal_id),
             )
+            # Đóng signal: rejected là trạng thái cuối, KHÔNG thả về 'new' —
+            # nếu thả thì đúng nội dung vừa bị từ chối sẽ được pitch lại.
+            self._close_signal_rejected(proposal_id, row.get("signal_id"), t)
         return self.get_proposal(proposal_id)
 
     def convert_to_brief(self, proposal_id: str, caller: str) -> dict[str, Any]:
@@ -501,10 +659,20 @@ class ProposalService:
         )
         t = now()
         for r in rows:
-            self.store.execute(
-                "UPDATE muse_proposals SET status='expired', decided_at=?, updated_at=? WHERE id=?",
-                (t, t, r["id"]),
-            )
+            with self.store.transaction() as conn:
+                conn.execute(
+                    "UPDATE muse_proposals SET status='expired', decided_at=?, updated_at=? WHERE id=?",
+                    (t, t, r["id"]),
+                )
+                # Hết hạn chờ owner KHÔNG phải từ chối: thả signal về 'new' (xoá
+                # back-link + lease) để chủ đề còn được pitch lại sau này.
+                # Chỉ thả signal đang 'proposed' — không đụng in_production.
+                conn.execute(
+                    "UPDATE topic_signals SET status='new', proposal_id=NULL, "
+                    "claimed_by=NULL, claim_lease_until=NULL, updated_at=? "
+                    "WHERE proposal_id=? AND status='proposed'",
+                    (t, r["id"]),
+                )
             try:
                 if self._telegram_configured():
                     self._send_telegram(

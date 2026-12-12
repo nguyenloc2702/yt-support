@@ -41,6 +41,13 @@ from . import service_keyframe as keyframe_gate
 from . import service_work_dispatch as work_dispatch
 from . import service_preflight as preflight
 from . import service_blind_gate as blind_gate
+from . import service_shadow_prompt as shadow_prompt
+from . import service_show_bible as show_bible
+from . import service_prompt_authoring as prompt_authoring
+from . import service_overlays as overlays
+from . import service_video_qc as video_qc
+from . import service_script_factory as script_factory
+from . import service_janitor as janitor
 from . import service_contract as contract
 from . import service_rate_limit as ratelimit
 from .service_rate_limit import RateLimitError
@@ -123,6 +130,10 @@ store = SQLiteStore(db_path())
 # Login phải tra `muse_identities` trên ĐÚNG store này. Không để auth tự mở
 # theo db_path() — env đổi sau lúc import là hai bên trỏ hai file khác nhau.
 bind_store(store)
+show_bible.ensure(store)
+prompt_authoring.ensure(store)
+video_qc.ensure(store)
+script_factory.ensure(store)
 items = ItemService(store)
 chat = ChatService(store)
 briefs = BriefService(store)
@@ -182,6 +193,8 @@ def _start_news_scheduler() -> None:
     agreement_notifier.start_sweeper(30)
     # Webhook: gửi lại delivery đã tới hạn (backoff theo BACKOFF trong webhooks.py)
     webhooks.start_retry_worker(60)
+    # Automated Script Factory: quét RSS & YouTube Outliers định kỳ
+    script_factory.start_scan_scheduler(store)
     # Short treo: quét + đóng short kẹt ở queued/producing/scripted (mặc định bật)
     start_watchdog_scheduler(store)
     # Cảnh báo muse treo: quét mỗi 5 phút, gửi Telegram 1 lần/đợt im lặng.
@@ -584,6 +597,48 @@ def delete_item(item_id: str, request: Request = None):
 def item_events(item_id: str, request: Request = None):
     auth.require(request, "read")
     return {"events": items.events(item_id)}
+
+
+@app.get("/api/v1/items/{item_id}/blocked")
+def get_item_blocked(item_id: str, request: Request = None):
+    """Bề mặt chỉ-đọc: shot/job kẹt `needs_owner` (trước đây board bỏ qua im lặng).
+
+    Không đổi payload board nào; chỉ gom những thứ đang vô hình về một chỗ để
+    owner thấy mà xử lý.
+    """
+    auth.require(request, "read")
+    item = items.get(item_id)
+    if not item or item["status"] == "deleted":
+        raise HTTPException(404, "item not found")
+    cols = {r["name"] for r in store.query("PRAGMA table_info(shots)")}
+    cgf = (
+        "consecutive_gate_fails"
+        if "consecutive_gate_fails" in cols
+        else "0 AS consecutive_gate_fails"
+    )
+    blocked_shots = store.query(
+        f"SELECT index_num, prompt_status, {cgf} FROM shots "
+        "WHERE item_id=? AND prompt_status='needs_owner' AND status != 'superseded' "
+        "ORDER BY index_num",
+        (item_id,),
+    )
+    script_factory.ensure(store)
+    blocked_jobs = store.query(
+        "SELECT id, title, stage, revision_count, updated_at FROM script_factory_jobs "
+        "WHERE item_id=? AND stage='needs_owner' ORDER BY updated_at",
+        (item_id,),
+    )
+    return {
+        "needs_owner_shots": [
+            {
+                "index_num": int(r["index_num"]),
+                "prompt_status": r.get("prompt_status"),
+                "consecutive_gate_fails": int(r.get("consecutive_gate_fails") or 0),
+            }
+            for r in blocked_shots
+        ],
+        "needs_owner_jobs": blocked_jobs,
+    }
 
 
 # -- shots import ---------------------------------------------------------------
@@ -1388,7 +1443,7 @@ def _auto_gate_keyframe(item_id: str, shot_index: int | None,
             return {"task_id": open_tasks[0]["task_id"], "reused": True}
 
         shot = store.query_one(
-            "SELECT narration, on_screen_text, audio_start_sec, audio_end_sec "
+            "SELECT narration, on_screen_text, audio_start_sec, audio_end_sec, keyframe_uploaded_by "
             "FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
             (item_id, int(shot_index)))
         if not shot or not (shot.get("narration") or "").strip():
@@ -1398,6 +1453,7 @@ def _auto_gate_keyframe(item_id: str, shot_index: int | None,
             "item_id": item_id,
             "artifact_kind": "keyframe",
             "artifact_seq": int(seq_num),
+            "generator": shot.get("keyframe_uploaded_by") or None,
             "narration": shot["narration"],
             "on_screen_text": shot.get("on_screen_text"),
             "reference_ids": ct["reference_ids"],
@@ -1411,6 +1467,73 @@ def _auto_gate_keyframe(item_id: str, shot_index: int | None,
                 "threshold": task.get("threshold")}
     except Exception as exc:  # noqa: BLE001 — không được chặn upload vì việc chấm
         logger.warning("auto gate failed for %s shot %s: %s", item_id, shot_index, exc)
+        return None
+
+
+def _auto_gate_clip(
+    item_id: str,
+    shot_indexes: list[int],
+    seq_num: int | None,
+    generator: str | None = None,
+) -> dict | None:
+    """Tạo task chấm mù clip ngay khi clip được nộp cho job pipeline_version >= 2."""
+    if seq_num is None or not shot_indexes:
+        return None
+    try:
+        item_row = store.query_one("SELECT pipeline_version FROM items WHERE id=?", (item_id,))
+        if int((item_row or {}).get("pipeline_version") or 1) < 2:
+            return None
+        blind_gate._ensure(store)
+        vid = store.query_one(
+            "SELECT sha256 FROM todo_videos WHERE item_id=? AND seq_num=?",
+            (item_id, int(seq_num)),
+        )
+        vid_sha = str((vid or {}).get("sha256") or "")
+        open_tasks = store.query(
+            "SELECT task_id, artifact_sha FROM blind_gate_tasks WHERE item_id=? "
+            "AND artifact_kind='clip' AND artifact_seq=? AND status='open' "
+            "ORDER BY created_at DESC",
+            (item_id, int(seq_num)),
+        )
+        for old in open_tasks:
+            if str(old.get("artifact_sha") or "") != vid_sha:
+                store.execute(
+                    "UPDATE blind_gate_tasks SET status='void' WHERE task_id=? AND status='open'",
+                    (old["task_id"],),
+                )
+        if open_tasks and str(open_tasks[0].get("artifact_sha") or "") == vid_sha:
+            return {"task_id": open_tasks[0]["task_id"], "reused": True}
+
+        primary_idx = int(shot_indexes[0])
+        shot = store.query_one(
+            "SELECT narration, on_screen_text, audio_start_sec, audio_end_sec "
+            "FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
+            (item_id, primary_idx),
+        )
+        if not shot or not (shot.get("narration") or "").strip():
+            return None
+        ct = contract.build(store, item_id, primary_idx)
+        body = {
+            "item_id": item_id,
+            "artifact_kind": "clip",
+            "artifact_seq": int(seq_num),
+            "generator": generator,
+            "narration": shot["narration"],
+            "on_screen_text": shot.get("on_screen_text"),
+            "reference_ids": ct["reference_ids"],
+            "duration_sec": round(
+                max(0.0, float(shot.get("audio_end_sec") or 0.0)
+                    - float(shot.get("audio_start_sec") or 0.0)), 3),
+        }
+        task = blind_gate.create_task(store, body, "auto")
+        if vid_sha:
+            store.execute(
+                "UPDATE blind_gate_tasks SET artifact_sha=? WHERE task_id=?",
+                (vid_sha, task["task_id"]),
+            )
+        return {"task_id": task["task_id"], "threshold": task.get("threshold")}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("auto clip gate failed for %s seq %s: %s", item_id, seq_num, exc)
         return None
 
 
@@ -1639,10 +1762,14 @@ async def submit_todo_video(item_id: str, request: Request):
                 # Clip mới = đã đọc góp ý re-gen. Nếu feedback là về clip, phải
                 # đánh dấu ở đây chứ không chỉ ở upload keyframe.
                 handled: list[str] = []
-                for ix in ([shot_index] if shot_index is not None else (covered or [])):
+                cov_ix = [shot_index] if shot_index is not None else (covered or [])
+                for ix in cov_ix:
                     handled.extend(todos.mark_feedback_handled(item_id, ix, caller))
                 if handled:
                     res["feedback_handled"] = handled
+                gate_clip = _auto_gate_clip(item_id, cov_ix, res.get("seq_num"), generator=caller)
+                if gate_clip:
+                    res["blind_gate_task"] = gate_clip
                 return res
 
             if shot_index is not None:
@@ -1732,11 +1859,17 @@ async def submit_todo_video(item_id: str, request: Request):
                         declared_generator=declared_generator,
                     )
                 handled: list[str] = []
-                for ix in ([shot_index] if shot_index is not None
-                           else (body.covered_shot_indexes or [])):
+                cov_ix = (
+                    [shot_index] if shot_index is not None
+                    else (body.covered_shot_indexes or [])
+                )
+                for ix in cov_ix:
                     handled.extend(todos.mark_feedback_handled(item_id, ix, caller))
                 if handled:
                     res["feedback_handled"] = handled
+                gate_clip = _auto_gate_clip(item_id, cov_ix, res.get("seq_num"), generator=caller)
+                if gate_clip:
+                    res["blind_gate_task"] = gate_clip
                 return res
 
             if shot_index is not None:
@@ -1759,6 +1892,8 @@ async def submit_todo_video(item_id: str, request: Request):
                 )
             res = await run_in_threadpool(_run_json)
             return await run_in_threadpool(_idempotent, request, res, 201)
+    except video_qc.VideoQCError as e:
+        raise ApiError(e.status_code, e.message, e.code)
     except BoardError as e:
         raise ApiError(e.status_code, e.message, e.code)
     except KeyError:
@@ -1943,6 +2078,8 @@ def get_next_board_shot(item_id: str, mode: str | None = None, request: Request 
         return board.next_shot(
             item_id, caller, privileged=_is_board_privileged(caller, scope), mode=mode
         )
+    except video_qc.VideoQCError as e:
+        raise ApiError(e.status_code, e.message, e.code)
     except BoardError as e:
         raise ApiError(e.status_code, e.message, e.code)
     except KeyError:
@@ -1959,6 +2096,8 @@ def get_single_board_shot(
     privileged = _is_board_privileged(caller, scope)
     try:
         return board.get_shot(item_id, shot_index, caller=caller, privileged=privileged)
+    except video_qc.VideoQCError as e:
+        raise ApiError(e.status_code, e.message, e.code)
     except BoardError as e:
         raise ApiError(e.status_code, e.message, e.code)
     except KeyError:
@@ -1988,6 +2127,8 @@ async def post_shot_review(item_id: str, shot_index: int, request: Request):
             add_replay_flag=True,
             reject_cross_caller=True,
         )
+    except video_qc.VideoQCError as e:
+        raise ApiError(e.status_code, e.message, e.code)
     except BoardError as e:
         raise ApiError(e.status_code, e.message, e.code)
     except KeyError:
@@ -2005,6 +2146,8 @@ def post_gen_claim(item_id: str, shot_index: int, request: Request = None):
     caller, _ = auth.identity_for(request)
     try:
         return board.claim_for_generation(item_id, shot_index, caller)
+    except video_qc.VideoQCError as e:
+        raise ApiError(e.status_code, e.message, e.code)
     except BoardError as e:
         raise ApiError(e.status_code, e.message, e.code)
     except KeyError:
@@ -2054,7 +2197,9 @@ def get_style_lock(request: Request = None):
     return {
         "version": (STYLE_LOCK or {}).get("version"),
         "status": (STYLE_LOCK or {}).get("status"),
+        "default_profile": (STYLE_LOCK or {}).get("default_profile", "3d_exploded"),
         "style_block": (STYLE_LOCK or {}).get("style_block") or "",
+        "profiles": (STYLE_LOCK or {}).get("profiles") or {},
     }
 
 
@@ -2209,9 +2354,20 @@ async def post_muse_heartbeat(request: Request):
         result = presence.heartbeat(store, caller, payload)
     except presence.PresenceError as e:
         raise ApiError(e.status_code, e.message, e.code)
+    # Khi muse báo idle/blocked (kết thúc run hoặc bị kẹt) → tự động nhả ngay
+    # các claim chưa nộp để muse khác nhận luôn, không phải đợi hết timeout.
+    released_claims = None
+    if result.get("state") in {"idle", "blocked"}:
+        try:
+            released_claims = board.release_claims_for_actor(caller)
+        except Exception:  # noqa: BLE001 — heartbeat không được phép fail vì dọn claim
+            logger.warning("release_claims_for_actor failed for %s", caller, exc_info=True)
     # Heartbeat KHÔNG bị rate-limit chặn (chặn = mất tín hiệu sống), chỉ đếm.
     _rate_record(caller, "heartbeat")
-    return {"ok": True, **result}
+    out = {"ok": True, **result}
+    if released_claims is not None:
+        out["released_claims"] = released_claims
+    return out
 
 
 @app.post("/api/v1/todos/{item_id}/production")
@@ -2754,6 +2910,13 @@ async def close_blind_gate_task(task_id: str, request: Request):
         raise ApiError(e.status_code, e.message, e.code)
 
 
+@app.get("/api/v1/blind-gate/judge-stats")
+def get_blind_gate_judge_stats(days: int = 7, request: Request = None):
+    """Telemetry đo độ lệch (peer_bias) giữa các giám khảo Blind Gate."""
+    auth.require(request, "manager")
+    return blind_gate.judge_stats(store, days=days)
+
+
 @app.get("/api/v1/blind-gate/tasks")
 def list_blind_gate_tasks(request: Request = None):
     auth.require(request, "manager")
@@ -2767,6 +2930,309 @@ def get_blind_gate_task(task_id: str, request: Request = None):
         return blind_gate.result(store, task_id)
     except blind_gate.GateError as e:
         raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.post("/api/v1/shadow-prompts/seed")
+async def seed_shadow_prompts(request: Request):
+    """Khởi tạo thử nghiệm chấm chéo prompt ngầm cho các shot chỉ định (không đụng `shots`)."""
+    auth.require(request, "manager")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    item_id = str(body.get("item_id") or "").strip()
+    shot_indexes = body.get("shot_indexes") or []
+    if not item_id or not isinstance(shot_indexes, list) or not shot_indexes:
+        raise ApiError(422, "Cần item_id và shot_indexes (list số nguyên)", "invalid_payload")
+    try:
+        return shadow_prompt.seed_item(
+            store,
+            item_id,
+            [int(x) for x in shot_indexes],
+            need_reviews=int(body.get("need_reviews") or shadow_prompt.DEFAULT_NEED_REVIEWS),
+        )
+    except shadow_prompt.ShadowPromptError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.get("/api/v1/shadow-prompts/report")
+def get_shadow_prompts_report(item_id: str | None = None, request: Request = None):
+    """Báo cáo so sánh mù A/B giữa prompt muse viết và prompt gốc."""
+    auth.require(request, "read")
+    return shadow_prompt.report(store, item_id)
+
+
+@app.post("/api/v1/muse/shadow-prompts/{task_id}/draft")
+async def post_shadow_prompt_draft(task_id: str, request: Request):
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise ApiError(422, "Body phải là JSON hợp lệ", "invalid_json")
+    if not isinstance(body, dict):
+        raise ApiError(422, "Body phải là JSON object", "invalid_json")
+    try:
+        return shadow_prompt.submit_draft(store, task_id, caller, body)
+    except shadow_prompt.ShadowPromptError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.post("/api/v1/muse/shadow-prompts/{task_id}/review")
+async def post_shadow_prompt_review(task_id: str, request: Request):
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise ApiError(422, "Body phải là JSON hợp lệ", "invalid_json")
+    if not isinstance(body, dict):
+        raise ApiError(422, "Body phải là JSON object", "invalid_json")
+    try:
+        return shadow_prompt.submit_review(store, task_id, caller, body)
+    except shadow_prompt.ShadowPromptError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.put("/api/v1/todos/{item_id}/show-bible")
+async def put_show_bible(item_id: str, request: Request):
+    auth.require(request, "manager")
+    caller, _ = auth.identity_for(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise ApiError(422, "Body phải là JSON hợp lệ", "invalid_json")
+    if not isinstance(body, dict):
+        raise ApiError(422, "Body phải là JSON object", "invalid_json")
+    try:
+        return show_bible.upsert(store, item_id, body, actor=caller)
+    except show_bible.ShowBibleError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.post("/api/v1/todos/{item_id}/show-bible/lock")
+async def post_lock_show_bible(item_id: str, request: Request):
+    auth.require(request, "manager")
+    caller, _ = auth.identity_for(request)
+    allow_short = False
+    try:
+        body = await request.json()
+        if isinstance(body, dict):
+            allow_short = bool(body.get("allow_short"))
+    except Exception:
+        pass
+    try:
+        return show_bible.lock(store, item_id, actor=caller, allow_short=allow_short)
+    except show_bible.ShowBibleError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.get("/api/v1/todos/{item_id}/show-bible")
+def get_show_bible(item_id: str, request: Request = None):
+    auth.require(request, "read")
+    bible = show_bible.get(store, item_id)
+    if not bible:
+        raise ApiError(404, f"Chưa có Show Bible cho {item_id}.", "show_bible_not_found")
+    return bible
+
+
+@app.post("/api/v1/todos/{item_id}/pipeline-version")
+async def set_todo_pipeline_version(item_id: str, request: Request):
+    auth.require(request, "manager")
+    try:
+        body = await request.json()
+    except Exception:
+        raise ApiError(422, "Body phải là JSON hợp lệ", "invalid_json")
+    ver = int((body or {}).get("pipeline_version") or 2)
+    try:
+        return prompt_authoring.set_item_pipeline_version(store, item_id, ver)
+    except prompt_authoring.PromptAuthoringError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.post("/api/v1/todos/{item_id}/shots/{shot_index}/prompt-draft")
+async def post_shot_prompt_draft(item_id: str, shot_index: int, request: Request):
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise ApiError(422, "Body phải là JSON hợp lệ", "invalid_json")
+    if not isinstance(body, dict):
+        raise ApiError(422, "Body phải là JSON object", "invalid_json")
+    try:
+        return prompt_authoring.submit_prompt_draft(store, item_id, shot_index, caller, body)
+    except prompt_authoring.PromptAuthoringError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.post("/api/v1/todos/{item_id}/shots/{shot_index}/prompt-review")
+async def post_shot_prompt_review(item_id: str, shot_index: int, request: Request):
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise ApiError(422, "Body phải là JSON hợp lệ", "invalid_json")
+    if not isinstance(body, dict):
+        raise ApiError(422, "Body phải là JSON object", "invalid_json")
+    try:
+        return prompt_authoring.submit_prompt_review(store, item_id, shot_index, caller, body)
+    except prompt_authoring.PromptAuthoringError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.get("/api/v1/todos/{item_id}/shots/{shot_index}/overlay-preview.png")
+def get_shot_overlay_preview(item_id: str, shot_index: int, request: Request = None):
+    auth.require(request, "read")
+    prompt_authoring.ensure(store)
+    shot = store.query_one(
+        "SELECT callout_spec_json FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
+        (item_id, int(shot_index)),
+    )
+    if not shot:
+        raise ApiError(404, f"Không tìm thấy shot {shot_index}.", "shot_not_found")
+    kf_row = store.query_one(
+        "SELECT seq_num, filename FROM todo_images WHERE item_id=? AND kind='keyframe' "
+        "AND (shot_index=? OR seq_num=?) ORDER BY seq_num DESC LIMIT 1",
+        (item_id, int(shot_index), int(shot_index)),
+    )
+    bg_path = None
+    if kf_row:
+        cand = data_dir() / "objects" / item_id / "images" / f"keyframe_seq_{int(kf_row['seq_num']):04d}.png"
+        if not cand.exists() and kf_row.get("filename"):
+            cand = data_dir() / "objects" / item_id / "images" / str(kf_row["filename"])
+        if cand.exists():
+            bg_path = cand
+    png_bytes = overlays.render_preview_png(shot.get("callout_spec_json"), bg_image_path=bg_path)
+    return Response(content=png_bytes, media_type="image/png")
+
+
+@app.post("/api/v1/script-factory/signals/ingest")
+async def post_script_factory_ingest_signals(request: Request):
+    auth.require(request, "ingest")
+    try:
+        body = await request.json()
+    except Exception:
+        raise ApiError(422, "Body phải là JSON hợp lệ", "invalid_json")
+    sigs = body.get("signals") if isinstance(body, dict) else body
+    if not isinstance(sigs, list):
+        raise ApiError(422, "Cần list `signals`.", "invalid_payload")
+    return script_factory.ingest_signals(store, sigs)
+
+
+@app.post("/api/v1/script-factory/signals/scan")
+async def post_script_factory_scan_signals(request: Request):
+    auth.require(request, "manager")
+    return await run_in_threadpool(script_factory.scan_sources, store)
+
+
+@app.get("/api/v1/script-factory/signals")
+def get_script_factory_signals(status: str | None = None, limit: int = 50, request: Request = None):
+    auth.require(request, "read")
+    if status and status not in script_factory.SIGNAL_STATUSES:
+        raise ApiError(
+            422,
+            f"status phải là 1 trong {script_factory.SIGNAL_STATUSES}.",
+            "invalid_status",
+        )
+    return {"signals": script_factory.list_signals(store, status=status, limit=limit)}
+
+
+@app.get("/api/v1/script-factory/jobs")
+def get_script_factory_jobs(stage: str | None = None, limit: int = 50, request: Request = None):
+    auth.require(request, "read")
+    return {"jobs": script_factory.list_jobs(store, stage=stage, limit=limit)}
+
+
+@app.get("/api/v1/script-factory/jobs/{job_id}")
+def get_script_factory_job(job_id: str, request: Request = None):
+    auth.require(request, "read")
+    try:
+        return script_factory.get_job(store, job_id)
+    except script_factory.ScriptFactoryError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.post("/api/v1/script-factory/jobs/{job_id}/research")
+async def post_script_factory_research(job_id: str, request: Request):
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise ApiError(422, "Body phải là JSON hợp lệ", "invalid_json")
+    if not isinstance(body, dict):
+        raise ApiError(422, "Body phải là JSON object", "invalid_json")
+    try:
+        return script_factory.submit_research(store, job_id, caller, body)
+    except script_factory.ScriptFactoryError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.post("/api/v1/script-factory/jobs/{job_id}/script")
+async def post_script_factory_script(job_id: str, request: Request):
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise ApiError(422, "Body phải là JSON hợp lệ", "invalid_json")
+    if not isinstance(body, dict):
+        raise ApiError(422, "Body phải là JSON object", "invalid_json")
+    try:
+        return script_factory.submit_script(store, job_id, caller, body)
+    except script_factory.ScriptFactoryError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.post("/api/v1/script-factory/jobs/{job_id}/critique")
+async def post_script_factory_critique(job_id: str, request: Request):
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise ApiError(422, "Body phải là JSON hợp lệ", "invalid_json")
+    if not isinstance(body, dict):
+        raise ApiError(422, "Body phải là JSON object", "invalid_json")
+    try:
+        return script_factory.submit_critique(store, job_id, caller, body)
+    except script_factory.ScriptFactoryError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.post("/api/v1/script-factory/jobs/{job_id}/promote")
+def post_script_factory_promote(job_id: str, request: Request = None):
+    auth.require(request, "manager")
+    caller, _ = auth.identity_for(request)
+    try:
+        return script_factory.promote_to_pipeline_v2(store, job_id, actor=caller)
+    except script_factory.ScriptFactoryError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.post("/api/v1/script-factory/sweep")
+def post_script_factory_sweep(request: Request = None):
+    """Chạy tay janitor job kẹt: needs_owner/needs_revision quá TTL → abandoned."""
+    auth.require(request, "manager")
+    ttl = script_factory.script_job_ttl_days()
+    return {"abandoned": script_factory.abandon_stale_jobs(store, ttl), "ttl_days": ttl}
+
+
+@app.post("/api/v1/maintenance/purge")
+def post_maintenance_purge(dry_run: int = 1, request: Request = None):
+    """Dọn file artefact chết. Mặc định dry-run; purge thật phải `dry_run=0`."""
+    auth.require(request, "manager")
+    return janitor.purge_rejected_artefacts(store, dry_run=bool(int(dry_run)))
+
+
+@app.get("/api/v1/maintenance/purge")
+def get_maintenance_purge(request: Request = None):
+    auth.require(request, "manager")
+    return janitor.purge_rejected_artefacts(store, dry_run=True)
 
 
 @app.get("/api/v1/work/next")
@@ -2809,6 +3275,15 @@ def get_work_next(request: Request = None):
                 "docs": "docs/BLIND_GATE_API.md",
             },
         }
+    sp = shadow_prompt.next_task(store, caller)
+    if sp:
+        return {
+            "shot": None,
+            "reason": sp["reason"],
+            "item_id": sp["item_id"],
+            "claim_lease_until": sp["claim_lease_until"],
+            "shadow_prompt": sp["payload"],
+        }
     dispatched = work_dispatch.next_work(
         store, board, caller, privileged=_is_board_privileged(caller, scope))
     if dispatched.get("shot"):
@@ -2841,6 +3316,10 @@ def get_work_next(request: Request = None):
                         "không gắn shot_index. Thiếu ảnh này thì confirm-assemble trả 422.",
             },
         }
+    # Hết việc sản xuất chính -> kiểm tra Nhà Máy Kịch Bản (buffer-capped <= 2)
+    factory_task = script_factory.next_factory_task(store, caller, proposals_svc=proposals)
+    if factory_task:
+        return factory_task
     return dispatched
 
 
@@ -3030,6 +3509,8 @@ def get_shot_comments(item_id: str, shot_index: int, request: Request = None):
             item_id, shot_index,
             caller=caller, privileged=_is_board_privileged(caller, scope),
         )
+    except video_qc.VideoQCError as e:
+        raise ApiError(e.status_code, e.message, e.code)
     except BoardError as e:
         raise ApiError(e.status_code, e.message, e.code)
     except KeyError:
@@ -3057,6 +3538,8 @@ async def post_shot_comment(item_id: str, shot_index: int, request: Request):
             add_replay_flag=True,
             reject_cross_caller=True,
         )
+    except video_qc.VideoQCError as e:
+        raise ApiError(e.status_code, e.message, e.code)
     except BoardError as e:
         raise ApiError(e.status_code, e.message, e.code)
     except KeyError:
@@ -3489,6 +3972,8 @@ def confirm_assemble_todo(
             watermark_text=req.watermark_text,
             allow_missing_thumbnail=req.allow_missing_thumbnail,
         )
+    except video_qc.VideoQCError as e:
+        raise ApiError(e.status_code, e.message, e.code)
     except BoardError as e:
         raise ApiError(e.status_code, e.message, e.code)
     except KeyError:
