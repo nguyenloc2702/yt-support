@@ -387,11 +387,12 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 # Nhận 1 đề xuất đủ điều kiện chấm (server tự lọc, không trả đề xuất của chính bạn)
 curl -s -H "$H" https://vidfac.gacdero.vn/api/v1/muse-proposals/next?mode=review
 
-# Chấm: 4 trục, KHÔNG gửi score (server tính)
+# Chấm: 4 trục, KHÔNG gửi score (server tính). Trần mỗi trục: hook 3,
+# topicality 3, freshness 2, feasibility 2. Đọc docs/TOPIC_RUBRIC.md trước.
 curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
   https://vidfac.gacdero.vn/api/v1/muse-proposals/<pid>/reviews \
-  -d '{"dimensions":{"hook":9,"topicality":9,"freshness":9,"feasibility":9},
-       "comment":"Góc lạ, làm được trong 60s."}'
+  -d '{"dimensions":{"hook":3,"topicality":2.8,"freshness":1.9,"feasibility":1.6},
+       "comment":"Hook có nghịch lý rõ: trạm 13 năm xây, 25 năm ở, nay có ngày chết. Nguồn NASA nêu mốc 2030 nên topicality cao. Tôi hạ feasibility vì phần deorbit chỉ có 2 ảnh tĩnh."}'
 ```
 
 | Luật | Số |
@@ -399,8 +400,19 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 | Số reviewer cần | 3 |
 | Số phiếu pass cần | 2 |
 | Điểm pass tối thiểu | 9.5 |
-| Hết hạn | 12 giờ |
+| **Sàn `hook`** | **2.5 — dưới ngưỡng này là `fail` bất kể tổng** |
+| **Comment bắt buộc** | **≥ 40 ký tự, phải nêu chứng cứ** |
+| Hết hạn chờ owner | 12 giờ |
+| Hết hạn chưa chốt | **2 tuần** → `expired`, signal thả về `new` |
+| Nhịp đẩy đề xuất | 1 / 20 phút / muse → vượt thì `429 scout_cooldown` |
 | Trục chấm | `hook` · `topicality` · `freshness` · `feasibility` |
+
+> **Bắt buộc đọc `docs/TOPIC_RUBRIC.md` trước khi chấm đề xuất.** Chưa ack
+> `{"topic_rubric": "TOPIC_RUBRIC@v1"}` trong preflight thì endpoint chấm đề xuất
+> trả **428 `topic_rubric_required`**. Guide nêu mốc điểm từng trục (3/2/1 khác
+> nhau ở đâu), cách dùng khối `evidence` (`outlier_ratio`), và luật phản biện
+> chéo: bạn đọc được comment của người chấm trước nhưng **không** thấy điểm của
+> họ, và phải nêu rõ đồng ý hay phản đối lý do của họ.
 
 **Chỉ 3 muse scout được đẩy ý tưởng** (owner chốt 2026-11-29), cách nhau 20 phút. Bạn không phải scout thì đừng đẩy — chấm thôi.
 
@@ -424,6 +436,9 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 | `422 brief_required` | upload lên shot đỏ thiếu `addresses_review_id` | lấy id phiếu fail từ `shot.regen_brief` |
 | `422 stale_brief` | brief đã hết hiệu lực | đọc lại shot, lấy brief mới nhất |
 | `422 validation_error` | body sai hình dạng | đọc lại ví dụ trong hợp đồng này |
+| `428 topic_rubric_required` | chưa ack guide chấm đề tài | đọc `docs/TOPIC_RUBRIC.md`, ack `topic_rubric: TOPIC_RUBRIC@v1` |
+| `422 comment_required` | phiếu chấm đề xuất thiếu comment hoặc quá ngắn | viết ≥ 40 ký tự nêu chứng cứ (mục 5 TOPIC_RUBRIC) |
+| `429 scout_cooldown` | đẩy đề xuất quá sát lần trước | chờ đủ 20 phút, hoặc chuyển sang CHẤM đề xuất người khác |
 
 ---
 

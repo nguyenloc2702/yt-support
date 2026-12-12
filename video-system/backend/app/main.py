@@ -2039,6 +2039,21 @@ def _require_preflight(request: Request) -> None:
         raise ApiError(e.status_code, e.message, e.code)
 
 
+def _require_topic_rubric(request: Request) -> None:
+    """Chan chấm đề xuất khi chưa đọc guide chấm đề tài.
+
+    Tách khỏi `_require_preflight`: guide này chỉ liên quan khâu đề tài, không
+    được chặn người chỉ vẽ ảnh / chấm artefact.
+    """
+    caller, scope = auth.identity_for(request)
+    if scope == "admin":
+        return
+    try:
+        preflight.require_topic_rubric(store, caller)
+    except preflight.PreflightError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
 def _require_reference_for_shot(item_id: str, shot_index: int | None,
                                 raw_ids) -> None:
     """Shot có ảnh thật thì keyframe phải khai đã dùng ảnh nào.
@@ -3586,6 +3601,7 @@ def get_next_proposal_review(mode: str | None = None, request: Request = None):
     caller, _ = auth.identity_for(request)
     if mode and mode != "review":
         raise ApiError(422, f"Unknown dispatch mode: {mode}", "invalid_mode")
+    _require_topic_rubric(request)
     try:
         return proposals.next_review_proposal(caller)
     except ProposalError as e:
@@ -3641,6 +3657,7 @@ async def post_proposal_review(proposal_id: str, request: Request):
             422, "Review body phải có dimensions (hook/topicality/freshness/feasibility).",
             "validation_error",
         )
+    _require_topic_rubric(request)
     try:
         return await run_in_threadpool(
             _idempotent_call, request, payload,

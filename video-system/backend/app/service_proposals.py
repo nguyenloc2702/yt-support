@@ -80,6 +80,44 @@ def long_pass_score() -> float:
     return _env_float("VIDEO_LONG_PROPOSAL_PASS_SCORE", 9.0)
 
 
+def hook_floor() -> float:
+    """Sàn cứng cho trục `hook`.
+
+    Rubric cũ chỉ so TỔNG với 9.5, nên hook 2.5/3 vẫn pass nếu ba trục kia cao —
+    trục quyết định "người ta có bấm vào không" lại là trục duy nhất không có
+    sàn. Đo 80 phiếu thật (2026-12-13): hook tb 2.83, chỉ 2/80 cho điểm tối đa,
+    tức hook gần như hằng số và không phân biệt được gì; pass/fail do
+    topicality/freshness/feasibility quyết. Sàn này trả hook về đúng vai.
+    """
+    return _env_float("VIDEO_PROPOSAL_HOOK_FLOOR", 2.5)
+
+
+def comment_min_chars() -> int:
+    """Comment tối thiểu. 54/100 phiếu thật đang để trống hoàn toàn — không có
+    lý do thì không có gì để review chéo, và owner không có chứng cứ để tin."""
+    return _env_int("VIDEO_PROPOSAL_COMMENT_MIN", 40)
+
+
+def scout_cooldown_sec() -> float:
+    """Giãn cách tối thiểu giữa hai đề xuất của cùng một muse.
+
+    MUSE_OPS_CONTRACT ghi "3 muse scout, cách nhau 20 phút" nhưng code cũ không
+    có gì cả: muse-05 đẩy 12 đề xuất trong 15 phút, kho đầy nhanh hơn khâu chấm
+    rút. Đặt mặc định đúng bằng con số tài liệu đã hứa.
+    """
+    return _env_float("VIDEO_PROPOSAL_SCOUT_COOLDOWN_SEC", 20 * 60)
+
+
+def stale_review_hours() -> float:
+    """Đề xuất chưa chốt (proposed/under_review) quá hạn này thì expire.
+
+    `expire_stale` cũ CHỈ xử lý `awaiting_owner`, nên đề xuất chưa ai chấm hoặc
+    kẹt 1 phiếu nằm lại vĩnh viễn — 93 cái tính đến 2026-12-13. Owner chốt 2
+    tuần.
+    """
+    return _env_float("VIDEO_PROPOSAL_STALE_HOURS", 14 * 24)
+
+
 def reviews_required() -> int:
     return max(1, _env_int("VIDEO_PROPOSAL_REVIEWS_REQUIRED", 3))
 
@@ -243,7 +281,11 @@ class ProposalService:
                     "score": None,
                     "dimensions": None,
                     "verdict": None,
-                    "comment": None,
+                    # Comment MỞ, số điểm ĐÓNG. Người chấm sau đọc được lý do để
+                    # phản biện, nhưng không thấy con số để neo theo. Đây là chỗ
+                    # review chéo thành khả thi: trước 2026-12-13 comment cũng bị
+                    # ẩn nên mỗi người chấm một mình, và 54/100 phiếu để trống.
+                    "comment": r.get("comment"),
                 })
         def _json_list(raw_val: Any) -> list[Any]:
             if not raw_val:
@@ -274,7 +316,10 @@ class ProposalService:
             "priority": int(row["priority"] or 3),
             "signals": int(row["signals"] or 1),
             "brief_id": row.get("brief_id"),
-            "avg_score": row.get("avg_score"),
+            # `avg_score` cũng phải theo luật mù như `pass_count`: sau phiếu đầu
+            # tiên `_settle` ghi avg vào row, nên người chưa chấm mà đọc được
+            # avg là thấy ngay điểm của người trước.
+            "avg_score": row.get("avg_score") if caller_reviewed else None,
             "review_count": int(row["review_count"] or 0),
             "pass_count": row.get("pass_count") if caller_reviewed else None,
             "reviews_required": reviews_required(),
@@ -357,6 +402,28 @@ class ProposalService:
                 "signals": int(existing["signals"]) + 1,
             }
 
+        # Giãn cách giữa hai đề xuất MỚI của cùng một muse. Đặt sau nhánh dedupe
+        # để gộp trùng vẫn chạy — chỉ chặn việc đẻ thêm ý mới liên tục. Không có
+        # luật này thì một muse đẩy 12 đề xuất/15 phút trong khi khâu chấm không
+        # theo kịp, và kho chỉ to ra.
+        cd = scout_cooldown_sec()
+        if cd > 0:
+            last = self.store.query_one(
+                "SELECT created_at FROM muse_proposals WHERE proposer=? "
+                "ORDER BY created_at DESC LIMIT 1",
+                (caller,),
+            )
+            if last and last.get("created_at"):
+                wait = float(last["created_at"]) + cd - now()
+                if wait > 0:
+                    raise ProposalError(
+                        429,
+                        f"Mỗi muse scout chỉ đẩy một đề xuất mỗi {int(cd // 60)} phút "
+                        f"(còn {int(wait // 60) + 1} phút). Dùng thời gian đó để CHẤM "
+                        "đề xuất của người khác — khâu chấm mới là chỗ đang tắc.",
+                        "scout_cooldown",
+                    )
+
         pid = new_id("prop")
         t = now()
         with self.store.transaction() as conn:
@@ -421,10 +488,44 @@ class ProposalService:
             if claimed:
                 return {
                     "proposal": self._format_proposal(row, caller=caller),
+                    "evidence": self._signal_evidence(row.get("signal_id")),
                     "reason": "awaiting_review",
                     "claim_lease_until": lease_until,
                 }
         return {"proposal": None, "reason": "no_review_proposal", "retry_after_sec": 60}
+
+    def _signal_evidence(self, signal_id: str | None) -> dict[str, Any] | None:
+        """Bằng chứng sức hút của chủ đề, lấy từ signal gốc.
+
+        `topic_signals` giữ số liệu thật của video đối thủ (views, median kênh,
+        outlier_ratio). Đây là tín hiệu DUY NHẤT trong hệ nói về việc người xem
+        có bấm vào hay không — rubric cũ không dùng. Không tự cộng điểm: đưa ra
+        cho người chấm cân nhắc ở `hook`/`topicality` (xem docs/TOPIC_RUBRIC.md).
+        """
+        if not signal_id:
+            return None
+        row = self.store.query_one(
+            "SELECT metrics_json, source_kind, source_name FROM topic_signals WHERE id=?",
+            (signal_id,),
+        )
+        if not row:
+            return None
+        try:
+            m = json.loads(row.get("metrics_json") or "{}")
+        except (TypeError, ValueError):
+            m = {}
+        if not isinstance(m, dict):
+            m = {}
+        return {
+            "source_kind": row.get("source_kind"),
+            "source_name": row.get("source_name"),
+            "views": m.get("views"),
+            "channel_median_views": m.get("channel_median_views"),
+            "outlier_ratio": m.get("outlier_ratio"),
+            # `is True` chứ không `bool(...)`: bool("false") là True, và chuỗi
+            # "false" trong JSON cũ sẽ biến thành bằng chứng ăn khách giả.
+            "is_outlier": m.get("is_outlier") is True,
+        }
 
     def _has_reviewed(self, proposal_id: str, caller: str | None) -> bool:
         if not caller:
@@ -438,6 +539,33 @@ class ProposalService:
     # -- submit review + settle --------------------------------------------------
 
     def submit_proposal_review(
+        self,
+        caller: str,
+        proposal_id: str,
+        dimensions: dict[str, float],
+        comment: str | None = None,
+    ) -> dict[str, Any]:
+        """Bọc `_submit_proposal_review_inner` để NHẢ CLAIM khi phiếu bị từ chối.
+
+        Lượt chấm giữ claim 600s. Nếu validate hỏng (vd client cũ chưa cập nhật,
+        thiếu comment) mà không nhả, đề xuất bị khoá khỏi người khác suốt 10
+        phút cho mỗi lần thử — một client lỗi có thể chặn cả hàng chờ.
+        """
+        try:
+            return self._submit_proposal_review_inner(
+                caller, proposal_id, dimensions, comment)
+        except ProposalError:
+            try:
+                self.store.execute(
+                    "UPDATE muse_proposals SET claimed_by=NULL, claim_lease_until=NULL "
+                    "WHERE id=? AND claimed_by=?",
+                    (proposal_id, caller),
+                )
+            except Exception:  # noqa: BLE001 — nhả claim không được che lỗi gốc
+                logger.warning("khong nha duoc claim cho %s", proposal_id)
+            raise
+
+    def _submit_proposal_review_inner(
         self,
         caller: str,
         proposal_id: str,
@@ -460,11 +588,12 @@ class ProposalService:
         if self._has_reviewed(proposal_id, caller):
             raise ProposalError(409, "Caller đã chấm proposal này rồi.", "already_reviewed")
         is_long = row.get("mode") == "long_video"
-        limits = (
-            LONG_DIMENSION_LIMITS
-            if (is_long and any(k in (dimensions or {}) for k in LONG_DIMENSION_LIMITS))
-            else DIMENSION_LIMITS
-        )
+        # Rubric chọn theo MODE, không theo hình dạng payload. Bản trước chọn
+        # theo `any(k in dimensions for k in LONG_...)`, nên một đề xuất
+        # long_video mà người chấm gửi bộ trục ngắn sẽ được chấm bằng rubric
+        # ngắn — và sàn hook rơi vào `hook` do client tự đặt, còn `paradox_hook`
+        # thì không bao giờ bị kiểm.
+        limits = LONG_DIMENSION_LIMITS if is_long else DIMENSION_LIMITS
         if not isinstance(dimensions, dict) or not dimensions:
             raise ProposalError(
                 422, f"dimensions bắt buộc đủ 4 trục: {sorted(limits)}.",
@@ -489,10 +618,30 @@ class ProposalService:
             clean_dims[key] = v
             total += v
         score = round(total, 1)
-        if comment and len(comment) > 2000:
+        cmt = " ".join(str(comment or "").split())
+        if len(cmt) > 2000:
             raise ProposalError(422, "comment quá 2000 ký tự.", "comment_too_long")
+        # Comment là chứng cứ, không phải tuỳ chọn. Người chấm sau đọc nó để
+        # phản biện (review chéo); owner đọc nó để tin con số. 54/100 phiếu cũ
+        # để trống hoàn toàn nên không có gì để đối chiếu.
+        min_cmt = comment_min_chars()
+        if len(cmt) < min_cmt:
+            raise ProposalError(
+                422,
+                f"comment bắt buộc ≥ {min_cmt} ký tự — nêu CHỨNG CỨ cho điểm vừa "
+                "cho: chi tiết nào trong nguồn làm hook mạnh/yếu, ai sẽ bấm vào và "
+                "vì sao, và nếu có lượt chấm trước thì nói rõ đồng ý hay phản đối "
+                "lý do của họ.",
+                "comment_required",
+            )
         threshold = long_pass_score() if is_long else pass_score()
         verdict = "pass" if score >= threshold else "fail"
+        # Sàn cứng cho hook: tổng cao không cứu được một hook yếu. Trục này là
+        # trục duy nhất nói về việc người xem có bấm hay không.
+        floor = hook_floor()
+        hook_val = clean_dims.get("hook", clean_dims.get("paradox_hook", 0.0))
+        if hook_val < floor:
+            verdict = "fail"
 
         rv_id = new_id("prv")
         t = now()
@@ -502,7 +651,7 @@ class ProposalService:
                 "dimensions_json,verdict,comment,created_at) VALUES (?,?,?,?,?,?,?,?)",
                 (rv_id, proposal_id, caller, score,
                  json.dumps(clean_dims, ensure_ascii=False),
-                 verdict, comment, t),
+                 verdict, cmt, t),
             )
         return self._settle(proposal_id, caller)
 
@@ -685,7 +834,46 @@ class ProposalService:
                     )
             except Exception as exc:  # noqa: BLE001 — notify không được hỏng scheduler
                 logger.warning("proposal expired notify failed: %s", exc)
-        return {"expired": len(rows)}
+
+        # Đề xuất CHƯA CHỐT: trước đây không có hạn nào. `expire_stale` cũ chỉ
+        # nhìn `awaiting_owner`, nên đề xuất chưa ai chấm hoặc kẹt đúng 1 phiếu
+        # nằm lại vĩnh viễn — 93 cái tính đến 2026-12-13, và đó mới là chỗ "chật"
+        # thật sự, không phải mấy cái rejected. Owner chốt hạn 2 tuần.
+        stale_cutoff = t - stale_review_hours() * 3600.0
+        stale = self.store.query(
+            "SELECT * FROM muse_proposals WHERE status IN ('proposed','under_review') "
+            "AND COALESCE(updated_at, created_at) < ? "
+            "AND (claim_lease_until IS NULL OR claim_lease_until < ?)",
+            (stale_cutoff, t),
+        )
+        stale_expired = 0
+        for r in stale:
+            with self.store.transaction() as conn:
+                # Guard theo status NGAY TRONG câu UPDATE: danh sách `stale` được
+                # đọc ngoài transaction, nên giữa lúc đọc và lúc ghi có thể có
+                # người vừa chấm xong và proposal đã sang awaiting_owner. Không
+                # có guard thì câu này ghi đè trạng thái đó và một đề xuất ĐẠT
+                # biến thành expired mà owner không hề được báo.
+                cur = conn.execute(
+                    "UPDATE muse_proposals SET status='expired', decided_at=?, "
+                    "updated_at=?, claimed_by=NULL, claim_lease_until=NULL "
+                    "WHERE id=? AND status IN ('proposed','under_review')",
+                    (t, t, r["id"]),
+                )
+                if not cur.rowcount:
+                    continue
+                stale_expired += 1
+                # Hết hạn KHÔNG phải từ chối: thả signal về 'new' để chủ đề còn
+                # được pitch lại khi có góc mới.
+                conn.execute(
+                    "UPDATE topic_signals SET status='new', proposal_id=NULL, "
+                    "claimed_by=NULL, claim_lease_until=NULL, updated_at=? "
+                    "WHERE proposal_id=? AND status='proposed'",
+                    (t, r["id"]),
+                )
+        if stale_expired:
+            logger.info("expire_stale: %d de xuat chua chot qua han", stale_expired)
+        return {"expired": len(rows), "stale_expired": stale_expired}
 
     # -- queries -----------------------------------------------------------------
 

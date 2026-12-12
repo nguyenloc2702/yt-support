@@ -75,6 +75,30 @@ def agents_hdrs(client):
 _PROP_SEQ = {"n": 0}
 
 
+@pytest.fixture(autouse=True)
+def _topic_rubric_ready(store_fixture, monkeypatch):
+    """Mặc định đã ack guide chấm đề tài, và tắt giãn cách scout.
+
+    Test này không phải chỗ kiểm preflight/cooldown — hai luật đó có test riêng.
+    Không seed thì mọi lượt chấm đề xuất trả 428 topic_rubric_required.
+    """
+    monkeypatch.setenv("VIDEO_PROPOSAL_SCOUT_COOLDOWN_SEC", "0")
+    from backend.app import service_preflight as preflight
+
+    preflight._ensure(store_fixture)
+    now = time.time()
+    for name in AGENTS:
+        store_fixture.execute(
+            "INSERT INTO muse_preflight (identity,read_sop,read_contract,gate,rubric,"
+            "playbook,topic_rubric,acked_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(identity) DO UPDATE SET topic_rubric=excluded.topic_rubric, "
+            "acked_at=excluded.acked_at, expires_at=excluded.expires_at",
+            (name, preflight.REQUIRED["read_sop"], preflight.REQUIRED["read_contract"],
+             preflight.REQUIRED["gate"], preflight.REQUIRED["rubric"],
+             preflight.PLAYBOOK_V2, preflight.TOPIC_RUBRIC, now, now + 86400),
+        )
+
+
 def dims_for(score: float) -> dict:
     """Mảng trục tương ứng điểm mong muốn (server tự tính tổng = score).
 
@@ -108,10 +132,15 @@ def _propose(client, hdrs, title=None, hook=None, **over):
 
 
 def _review(client, hdrs, prop_id, score, comment=None):
-    """Gửi dimensions ứng với điểm mong muốn — server tự tính score (Q3)."""
+    """Gửi dimensions ứng với điểm mong muốn — server tự tính score (Q3).
+
+    Comment mặc định đủ dài: server bắt buộc ≥ 40 ký tự và coi comment là chứng
+    cứ cho điểm, không phải tuỳ chọn (xem docs/TOPIC_RUBRIC.md).
+    """
     body = {"dimensions": dims_for(score)}
-    if comment:
-        body["comment"] = comment
+    body["comment"] = comment or (
+        "Hook nêu nghịch lý ngay câu đầu, nguồn có mốc thời gian rõ ràng, và có "
+        "tư liệu thật để dựng trong 60 giây. Người xem quan tâm chủ đề này sẽ bấm.")
     return client.post(f"/api/v1/muse-proposals/{prop_id}/reviews",
                        headers=hdrs, json=body)
 
@@ -184,7 +213,9 @@ def test_review_progress_and_settle_awaiting_owner(client, agents_hdrs):
     r = _propose(client, agents_hdrs["muse-1"])
     pid = r.json()["proposal"]["id"]
 
-    r1 = _review(client, agents_hdrs["muse-2"], pid, 9.7, "Hook mạnh, tin nóng")
+    r1 = _review(client, agents_hdrs["muse-2"], pid, 9.7,
+                 "Hook mạnh: mâu thuẫn 13 năm xây / 25 năm ở nằm ngay vế đầu, "
+                 "tin nóng trong tuần, có ảnh NASA thật để dựng.")
     assert r1.status_code == 201, r1.text
     assert r1.json()["status"] == "under_review"
     assert r1.json()["review_count"] == 1
@@ -215,8 +246,12 @@ def test_early_reject_when_two_fails(client, agents_hdrs):
                  title="Ý tưởng nhạt", hook="Không có gì thú vị.",
                  source_url="https://example.com/bland")
     pid = r.json()["proposal"]["id"]
-    _review(client, agents_hdrs["muse-2"], pid, 8.0, "Hook yếu")
-    r2 = _review(client, agents_hdrs["muse-3"], pid, 9.0, "Tin đã cũ")  # 9.0 < 9.5 → fail
+    _review(client, agents_hdrs["muse-2"], pid, 8.0,
+            "Hook yếu: câu mở đầu không có mâu thuẫn, người đọc không có lý do bấm "
+            "vào. Nguồn cũng không nêu mốc thời gian nào.")
+    r2 = _review(client, agents_hdrs["muse-3"], pid, 9.0,
+                 "Tin đã cũ, không còn mốc thời gian. Đồng ý với muse-2 về hook: "
+                 "phải đọc hết câu mới hiểu vấn đề.")  # 9.0 < 9.5 → fail
     assert r2.json()["status"] == "rejected"
     assert r2.json()["pass_count"] == 0
 
@@ -310,15 +345,20 @@ def test_owner_reject(client, agents_hdrs):
 def test_blind_redaction_until_self_review(client, agents_hdrs):
     r = _propose(client, agents_hdrs["muse-1"], source_url="https://example.com/blind")
     pid = r.json()["proposal"]["id"]
-    _review(client, agents_hdrs["muse-2"], pid, 9.7, "góp ý nội bộ")
+    _review(client, agents_hdrs["muse-2"], pid, 9.7,
+            "góp ý nội bộ: hook nêu được cái giá của việc bỏ trạm, nguồn NASA có "
+            "mốc 2030, và có ảnh tĩnh để dựng.")
 
-    # muse-3 chưa chấm → ẩn score/comment, vẫn thấy count
+    # muse-3 chưa chấm → ẩn score/dimensions/verdict, nhưng COMMENT phải mở:
+    # đó là cơ chế review chéo (đọc lý do để phản biện, không thấy số để neo).
     d = client.get(f"/api/v1/muse-proposals/{pid}", headers=agents_hdrs["muse-3"]).json()
     assert d["reviews_visible"] is False
     assert d["review_count"] == 1
     assert d["pass_count"] is None
     assert d["reviews"][0]["score"] is None
-    assert d["reviews"][0]["comment"] is None
+    assert d["reviews"][0]["dimensions"] is None
+    assert d["reviews"][0]["verdict"] is None
+    assert d["reviews"][0]["comment"].startswith("góp ý nội bộ")
 
     # manager thấy hết
     m = client.get(f"/api/v1/muse-proposals/{pid}", headers=agents_hdrs["muse-boss"]).json()
@@ -344,11 +384,14 @@ def test_replay_idempotent_and_comment_too_long(client, agents_hdrs):
     pid = r.json()["proposal"]["id"]
     headers = dict(agents_hdrs["muse-2"])
     headers["Idempotency-Key"] = "prop-rev-1"
+    body = {"dimensions": dims_for(9.6),
+            "comment": "Hook có nghịch lý rõ ngay câu đầu, nguồn có mốc thời gian, "
+                       "và đủ tư liệu thật để dựng trong 60 giây."}
     first = client.post(f"/api/v1/muse-proposals/{pid}/reviews", headers=headers,
-                        json={"dimensions": dims_for(9.6)})
+                        json=body)
     assert first.status_code == 201, first.text
     replay = client.post(f"/api/v1/muse-proposals/{pid}/reviews", headers=headers,
-                         json={"dimensions": dims_for(9.6)})
+                         json=body)
     assert replay.status_code == 200, replay.text
     assert replay.json().get("idempotent_replay") is True
 
@@ -619,10 +662,45 @@ def test_dimensions_validation_and_server_sum(client, agents_hdrs):
     # server TỰ tính: trục chỉ đạt 9.0 → dù client "muốn" cao cũng fail
     nine = client.post(f"/api/v1/muse-proposals/{pid}/reviews",
                        headers=agents_hdrs["muse-2"],
-                       json={"dimensions": dims_for(9.0)})
+                       json={"dimensions": dims_for(9.0),
+                             "comment": "Chủ đề đúng tệp nhưng tư liệu ảnh quá ít, "
+                                        "phần lớn phải dựng đồ hoạ nên feasibility thấp."})
     assert nine.status_code == 201, nine.text
     assert nine.json()["reviews"][0]["score"] == pytest.approx(9.0)
     assert nine.json()["reviews"][0]["verdict"] == "fail"
+
+
+def test_hook_floor_forces_fail_regardless_of_total(client, agents_hdrs):
+    """Tổng đạt ngưỡng nhưng hook dưới sàn 2,5 → vẫn fail.
+
+    Đây là lỗ hổng chính của rubric cũ: verdict chỉ so tổng, nên hook yếu vẫn
+    pass nếu ba trục kia max. Hook là trục duy nhất nói về việc người xem có bấm.
+    Dùng mode long (ngưỡng 9,0) để dựng được ca "tổng đạt mà hook vẫn dưới sàn":
+    2,4 + 3 + 2 + 2 = 9,4 ≥ 9,0.
+    """
+    r2 = client.post("/api/v1/muse-proposals", headers=agents_hdrs["muse-1"],
+                     json={
+                         "title": "Đề xuất hook yếu nhưng tổng cao",
+                         "hook": "Một câu chuyện về tàu vũ trụ.",
+                         "mode": "long_video", "lang": "en",
+                         "target_seconds": 720,
+                         "paradox": "Con tàu được thiết kế để không bao giờ quay về.",
+                         "key_numbers": [{"value": 1, "source": "NASA"},
+                                         {"value": 2, "source": "ESA"}],
+                         "visual_scenes": [{"scene": "bãi phóng"}, {"scene": "khoang lái"}],
+                         "source_url": "https://example.com/floor-long",
+                     })
+    assert r2.status_code == 201, r2.text
+    pid2 = r2.json()["proposal"]["id"]
+    res = client.post(f"/api/v1/muse-proposals/{pid2}/reviews",
+                      headers=agents_hdrs["muse-2"],
+                      json={"dimensions": {"paradox_hook": 2.4, "visualizability": 3,
+                                           "data_richness": 2, "evergreen_appeal": 2},
+                            "comment": "Hook chỉ là chủ đề, không có nghịch lý trong câu "
+                                       "mở đầu; người đọc không có lý do bấm vào."})
+    assert res.status_code == 201, res.text
+    assert res.json()["reviews"][0]["score"] >= 9.0
+    assert res.json()["reviews"][0]["verdict"] == "fail", "sàn hook phải thắng tổng"
 
 
 # --------------------------------------------------------------------------
@@ -663,3 +741,114 @@ def test_convert_to_brief_consumes_queue(client, agents_hdrs):
     q = client.get("/api/v1/muse-proposals/queue/needs-script",
                    headers=agents_hdrs["owner"]).json()
     assert all(p["id"] != pid for p in q["queue"])
+
+
+# --------------------------------------------------------------------------
+# Gate đề tài 2026-12-13: sàn hook, comment bắt buộc, cooldown, hết hạn,
+# preflight guide, bằng chứng outlier
+# --------------------------------------------------------------------------
+def test_scout_cooldown_blocks_second_proposal(client, agents_hdrs, monkeypatch,
+                                               store_fixture):
+    """Một muse chỉ đẩy được 1 đề xuất / 20 phút (doc đã hứa, code cũ không có)."""
+    # Store dùng chung cả session: xoá đề xuất cũ của hai muse này để mốc thời
+    # gian không bị test trước làm nhiễu.
+    store_fixture.execute("DELETE FROM muse_proposals WHERE proposer IN ('muse-1','muse-3')")
+    monkeypatch.setenv("VIDEO_PROPOSAL_SCOUT_COOLDOWN_SEC", "1200")
+    first = _propose(client, agents_hdrs["muse-1"])
+    assert first.status_code == 201, first.text
+
+    second = _propose(client, agents_hdrs["muse-1"])
+    assert second.status_code == 429, second.text
+    assert second.json()["code"] == "scout_cooldown"
+
+    # muse khác không bị ảnh hưởng
+    other = _propose(client, agents_hdrs["muse-3"])
+    assert other.status_code == 201, other.text
+
+
+def test_comment_required_has_actionable_message(client, agents_hdrs):
+    r = _propose(client, agents_hdrs["muse-1"], source_url="https://example.com/nocmt")
+    pid = r.json()["proposal"]["id"]
+    res = client.post(f"/api/v1/muse-proposals/{pid}/reviews",
+                      headers=agents_hdrs["muse-2"],
+                      json={"dimensions": dims_for(9.7), "comment": "hay"})
+    assert res.status_code == 422, res.text
+    assert res.json()["code"] == "comment_required"
+    # thông báo phải nói rõ cần gì, không chỉ "invalid"
+    assert "chứng cứ" in res.json()["detail"].lower()
+
+
+def test_review_blocked_without_topic_rubric_ack(client, agents_hdrs, store_fixture):
+    """Chưa đọc guide chấm đề tài → 428, và chỉ chặn khâu đề tài."""
+    r = _propose(client, agents_hdrs["muse-1"], source_url="https://example.com/ack")
+    pid = r.json()["proposal"]["id"]
+    store_fixture.execute("DELETE FROM muse_preflight WHERE identity='muse-2'")
+
+    res = client.post(f"/api/v1/muse-proposals/{pid}/reviews",
+                      headers=agents_hdrs["muse-2"],
+                      json={"dimensions": dims_for(9.7),
+                            "comment": "Hook có nghịch lý rõ, nguồn có mốc thời gian, "
+                                       "đủ tư liệu thật để dựng."})
+    assert res.status_code == 428, res.text
+    assert res.json()["code"] == "topic_rubric_required"
+    assert "TOPIC_RUBRIC" in res.json()["detail"]
+
+    # next review cũng bị chặn
+    nxt = client.get("/api/v1/muse-proposals/next?mode=review",
+                     headers=agents_hdrs["muse-2"])
+    assert nxt.status_code == 428, nxt.text
+
+
+def test_expire_stale_covers_unreviewed_proposal(client, agents_hdrs, store_fixture):
+    """Đề xuất chưa chốt quá 2 tuần phải expire và thả signal về 'new'."""
+    from backend.app.main import proposals as proposals_svc
+    import time as _t
+
+    r = _propose(client, agents_hdrs["muse-1"], source_url="https://example.com/stale2")
+    pid = r.json()["proposal"]["id"]
+    old = _t.time() - 15 * 24 * 3600
+    # Hạn dựa trên COALESCE(updated_at, created_at) — mốc "còn sống", không phải
+    # ngày tạo. Đề xuất 15 ngày tuổi nhưng vừa được chấm thì KHÔNG được expire.
+    store_fixture.execute(
+        "UPDATE muse_proposals SET created_at=?, updated_at=?, claim_lease_until=NULL "
+        "WHERE id=?", (old, old, pid))
+
+    res = proposals_svc.expire_stale()
+    assert res["stale_expired"] >= 1
+
+    got = client.get(f"/api/v1/muse-proposals/{pid}",
+                     headers=agents_hdrs["muse-boss"]).json()
+    assert got["status"] == "expired"
+
+
+def test_review_payload_carries_outlier_evidence(client, agents_hdrs, store_fixture):
+    """Payload chấm phải kèm số liệu người xem thật từ signal gốc."""
+    import json as _json
+    import time as _t
+
+    sig = "sig_evidence_test"
+    # Dispatch chọn đề xuất cũ nhất chưa chấm, nên dọn hàng chờ để chắc chắn
+    # lượt `next` trả đúng đề xuất của test này (test này nằm cuối file).
+    store_fixture.execute(
+        "DELETE FROM muse_proposals WHERE status IN ('proposed','under_review')")
+    store_fixture.execute(
+        "INSERT INTO topic_signals (id,source_kind,source_name,title,title_norm,url,"
+        "summary,metrics_json,style_profile,status,created_at,updated_at,priority_score) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (sig, "youtube_channel", "test-channel", "How WiFi Actually Works",
+         "how wifi actually works", "https://example.com/wifi", None,
+         _json.dumps({"views": 631657, "channel_median_views": 78674,
+                      "outlier_ratio": 8.03, "is_outlier": True}),
+         "documentary", "new", _t.time(), _t.time(), 8.03),
+    )
+    r = _propose(client, agents_hdrs["muse-1"], source_url="https://example.com/wifi",
+                 signal_id=sig)
+    assert r.status_code == 201, r.text
+
+    nxt = client.get("/api/v1/muse-proposals/next?mode=review",
+                     headers=agents_hdrs["muse-2"]).json()
+    ev = nxt.get("evidence")
+    assert ev is not None, nxt
+    assert ev["outlier_ratio"] == 8.03
+    assert ev["is_outlier"] is True
+    assert ev["views"] == 631657
