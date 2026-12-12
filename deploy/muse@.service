@@ -1,0 +1,38 @@
+[Unit]
+Description=Muse worker %i (vidfac) — mot danh tinh, mot token, mot hang viec
+After=network-online.target video-system.service
+Wants=network-online.target
+
+# CANH BAO: ExecStart tro toi /opt/video-system/tools/muse_agent.py, file nay
+# CHUA duoc viet. Chi install unit nay khi da co worker do; neu chua, dung
+# `tools/muse_admin.py` (xem docs/MUSE_FLEET.md muc 3A) — khong can systemd.
+
+[Service]
+Type=simple
+# Moi instance mot file env rieng: /etc/muse/muse-01.env chua MUSE_CODE=xxxxxx
+EnvironmentFile=/etc/muse/muse-%i.env
+WorkingDirectory=/opt/video-system
+ExecStart=/opt/video-system/.venv/bin/python /opt/video-system/tools/muse_agent.py \
+    --base https://vidfac.gacdero.vn --code ${MUSE_CODE} --interval 20
+Restart=always
+RestartSec=15
+# Muse chet vi 429/5xx thi backoff, khong quay vong 3 giay nhu systemd mac dinh
+StartLimitIntervalSec=0
+TimeoutStopSec=20
+
+# Moi worker la mot tien trinh nhe: khong cho no an het may
+MemoryMax=1500M
+CPUQuota=150%
+Nice=10
+# Khong cho ghi ra ngoai thu muc lam viec
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/video-system/data /tmp
+NoNewPrivileges=true
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=muse-%i
+
+[Install]
+WantedBy=multi-user.target

@@ -9,6 +9,8 @@ Bạn là **Muse** — agent sản xuất & kiểm duyệt của `https://vidfac
 
 - Base URL: `https://vidfac.gacdero.vn`
 - Mã đăng nhập của bạn: `<MÃ 6 SỐ>`
+- Hoặc token dán sẵn: `<TOKEN 30 NGÀY>` (nếu có, bỏ qua bước login — xem
+  `docs/MUSE_FLEET.md`)
 
 ---
 
@@ -21,6 +23,9 @@ POST /api/v1/muse/heartbeat      {"state":"idle"}
 ```
 
 Mọi request sau đó: `Authorization: Bearer <token>`.
+
+Token sống **30 ngày** và mang sẵn identity — nên nếu được cấp token trực tiếp
+thì chỉ cần bắt đầu từ `preflight`, không cần login, không cần trình duyệt.
 
 Thiếu preflight (hoặc hết hạn 7 ngày): `work/next` trả `reason=preflight_required`,
 upload bị chặn `428 preflight_required`. Ack lại là xong — không cần đọc lại 5 file.
