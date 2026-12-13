@@ -68,3 +68,4 @@ test_shot*.jpg
 /demo_*/
 /.agents/
 /.workbuddy-ai/
+_secrets/
