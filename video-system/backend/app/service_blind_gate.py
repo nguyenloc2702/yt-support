@@ -87,13 +87,26 @@ ANIMATION_CLAUSE = (
     "(Ken Burns) hoặc chủ thể đứng yên hoàn toàn → hard_fail = true, craft = 0, tổng 0. "
     "Evidence bắt buộc nêu rõ chủ thể đã dịch chuyển/biến đổi gì từ đầu tới cuối clip."
 )
-# Watermark là lỗi TUYỆT ĐỐI: asset có watermark/logo cháy sẵn thì không dùng
-# được, không phải chuyện trừ điểm. Đây là lỗ đã để lọt 82 clip mang "© StickSto"
-# vào bản cuối vì thang chấm không hề có mục này.
+# Watermark lạ là lỗi TUYỆT ĐỐI: asset có watermark cháy sẵn thì không dùng được,
+# không phải chuyện trừ điểm.
+#
+# LƯU Ý cho người sửa sau: watermark "@StickSto" trên bản cuối là CỐ Ý — nó do
+# `service_assembler` đóng vào lúc ráp (moving anti-theft watermark, xem
+# RENDER_SPEC.watermark). Nó KHÔNG nằm trong clip nguồn. Luật dưới đây chỉ để bắt
+# watermark do nhà cung cấp sinh ảnh/clip đóng vào asset, không phải để bắt
+# watermark của kênh mình.
+#
+# Cấm "logo" nói chung là SAI: video về NASA thì tên lửa có logo NASA, video về
+# WeWork thì mặt tiền có biển hiệu — đó là chi tiết thật của chủ thể, cấm là bỏ
+# mất tư liệu đúng. Chỉ cấm nhãn hiệu của BÊN BÁN ẢNH/CLIP.
 WATERMARK_CLAUSE = (
-    "BẮT BUỘC SOI WATERMARK/LOGO: nếu khung hình có watermark, logo kênh, "
-    "chữ ký ©, @handle, tên kênh, hoặc bất kỳ nhãn hiệu nào cháy sẵn trong "
-    "clip/ảnh (kể cả watermark mờ ở góc) → hard_fail = true, và "
+    "SOI WATERMARK CỦA NHÀ CUNG CẤP ẢNH/CLIP (không phải logo của chủ thể): "
+    "nếu khung hình có watermark mờ ở góc, chữ ký ©, @handle, tên kênh, hoặc "
+    "dấu của kho ảnh/stock/công cụ AI cháy sẵn trong asset → hard_fail = true, "
+    "và ghi rõ nó ở đâu. KHÔNG tính là lỗi: logo/tên của chủ thể thật trong "
+    "khung (logo NASA trên tên lửa, biển hiệu công ty, nhãn trên thiết bị) — "
+    "đó là chi tiết thật, phải giữ. Cũng không tính watermark của kênh mình "
+    "(@StickSto) vì nó được đóng vào bản cuối lúc ráp, không nằm trong asset. "
     "`hard_fail_reason` PHẢI bắt đầu bằng `WATERMARK:`. Asset có watermark là "
     "KHÔNG dùng được, bất kể các chiều điểm khác cao đến đâu."
 )
@@ -353,8 +366,8 @@ def _blind_payload(row: dict[str, Any], store: Any = None) -> dict[str, Any]:
     if row["artifact_kind"] == "keyframe":
         payload["watermark_clause"] = WATERMARK_CLAUSE
         mn = list(payload["must_not_show"])
-        if not any("watermark" in str(x).lower() or "logo" in str(x).lower() for x in mn):
-            mn.extend(["watermark", "logo"])
+        if not any("watermark" in str(x).lower() for x in mn):
+            mn.extend(["watermark"])
             payload["must_not_show"] = mn
     if row["artifact_kind"] == "clip":
         payload["animation_clause"] = ANIMATION_CLAUSE
@@ -363,8 +376,8 @@ def _blind_payload(row: dict[str, Any], store: Any = None) -> dict[str, Any]:
         # chọn. Task do pipeline tạo không truyền must_not_show nên danh sách
         # rỗng; thêm mặc định để judge nào cũng được nhắc soi watermark.
         mn = list(payload["must_not_show"])
-        if not any("watermark" in str(x).lower() or "logo" in str(x).lower() for x in mn):
-            mn.extend(["watermark", "logo"])
+        if not any("watermark" in str(x).lower() for x in mn):
+            mn.extend(["watermark"])
             payload["must_not_show"] = mn
         if store is not None:
             try:

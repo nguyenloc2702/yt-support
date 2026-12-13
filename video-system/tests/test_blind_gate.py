@@ -632,7 +632,10 @@ def test_clip_gate_payload_requires_watermark_and_watermark_hard_fails(store):
     payload = bg.next_task(store, "muse-77")["task"]
     assert "watermark_clause" in payload
     assert any("watermark" in str(x).lower() for x in payload["must_not_show"])
-    assert any("logo" in str(x).lower() for x in payload["must_not_show"])
+    assert any("watermark" in str(x).lower() for x in payload["must_not_show"])
+    # KHÔNG được cấm "logo" nói chung: video về NASA thì tên lửa có logo NASA,
+    # đó là chi tiết thật của chủ thể. Chỉ cấm watermark của bên bán asset.
+    assert not any(str(x).strip().lower() == "logo" for x in payload["must_not_show"])
 
     body = _score(99)  # tổng 99 — nếu không hard-fail thì đã pass
     body.update({
