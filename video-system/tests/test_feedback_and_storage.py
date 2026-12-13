@@ -41,15 +41,16 @@ def test_agent_guide_endpoint_and_files(client, read_key):
 
     # 3. File existence — MỘT guide chuẩn duy nhất (chốt 3 bên 2026-11-21:
     #    root guide v2.3 stale đã bị xóa, guide server là nguồn duy nhất).
-    guide_sys = Path(r"C:\app\work\video-system\AGENT_API_GUIDE.md")
-    assert guide_sys.exists()
-    assert guide_sys.stat().st_size > 5000
-
-    guide_repo = Path(r"C:\app\work\support-video-edit\video-system\AGENT_API_GUIDE.md")
+    #
+    # Đường dẫn tính từ vị trí file test, KHÔNG hardcode "C:\app\work\...":
+    # bản cũ hardcode ổ C: nên trên CI (Linux) nó không bao giờ đúng và test
+    # này chưa từng chạy được ở đó.
+    repo_sys = Path(__file__).resolve().parents[1]  # .../video-system
+    guide_repo = repo_sys / "AGENT_API_GUIDE.md"
     assert guide_repo.exists(), "canonical guide phải nằm trong repo video-system/"
     assert guide_repo.stat().st_size > 5000
 
-    stale_root = Path(r"C:\app\work\support-video-edit\AGENT_API_GUIDE.md")
+    stale_root = repo_sys.parent / "AGENT_API_GUIDE.md"
     assert not stale_root.exists(), "root guide v2.3 phải đã bị xóa (chỉ còn 1 guide chuẩn)"
 
 
