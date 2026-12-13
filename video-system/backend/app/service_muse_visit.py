@@ -358,3 +358,42 @@ def snapshot(store, caller: str, t: float | None = None) -> dict[str, Any]:
         "holdings": holdings,
         "buffer_full": work["buffer_full"],
     }
+
+
+# Bảng + điều kiện nhả, khớp đúng bộ bảng mà `_holdings` đếm. Danh sách viết
+# cứng (không nhận tên bảng từ ngoài): tên bảng đi thẳng vào SQL.
+_RELEASE_TARGETS: tuple[tuple[str, str, str], ...] = (
+    ("topic_signals", "AND status='new'", "signals"),
+    ("script_factory_jobs", "", "factory_jobs"),
+    ("shadow_prompt_tasks", "", "shadow_tasks"),
+)
+
+
+def release_held(store, caller: str) -> dict[str, int]:
+    """Trả lại mọi việc `caller` đang giữ NGOÀI bảng `shots`.
+
+    Vì sao cần: `board.release_claims_for_actor` chỉ nhả claim trong `shots`.
+    Một con bỏ việc giữa chừng vẫn ghim signal / factory job tới hết lease, và
+    không có cửa nào để trả sớm.
+
+    Vì sao KHÔNG gọi hàm này ở `state=idle`: đo trên prod 2026-12-13, `muse-05`
+    gửi heartbeat `idle` **4 giây sau khi vừa nhận việc** — `idle` là keepalive
+    với agent đó, không phải "tôi đã xong". Nhả ở `idle` là giật việc khỏi tay
+    con đang làm. Chỉ nhả khi `blocked` hoặc `release=true`.
+
+    Bảng chưa tồn tại (DB cũ) thì bỏ qua, giống `_safe_one`: heartbeat không
+    được 500 vì một module khác chưa tạo bảng.
+    """
+    out: dict[str, int] = {}
+    for table, extra, key in _RELEASE_TARGETS:
+        try:
+            changed = store.execute(
+                f"UPDATE {table} SET claimed_by=NULL, claim_lease_until=NULL "
+                f"WHERE claimed_by=? {extra}",
+                (caller,),
+            )
+            out[key] = int(changed or 0)
+        except Exception:  # noqa: BLE001
+            out[key] = 0
+    out["total"] = out["signals"] + out["factory_jobs"] + out["shadow_tasks"]
+    return out

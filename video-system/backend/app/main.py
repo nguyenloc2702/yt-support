@@ -2387,11 +2387,25 @@ async def post_muse_heartbeat(request: Request):
             released_claims = board.release_claims_for_actor(caller)
         except Exception:  # noqa: BLE001 — heartbeat không được phép fail vì dọn claim
             logger.warning("release_claims_for_actor failed for %s", caller, exc_info=True)
+    # Claim ngoài bảng `shots` (signal / factory job / shadow prompt) KHÔNG được
+    # nhả theo `idle`: đo trên prod 2026-12-13, muse-05 gửi heartbeat `idle`
+    # **4 giây sau khi vừa nhận việc** — với agent đó `idle` là keepalive, không
+    # phải "tôi đã xong". Nhả ở `idle` là giật việc khỏi tay con đang làm.
+    # Chỉ nhả khi tín hiệu tường minh: `blocked` (tự khai đang kẹt) hoặc
+    # `release: true` (chủ động trả việc).
+    released_work = None
+    if result.get("state") == "blocked" or payload.get("release"):
+        try:
+            released_work = muse_visit.release_held(store, caller)
+        except Exception:  # noqa: BLE001 — heartbeat không được phép fail vì dọn claim
+            logger.warning("release_held failed for %s", caller, exc_info=True)
     # Heartbeat KHÔNG bị rate-limit chặn (chặn = mất tín hiệu sống), chỉ đếm.
     _rate_record(caller, "heartbeat")
     out = {"ok": True, **result}
     if released_claims is not None:
         out["released_claims"] = released_claims
+    if released_work is not None:
+        out["released_work"] = released_work
     return out
 
 
