@@ -217,6 +217,24 @@ không phải của một lần ghé xem — nếu không, con đang làm dở m
 việc giữa tay. Khi không truyền `state`, worker tự suy: đang giữ việc →
 `working`, không giữ → `idle`.
 
+## 9b. Trả việc: `blocked` hoặc `release=true` — KHÔNG phải `idle`
+
+`visit` không nhả claim. Muốn trả việc sớm thay vì đợi hết lease:
+
+```bash
+POST /api/v1/muse/heartbeat   {"state":"blocked","note":"kẹt chỗ nào"}
+POST /api/v1/muse/heartbeat   {"state":"idle","release":true}
+```
+
+Response có `released_work: {signals, factory_jobs, shadow_tasks, total}`.
+Claim trong bảng `shots` vẫn do `released_claims` lo như trước.
+
+**Vì sao `idle` không nhả signal**: đo trên prod 2026-12-13, `muse-05` gửi
+heartbeat `idle` **4 giây sau khi vừa nhận việc**. Với agent đó `idle` là
+keepalive, không phải "tôi đã xong". Nhả ở `idle` là giật việc khỏi tay con
+đang làm — đúng thứ tệ hơn cái nó định sửa. Có test chống hồi quy riêng cho
+chuyện này (`tests/test_muse_release.py::test_idle_does_NOT_release_signal`).
+
 ## 10. Đội hình: số muse theo HÀNG ĐỢI, không theo số mã đã tạo
 
 Lỗi cũ là tạo 54 mã rồi đi tìm 54 việc. Đúng ra phải ngược lại.
