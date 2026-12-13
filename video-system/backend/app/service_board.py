@@ -9,6 +9,7 @@ from typing import Any
 
 from . import new_id, now, service_flags
 from . import service_contract as contract
+from . import service_lease
 from .service_items import ItemService
 from . import service_cast as cast
 from . import service_blind_gate as blind_gate
@@ -991,6 +992,18 @@ class BoardService:
             t_now = now()
             lease_until = t_now + review_claim_lease_sec()
             for s in reviewable:
+                # Xem service_lease: lease cấp một lần, poll lại không đẩy hạn ra.
+                held = service_lease.held_lease(
+                    self.store, "shots", s["id"],
+                    "review_claimed_by", "review_claim_lease_until", caller, t_now)
+                if held is not None:
+                    return {
+                        "shot": self._format_shot(
+                            s, caller=caller, privileged=privileged
+                        ),
+                        "reason": "waiting_review",
+                        "claim_lease_until": held,
+                    }
                 claimed = self.store.cas_update(
                     "UPDATE shots SET review_claimed_by=?, review_claim_lease_until=? "
                     "WHERE id=? AND video_hash IS NOT NULL "
@@ -1578,6 +1591,13 @@ class BoardService:
     def _try_keyframe_claim(self, shot: dict, caller: str) -> float | None:
         """CAS giữ chỗ việc VẼ / DUYỆT keyframe."""
         t = now()
+        # Đang giữ lease sống thì trả lại y nguyên hạn cũ, không gia hạn: poll
+        # không phải là gia hạn (xem service_lease).
+        held = service_lease.held_lease(
+            self.store, "shots", shot["id"],
+            "keyframe_claimed_by", "keyframe_claim_lease_until", caller, t)
+        if held is not None:
+            return held
         lease = t + keyframe_claim_lease_sec()
         claimed = self.store.cas_update(
             "UPDATE shots SET keyframe_claimed_by=?, keyframe_claim_lease_until=? "
@@ -1596,6 +1616,12 @@ class BoardService:
         cả 50 nhận đúng một shot — 49 đứa ăn 409 và phí một lượt gọi.
         """
         t = now()
+        # Xem service_lease: lease cấp một lần, poll lại không đẩy hạn ra.
+        held = service_lease.held_lease(
+            self.store, "shots", shot["id"],
+            "review_claimed_by", "review_claim_lease_until", caller, t)
+        if held is not None:
+            return held
         lease = t + review_claim_lease_sec()
         claimed = self.store.cas_update(
             "UPDATE shots SET review_claimed_by=?, review_claim_lease_until=? "
@@ -1611,6 +1637,12 @@ class BoardService:
     def _try_gen_claim(self, shot: dict, caller: str) -> float | None:
         """CAS giữ chỗ. Trả lease mới, hoặc None nếu người khác vừa thắng."""
         t = now()
+        # Xem service_lease: lease cấp một lần, poll lại không đẩy hạn ra.
+        held = service_lease.held_lease(
+            self.store, "shots", shot["id"],
+            "claimed_by", "claim_lease_until", caller, t)
+        if held is not None:
+            return held
         lease = t + gen_claim_lease_sec()
         claimed = self.store.cas_update(
             "UPDATE shots SET claimed_by=?, claim_lease_until=?, updated_at=? "
