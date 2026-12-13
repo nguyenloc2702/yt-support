@@ -130,21 +130,36 @@ _DATE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Style Lock v3 — Stick-Hero in Epic Cinematic World (shared prefix of every shot prompt)
-_STYLE_LOCK = (
-    "STYLE LOCKED: Hybrid cinematic editorial illustration (Stick-Hero in Epic Cinematic World), 16:9. "
-    "Environment: ultra-detailed, atmospheric semi-realistic 3D cinematic world with dramatic volumetric "
-    "lighting, realistic materials and shallow depth of field. "
-    "Characters: clean minimalist 2D stick figures (smooth peach round head, bold dark outline, small dot "
-    "eyes, thin single-line stick limbs) keeping only 2-3 signature traits (hairstyle, jacket/suit colour, "
-    "glasses); crowd characters use plain white round heads with repeated grey oval bodies. "
-    "Integration law: characters receive subtle ambient rim-lighting and cast soft grounded shadows so they "
-    "feel naturally inside the epic world, never flat pasted stickers. "
-    "Clean, uncluttered bottom 20% of the frame reserved for subtitles."
+# Luật bố cục dùng chung — KHÔNG mô tả chất liệu/nhân vật. Phần đó do style_block
+# của profile quyết định (`service_contract.style_block`), vì `submit_prompt_draft`
+# bắt `visual_prompt` phải bắt đầu NGUYÊN VĂN bằng style_block. Bản cũ hardcode
+# "STYLE LOCKED: Hybrid cinematic editorial illustration (Stick-Hero ...)" trong
+# khi style_block của profile lại là "Stylized 3D animated film still ... NOT
+# stick figure" — hai luật ngược nhau, và prompt sinh ra bị muse từ chối
+# (`style_block_missing`) nên buộc phải viết lại đầu prompt. Đó là nguồn của
+# "4 visual style trong một video".
+_COMPOSITION_LAW = (
+    "Composition law: keep the bottom 20% of the frame clean and uncluttered for subtitles; "
+    "characters receive subtle ambient rim-lighting and cast soft grounded shadows so they feel "
+    "naturally inside the world, never flat pasted stickers."
 )
+
+
+def _canonical_style_block(style_lock_version: str | None = None) -> str:
+    """Style block của profile — đúng chuỗi mà `submit_prompt_draft` đòi."""
+    try:
+        from ..service_contract import style_block as _sb
+
+        block = _sb(style_lock_version).strip()
+    except Exception:  # noqa: BLE001 — không để lỗi cấu hình làm chết script
+        block = ""
+    return block or (
+        "Stylized 3D animated film still, feature-quality render, cinematic wide 16:9, "
+        "no text, no letters, no numbers, no watermark."
+    )
 _NEGATIVE = (
     "Negative: flat empty white-void background, childish crayon doodle texture, distorted hands with "
-    "fingers, photorealistic human anatomy on stick characters, ANY text, letters, numerals, labels, "
+    "fingers, broken human anatomy, ANY text, letters, numerals, labels, "
     "signage, subtitles or watermark anywhere in the frame, cluttered HUD chaos, crowded bottom subtitle "
     "zone, fast shaky camera, morphing faces, extra limbs."
 )
@@ -834,7 +849,7 @@ def build_visual_prompt(shot: dict[str, Any], index: int, total: int) -> str:
         if mechanism else ""
     )
 
-    blocks = [_STYLE_LOCK]
+    blocks = [f"{_canonical_style_block()} {_COMPOSITION_LAW}"]
 
     if st == "diagram":
         blocks.append(
@@ -861,8 +876,8 @@ def build_visual_prompt(shot: dict[str, Any], index: int, total: int) -> str:
     elif st == "crowd":
         blocks.append(
             f"Crowd/meeting shot: {brief}. "
-            "Composition: 3 layers — foreground elements cut off by the frame edge, the peach-skin main "
-            "character midground as the ONLY detailed figure, a repeating array of plain white-faced crowd "
+            "Composition: 3 layers — foreground elements cut off by the frame edge, the main "
+            "character midground as the ONLY detailed figure, a repeating array of plainer background "
             f"characters fading into the background. Accent colour {accent} reserved for one focal object. "
             "Camera: slow lateral truck from left to right; the main character turns and changes expression "
             "while the crowd sways slightly. "

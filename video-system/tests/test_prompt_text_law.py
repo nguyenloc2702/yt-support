@@ -160,3 +160,31 @@ def test_mechanism_accepts_arrow_strings_and_drops_thin_steps():
 def test_mechanism_is_capped_at_three_steps():
     steps = gen._normalize_mechanism([f"step number {i} happens here" for i in range(6)])
     assert len(steps) == 3
+
+
+@pytest.mark.parametrize("shot_type", _SHOT_TYPES)
+def test_prompt_starts_with_the_profile_style_block(shot_type):
+    """`submit_prompt_draft` rejects any visual_prompt not starting with it.
+
+    The generator used to hardcode "STYLE LOCKED: Hybrid cinematic editorial
+    illustration (Stick-Hero ...)" while the profile's style_block says
+    "Stylized 3D animated film still ... NOT stick figure". A muse could only
+    submit by rewriting the head of every prompt — that is how one video ended
+    up with four visual styles.
+    """
+    from backend.app.config import resolve_style_profile
+
+    shot = {"shot_type": shot_type, "beat_type": "hook", "narration": "x",
+            "visual_brief": "a hatch opens"}
+    prompt = gen.build_visual_prompt(shot, 1, 10)
+    prefix = " ".join(resolve_style_profile(None)["style_block"].split())
+    assert prompt.startswith(prefix), prompt[:120]
+
+
+def test_prompt_does_not_contradict_the_style_block():
+    shot = {"shot_type": "scene", "beat_type": "hook", "narration": "x",
+            "visual_brief": "a hatch opens"}
+    low = gen.build_visual_prompt(shot, 1, 10).lower()
+    # the profile forbids stick figures; the prompt must not ask for them
+    assert "stick figure" in low  # only inside "NOT stick figure"
+    assert "stick figures (" not in low and "stick characters" not in low
