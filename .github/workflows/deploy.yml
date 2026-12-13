@@ -36,8 +36,20 @@ jobs:
         # toàn bộ suite backend chưa từng được gate. Hậu quả thật: 5 regression
         # (preflight, guard keyframe, luật comment) lọt qua CI ngày 2026-12-13 và
         # chỉ lộ ra khi chạy tay. Phải chạy cả hai.
+        #
+        # Phát lại tên test fail bằng `::error::` để nó thành ANNOTATION — đọc
+        # được qua API kể cả khi không có quyền tải log job.
         working-directory: video-system
-        run: pytest -q --tb=short
+        run: |
+          set +e
+          python -m pytest -q --tb=line 2>&1 | tee /tmp/vs.txt
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            grep -E "^(FAILED|ERROR)" /tmp/vs.txt | head -25 | while IFS= read -r line; do
+              echo "::error title=pytest::$line"
+            done
+          fi
+          exit "$rc"
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v4
