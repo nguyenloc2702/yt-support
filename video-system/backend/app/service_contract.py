@@ -144,14 +144,37 @@ def _tail_after_style(command: str, style_lock_version: str | None = None) -> st
 # --------------------------------------------------------------------------- #
 
 def references_for_shot(store, item_id: str, shot_index: int) -> list[dict[str, Any]]:
+    """Ảnh thật của shot, kể cả khi chúng được gắn vào shot ĐẦU của nhóm.
+
+    Bộ thu ảnh gom 5 shot thành một nhóm và chỉ ghi ảnh vào `shot_index` của
+    shot đầu (`reference_image_collector.py`), nhưng đánh dấu cả nhóm trong
+    `covered_shot_indexes`. Lọc thuần `shot_index = ?` khiến 4/5 số shot không
+    bao giờ thấy ảnh của chính nhóm mình — 45/82 shot của một item thật rơi vào
+    cảnh này và sinh ra 41 hard-fail "Missing must_show".
+
+    Đối chiếu thành viên trong Python, không dùng SQL `LIKE`: `LIKE '%1%'` sẽ
+    cho shot 1 khớp cả 10, 11, 21…
+    """
     rows = store.query(
-        "SELECT seq_num,name,filename,note,license,author,source_url,license_url "
-        "FROM todo_images WHERE item_id=? AND kind='reference' AND shot_index=? "
-        "ORDER BY seq_num",
-        (item_id, int(shot_index)),
+        "SELECT seq_num,name,filename,note,license,author,source_url,license_url,"
+        "shot_index,covered_shot_indexes "
+        "FROM todo_images WHERE item_id=? AND kind='reference' ORDER BY seq_num",
+        (item_id,),
     )
+    want = int(shot_index)
     out: list[dict[str, Any]] = []
     for r in rows:
+        raw_cov = r.get("covered_shot_indexes")
+        covered: list[int] = []
+        if raw_cov:
+            try:
+                covered = [int(x) for x in json.loads(raw_cov)]
+            except (TypeError, ValueError):
+                covered = []
+        row_shot = r.get("shot_index")
+        row_shot = int(row_shot) if row_shot is not None else None
+        if row_shot != want and want not in covered:
+            continue
         seq = int(r["seq_num"])
         raw = str(r.get("name") or r.get("filename") or "")
         label = raw.rsplit(".", 1)[0].replace("_", " ").strip()

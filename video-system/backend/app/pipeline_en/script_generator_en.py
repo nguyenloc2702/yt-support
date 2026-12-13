@@ -123,8 +123,9 @@ _STYLE_LOCK = (
 )
 _NEGATIVE = (
     "Negative: flat empty white-void background, childish crayon doodle texture, distorted hands with "
-    "fingers, photorealistic human anatomy on stick characters, garbled or unreadable text, cluttered HUD "
-    "chaos, crowded bottom subtitle zone, fast shaky camera, morphing faces, extra limbs."
+    "fingers, photorealistic human anatomy on stick characters, ANY text, letters, numerals, labels, "
+    "signage, subtitles or watermark anywhere in the frame, cluttered HUD chaos, crowded bottom subtitle "
+    "zone, fast shaky camera, morphing faces, extra limbs."
 )
 _ACCENTS = ("crimson red", "glowing amber", "electric cyan")
 _SCENE_CAMERAS = ("slow continuous push-in", "gentle orbital pan", "slow tilt down")
@@ -365,9 +366,10 @@ Retention laws — ALL mandatory, violating any one ruins the video:
 10. shot_type must be one of: scene (places & action), quote (someone speaks / a line lands), crowd (meetings, many people), diagram (numbers, charts, comparisons). Map: number->diagram, dialog->quote or crowd, reveal/callback->scene.
 11. visual_brief: one concrete sentence — WHERE the scene happens, WHO does WHAT, WHICH PROPS are visible (calendar, sign, stamp, screen, machine). Be literal: the keyframe is generated from this sentence.
 12. The last shot of the final chapter: answer the hook question, then end with a direct question aimed at the viewer (beat_type "cta").
+13. NUMBER DENSITY: aim for 3-6 spoken numerals per minute (roughly 1-2 per 12-18s shot). Every spoken number must ALSO be listed in that shot's `key_numbers` array — {"value": "13", "unit": "YEARS", "source": "<where the fact came from>", "anchor_word": "thirteen"} — so the overlay layer renders it and the image itself stays text-free.
 
 Return ONLY valid JSON:
-{{"shots": [{{"index": 1, "chapter": 1, "beat_type": "hook", "voice": "narrator", "narration": "...", "on_screen_text": "$80 BILLION", "on_screen_type": "big_number", "shot_type": "diagram", "visual_brief": "..."}}, ...]}}"""
+{{"shots": [{{"index": 1, "chapter": 1, "beat_type": "hook", "voice": "narrator", "narration": "...", "on_screen_text": "$80 BILLION", "on_screen_type": "big_number", "shot_type": "diagram", "visual_brief": "...", "key_numbers": [{{"value": "80", "unit": "BILLION DOLLARS", "source": "source material", "anchor_word": "eighty billion"}}]}}, ...]}}"""
 
 
 def _chapter_batches(plan: dict[str, Any], target_shots: int) -> list[list[dict[str, Any]]] | None:
@@ -490,6 +492,38 @@ def _infer_on_screen(narration: str) -> tuple[str | None, str | None]:
     return None, None
 
 
+def _normalize_key_numbers(raw: Any) -> list[dict[str, Any]]:
+    """Optional per-shot `key_numbers` — survives into the script JSON asset.
+
+    Shape: [{"value": "13", "unit": "YEARS", "source": "...", "anchor_word": "thirteen"}].
+    Not required: the writer may omit it; a missing list normalises to [].
+    """
+    out: list[dict[str, Any]] = []
+    if not isinstance(raw, list):
+        return out
+    for kn in raw:
+        if not isinstance(kn, dict):
+            continue
+        value = str(kn.get("value") or "").strip()
+        anchor = str(kn.get("anchor_word") or "").strip()
+        if not value and not anchor:
+            continue
+        out.append({
+            "value": value,
+            "unit": str(kn.get("unit") or "").strip().upper(),
+            "source": str(kn.get("source") or "").strip(),
+            "anchor_word": anchor,
+        })
+    return out
+
+
+def _attach_callout(shot: dict[str, Any]) -> dict[str, Any]:
+    """Attach the deterministic overlay spec so text never enters the image."""
+    from ..service_overlays import build_callout_spec
+    shot["callout_spec"] = build_callout_spec(shot)
+    return shot
+
+
 def _normalize_llm_shot(s: dict[str, Any], pos: int, total: int) -> dict[str, Any] | None:
     narr = normalize_english_text(str(s.get("narration") or s.get("text") or ""))
     if not narr:
@@ -522,7 +556,7 @@ def _normalize_llm_shot(s: dict[str, Any], pos: int, total: int) -> dict[str, An
         chapter = int(chapter_raw) if chapter_raw is not None else None
     except (TypeError, ValueError):
         chapter = None
-    return {
+    return _attach_callout({
         "index": pos,
         "shot_type": shot_type,
         "narration": narr,
@@ -533,7 +567,8 @@ def _normalize_llm_shot(s: dict[str, Any], pos: int, total: int) -> dict[str, An
         "on_screen_text": ost,
         "on_screen_type": ost_type,
         "visual_brief": brief,
-    }
+        "key_numbers": _normalize_key_numbers(s.get("key_numbers")),
+    })
 
 
 def normalize_llm_shots(raw_shots: list[Any]) -> list[dict[str, Any]]:
@@ -652,7 +687,12 @@ def _brief_from_narration(narration: str) -> str:
 
 
 def _bubble_text(shot: dict[str, Any]) -> str:
-    """Pick the punchiest readable line for a speech-bubble shot (first sentence wins)."""
+    """Pick the punchiest readable line for a speech-bubble shot (first sentence wins).
+
+    Deprecated: the image prompt no longer draws this line (text law — the
+    overlay layer renders it). Kept because the muse/QA tooling still asks for
+    "the line that would go in the bubble" when writing `on_screen_text`.
+    """
     ost = shot.get("on_screen_text")
     if ost:
         return str(ost)
@@ -672,10 +712,14 @@ def build_visual_prompt(shot: dict[str, Any], index: int, total: int) -> str:
     st = str(shot.get("shot_type") or "scene").lower()
     beat = str(shot.get("beat_type") or "story").lower()
     brief = str(shot.get("visual_brief") or "").strip() or _brief_from_narration(str(shot.get("narration") or ""))
-    ost = shot.get("on_screen_text")
     accent = _ACCENTS[(index - 1) % len(_ACCENTS)]
     camera = _SCENE_CAMERAS[(index - 1) % len(_SCENE_CAMERAS)]
-    ost_line = f' with large on-screen text "{ost}"' if ost else ""
+    # Chữ/số KHÔNG bao giờ vào ảnh: mọi con số do overlay vẽ sau (`callout_spec`).
+    # Prompt chỉ tả CƠ CHẾ nhìn thấy được, không tả con số.
+    no_text = (
+        "TEXT LAW: the frame contains NO text, NO letters, NO numerals, NO labels, "
+        "NO signage and NO watermarks — all wording and numbers are added later by the overlay layer."
+    )
 
     blocks = [_STYLE_LOCK]
 
@@ -684,17 +728,21 @@ def build_visual_prompt(shot: dict[str, Any], index: int, total: int) -> str:
             f"Diagram shot: {brief}. "
             "Layout: two flat bands split by a thick black horizontal line, reading left to right; "
             "oversized objects drawn with silhouette-first, only 3-4 details inside; "
-            f'a large crimson handwritten "{ost or "KEY NUMBER"}" is the single focal accent{ost_line}. '
-            "Camera: static camera; numbers count up, bars grow, a red stamp slams down; final frame holds still so the number can be read."
+            f"one {accent} focal object carries the meaning through SHAPE and POSITION, not through writing. "
+            "Camera: slow continuous push-in; the focal object physically performs the change — "
+            "bars rise, a needle sweeps, a stamp descends — and the last third settles while the motion "
+            "continues underneath. "
+            f"{no_text}"
         )
     elif st == "quote":
-        quoted = _bubble_text(shot)
         blocks.append(
             f"Quote/dialogue shot: {brief}. "
-            f'The line "{quoted}" appears as a large white cloud speech/thought bubble with a thick black outline '
-            "(or handwritten caption) — the text is the FIRST focal point, the speaker's face is the second. "
+            "The line is carried by the speaker's EXPRESSION and body language — the face and posture are the "
+            "first focal point, the environment the second. A clean empty speech or thought bubble shape may "
+            "outline the space where the words will later be drawn, but it stays completely blank inside. "
             "Any crowd keeps flat unchanged expressions. "
-            "Camera: static camera; the words appear gradually, final frame holds still so the line can be read."
+            "Camera: slow gentle orbital drift around the speaker, settling at the end. "
+            f"{no_text}"
         )
     elif st == "crowd":
         blocks.append(
@@ -702,7 +750,9 @@ def build_visual_prompt(shot: dict[str, Any], index: int, total: int) -> str:
             "Composition: 3 layers — foreground elements cut off by the frame edge, the peach-skin main "
             "character midground as the ONLY detailed figure, a repeating array of plain white-faced crowd "
             f"characters fading into the background. Accent colour {accent} reserved for one focal object. "
-            "Camera: static camera; the main character changes expression slightly, the crowd stays nearly still."
+            "Camera: slow lateral truck from left to right; the main character turns and changes expression "
+            "while the crowd sways slightly. "
+            f"{no_text}"
         )
     else:
         mood = {
@@ -715,9 +765,10 @@ def build_visual_prompt(shot: dict[str, Any], index: int, total: int) -> str:
             f"Scene shot: {brief}. "
             "Composition: 3 layers — a large foreground element cut off by the frame edge, the main "
             "character midground performing the action, a repeating array of objects fading in the background. "
-            f"Accent colour {accent} reserved only for the focal object or number{ost_line}. "
+            f"Accent colour {accent} reserved only for the focal object. "
             f"Mood: {mood}. "
-            f"Camera: {camera}, one continuous smooth movement, one clear focal point first, second point second."
+            f"Camera: {camera}, one continuous smooth movement, one clear focal point first, second point second. "
+            f"{no_text}"
         )
 
     blocks.append(_NEGATIVE)
@@ -802,9 +853,11 @@ def split_script_text_into_shots(
             "on_screen_text": ost,
             "on_screen_type": ost_type or ("none" if ost is None else ost_type),
             "visual_brief": "",
+            "key_numbers": [],
         }
         prompt = vprompt or build_visual_prompt(shot, idx, total)
         shot["visual_prompt"] = prompt
+        _attach_callout(shot)
         shots.append(shot)
     return shots
 

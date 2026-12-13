@@ -154,6 +154,31 @@ def narration_needs_callout(narration: str) -> bool:
     return bool(_SIGNIFICANT_NUMBER_RE.search(narration or ""))
 
 
+_NUMERAL_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def _numerals(text: Any) -> set[str]:
+    """Digit numerals in a string, commas stripped ("27,600" -> "27600")."""
+    out: set[str] = set()
+    for raw in _NUMERAL_RE.findall(str(text or "")):
+        tok = raw.replace(",", "").rstrip(".")
+        if tok:
+            out.add(tok)
+    return out
+
+
+def _covered_numerals(on_screen_text: Any, key_numbers: Any,
+                      callout_items: list[dict[str, Any]]) -> set[str]:
+    covered = _numerals(on_screen_text)
+    for kn in key_numbers or []:
+        if isinstance(kn, dict):
+            covered |= _numerals(kn.get("value"))
+    for it in callout_items or []:
+        if isinstance(it, dict):
+            covered |= _numerals(it.get("value"))
+    return covered
+
+
 def set_item_pipeline_version(store: Store, item_id: str, pipeline_version: int) -> dict[str, Any]:
     ensure(store)
     if pipeline_version not in (1, 2):
@@ -357,6 +382,28 @@ def submit_prompt_draft(
                 "Lời thoại shot có số liệu/đơn vị cụ thể — hãy khai `callout_spec` (hoặc giải thích `no_callout_reason`).",
                 "callout_spec_required_for_numbers",
             )
+
+    # Mọi con số ĐỌC LÊN phải xuất hiện trên khung: trong `on_screen_text`,
+    # `key_numbers[].value`, hoặc `callout_spec.items[].value`. Nếu không, khán
+    # giả nghe một con số mà không thấy nó — đúng lỗi "chỉ 2/22 shot có số".
+    # `no_callout_reason` là lối thoát có chủ đích cho số không đáng vẽ.
+    if not str(body.get("no_callout_reason") or "").strip():
+        spoken = _numerals(narration)
+        if spoken:
+            covered = _covered_numerals(
+                shot.get("on_screen_text"), body.get("key_numbers"),
+                validated_callout["items"],
+            )
+            missing = sorted(spoken - covered)
+            if missing:
+                raise PromptAuthoringError(
+                    422,
+                    "Số trong lời thoại không xuất hiện trên khung: "
+                    + ", ".join(missing)
+                    + ". Thêm vào `on_screen_text`, `key_numbers` hoặc `callout_spec`, "
+                      "hoặc nêu `no_callout_reason`.",
+                    "number_not_on_screen",
+                )
 
     # Kiểm tra hợp đồng với ảnh reference nếu shot có ảnh thật
     refs = contract.references_for_shot(store, item_id, idx)

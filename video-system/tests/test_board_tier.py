@@ -24,18 +24,19 @@ def _shot(**kw):
 def test_camera_move_falls_back_to_spec_rotation():
     from backend.app.service_board import camera_move_for
 
-    # spec §6.1: index mod 5 -> 0 push-in, 1 drift-left, 2 STATIC, 3 drift-right, 4 pull-out
-    assert camera_move_for(_shot(index_num=2)) == "STATIC"
-    assert camera_move_for(_shot(index_num=7)) == "STATIC"
+    # spec §6.1 rotation, STATIC removed: index mod 4 ->
+    # 0 push-in, 1 drift-left, 2 drift-right, 3 pull-out
+    assert camera_move_for(_shot(index_num=2)) == "drift-right"
+    assert camera_move_for(_shot(index_num=7)) == "pull-out"
     assert camera_move_for(_shot(index_num=1)) == "drift-left"
-    assert camera_move_for(_shot(index_num=4)) == "pull-out"
-    assert camera_move_for(_shot(index_num=5)) == "push-in"
+    assert camera_move_for(_shot(index_num=4)) == "push-in"
+    assert camera_move_for(_shot(index_num=5)) == "drift-left"
 
 
 def test_camera_move_reads_prompt_before_rotation():
     from backend.app.service_board import camera_move_for
 
-    # index 2 sẽ là STATIC theo rotation, nhưng prompt nói push-in -> prompt thắng
+    # index 2 sẽ là drift-right theo rotation, nhưng prompt nói push-in -> prompt thắng
     assert camera_move_for(
         _shot(index_num=2, visual_prompt="slow push-in on a docking port")
     ) == "push-in"

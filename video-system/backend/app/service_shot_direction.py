@@ -54,16 +54,28 @@ _ONES = {
 }
 _SCALES = {"hundred": 100, "thousand": 1_000, "million": 1_000_000,
            "billion": 1_000_000_000, "trillion": 1_000_000_000_000}
-_UNITS = ("percent", "tonnes", "tonne", "kilometres", "kilometers", "miles",
+_UNITS = ("percent", "tonnes", "tonne", "tons", "ton", "kg",
+          "km/h", "kph", "mph", "km", "kilometres", "kilometers", "miles",
           "metres", "meters", "feet", "years", "year", "flights", "spacewalks",
-          "days", "hours", "minutes", "seconds", "people", "countries")
+          "days", "hours", "minutes", "seconds", "people", "countries",
+          "degrees", "times")
+
+# "twenty-seven" (có gạch nối) là cách viết chuẩn của số từ 21-99; `\s*` cũ
+# không khớp nên "Twenty-seven years" trả về nhãn RỖNG và con số không bao giờ
+# lên khung. Cho phép cả khoảng trắng, gạch nối và gạch ngang.
+_WORD_SEP = r"[\s\-\u2013\u2014]*"
 
 _NUM_WORD_RE = re.compile(
     r"\b((?:(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
     r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|"
     r"forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|"
-    r"trillion|and|a)\s*){2,})"
+    r"trillion|and|a)" + _WORD_SEP + r"){2,})"
     r"(" + "|".join(_UNITS) + r")\b", re.I)
+
+# Chữ số Ả Rập đi kèm đơn vị: "27 years", "27,600 km/h". Cùng bộ đơn vị với
+# dạng chữ, để `_number_label` đọc được cả hai cách viết số.
+_NUM_DIGIT_RE = re.compile(
+    r"\b(\d[\d,]*(?:\.\d+)?)\s*(" + "|".join(_UNITS) + r")\b", re.I)
 
 # Người chỉ được đưa vào khung khi lờithoại/chủ thể CÓ người thật. Ép cổng 15%
 # vào shot nói về bình nhiên liệu hay bóng đêm đường phố là tạo ảnh vô lý.
@@ -127,13 +139,26 @@ def _words_to_int(phrase: str) -> int | None:
 
 
 def _number_label(narration: str) -> tuple[str, str]:
-    """Tìm cụm số trong lời, trả (nhãn hiện trên khung, cụm gốc)."""
-    for m in _NUM_WORD_RE.finditer(narration or ""):
+    """Tìm cụm số trong lời, trả (nhãn hiện trên khung, cụm gốc).
+
+    Nhận cả số viết bằng chữ ("twenty-seven years") lẫn chữ số ("27 years").
+    Nhãn chuẩn hoá thành "27 YEARS" — dấu phẩy chỉ dùng để phân cách hàng nghìn,
+    không có phép thay dấu phẩy rỗng nào.
+    """
+    text = narration or ""
+    for m in _NUM_WORD_RE.finditer(text):
         val = _words_to_int(m.group(1))
         if val is None:
             continue
-        unit = m.group(2).upper()
-        return f"{val:,} {unit}".replace(",", ","), m.group(0)
+        return f"{val:,} {m.group(2).upper()}", m.group(0)
+    for m in _NUM_DIGIT_RE.finditer(text):
+        raw = m.group(1).replace(",", "")
+        try:
+            num = float(raw)
+        except ValueError:
+            continue
+        label = f"{int(num):,}" if num.is_integer() else f"{num:,.2f}".rstrip("0").rstrip(".")
+        return f"{label} {m.group(2).upper()}", m.group(0)
     return "", ""
 
 

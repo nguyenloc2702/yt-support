@@ -52,8 +52,11 @@ REVIEW_RETRY_AFTER_SEC = 30
 # `index mod 5` của spec §6.1. Không suy được cả hai ⇒ None ⇒ tier **B**, tuyệt
 # đối không đoán A.
 
-# Rotation của spec §6.1: index mod 5 -> hướng máy quay.
-CAMERA_ROTATION = ("push-in", "drift-left", "STATIC", "drift-right", "pull-out")
+# Rotation của spec §6.1: index mod len -> hướng máy quay.
+# KHÔNG có "STATIC": một shot sinh ra phải có chuyển động thật. Shot cũ đã
+# ghi "Camera: static" trong visual_prompt vẫn được đọc đúng là STATIC (nhánh
+# `_STATIC_RE` bên dưới) — chỉ các shot sinh MỚI mới không rơi vào static nữa.
+CAMERA_ROTATION = ("push-in", "drift-left", "drift-right", "pull-out")
 
 TIER_RANK = {"A": 0, "B": 1, "C": 2}
 
@@ -108,7 +111,9 @@ def camera_move_for(shot: dict) -> str | None:
         idx = int(shot.get("index_num"))
     except (TypeError, ValueError):
         return None
-    return CAMERA_ROTATION[idx % 5]
+    if not CAMERA_ROTATION:  # pragma: no cover — bảng rỗng là lỗi cấu hình
+        return None
+    return CAMERA_ROTATION[idx % len(CAMERA_ROTATION)]
 
 
 def derive_tier(shot: dict) -> str:
@@ -563,6 +568,12 @@ class BoardService:
             "claim_lease_until": shot.get("claim_lease_until"),
             "visual_prompt": shot.get("visual_prompt"),
             "narration": shot.get("narration"),
+            # Text is an OVERLAY concern, never drawn into the image: the
+            # generator must know the intended on-screen text/spec so it can
+            # keep the frame text-free and let the overlay layer add it later.
+            "on_screen_text": shot.get("on_screen_text"),
+            "on_screen_type": shot.get("on_screen_type"),
+            "callout_spec_json": shot.get("callout_spec_json"),
             "expected_duration_sec": exp_dur,
             # Ảnh thật của vật thể trong shot. Mở hết trước khi vẽ; upload keyframe
             # phải kèm `reference_ids` = seq_num đã dùng, nếu không bị 422.

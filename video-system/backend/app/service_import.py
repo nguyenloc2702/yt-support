@@ -32,6 +32,24 @@ QUOTE_TYPES = {"quote", "diagram"}
 ON_SCREEN_TYPES = {"thought_bubble", "caption", "label", "diagram_text"}
 
 
+def _callout_json(shot: dict) -> str | None:
+    """Overlay spec for an imported shot — same builder as the normalization path.
+
+    Text never lives in the generated image, so every imported shot that carries
+    `on_screen_text` (or `key_numbers`) gets a `callout_spec_json` the assembler
+    can render later. An empty spec is stored as NULL.
+    """
+    from .service_overlays import build_callout_spec
+
+    try:
+        spec = build_callout_spec(shot)
+    except Exception:  # noqa: BLE001 — never block an import on overlay shaping
+        return None
+    if not spec.get("items"):
+        return None
+    return json.dumps(spec, ensure_ascii=False)
+
+
 # ---------------------------------------------------------------------------
 # audio probe — wav via stdlib header, other formats via probe adapter (ffprobe)
 # ---------------------------------------------------------------------------
@@ -174,6 +192,7 @@ class ImportGate:
                 "audio_start_sec": start, "audio_end_sec": end,
                 "visual_prompt_clean": s["visual_prompt_clean"],
                 "on_screen_text": ost, "on_screen_type": s.get("on_screen_type"),
+                "key_numbers": s.get("key_numbers") or [],
                 "keyframe_sha256": s.get("keyframe_sha256"),
                 "keyframe_asset_url": s.get("keyframe_asset_url"),
                 "character_ids": s.get("character_ids") or [],
@@ -371,12 +390,13 @@ class ImportGate:
                 conn.execute(
                     "INSERT INTO shots (id,item_id,script_version,index_num,shot_type,"
                     "narration,audio_start_sec,audio_end_sec,visual_prompt,"
-                    "on_screen_text,on_screen_type,keyframe_asset_id,keyframe_hash,"
-                    "character_ids,status,created_at,"
-                    "updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "on_screen_text,on_screen_type,callout_spec_json,keyframe_asset_id,"
+                    "keyframe_hash,character_ids,status,created_at,"
+                    "updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (new_id("shot"), item_id, script_version, s["index"], s["shot_type"],
                      s["narration"], s["audio_start_sec"], s["audio_end_sec"],
                      s["visual_prompt_clean"], s["on_screen_text"], s["on_screen_type"],
+                     _callout_json(s),
                      s["_kf_asset_id"], s.get("keyframe_sha256"),
                      json.dumps(s.get("character_ids") or []),
                      domain.ShotStatus.PENDING.value, now(), now()))

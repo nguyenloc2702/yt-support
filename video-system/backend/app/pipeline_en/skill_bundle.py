@@ -30,6 +30,7 @@ inside the epic cinematic world (never flat pasted stickers).
 Macro-Shot pacing: group 2-4 sentences into 12-18s macro-scenes with ONE slow
 continuous cinematic camera movement (slow push-in, gentle orbital pan, or tilt).
 Aspect ratio: 16:9, unless the format requires 9:16.
+Text law: text never appears in generated images; all text comes from the overlay layer.
 Negative: NO flat empty 2D white-void backgrounds, NO childish crayon/doodle texture,
 NO distorted hands with fingers, NO photorealistic human anatomy on stick characters,
 NO garbled or unreadable text, NO cluttered HUD chaos, NO crowded bottom 20% subtitle zone."""
@@ -50,11 +51,13 @@ SHOT_TYPES_V2: dict[str, dict[str, str]] = {
     "quote": {
         "name": "2. Trích dẫn / Câu hỏi chốt (Quote / Thought Bubble)",
         "when_to_use": "Câu nói trực tiếp, nghịch lý gây sốc hoặc câu hỏi mở chốt nhịp",
-        "focal_point": "Câu chữ punchline rõ nét hoặc bong bóng suy nghĩ sạch sẽ đặt trên nền đại cảnh có độ sâu",
-        "video_motion_30_40_30": "0-30% giữ khung đại cảnh, 30-70% chữ/bong bóng hiện dần + nhân vật đổi biểu cảm, 70-100% giữ yên để đọc kịp",
+        "focal_point": "Khoảnh khắc cảm xúc của nhân vật trên nền đại cảnh có độ sâu; KHÔNG chữ trong ảnh — lời thoại do overlay vẽ sau",
+        "video_motion_30_40_30": "0-30% giữ khung đại cảnh, 30-70% nhân vật đổi biểu cảm, 70-100% giữ yên; chữ do overlay hiện sau, không nằm trong ảnh",
         "prompt_template": (
             "[STYLE LOCKED], close-medium cinematic shot of [CHARACTER: peach-skin stick figure with signature hair & jacket] "
-            "inside atmospheric [BỐI CẢNH SÂU CÓ BOKEH], crisp clean speech/thought callout with exact text: \"[QUOTE EXACT WORDS]\", "
+            "inside atmospheric [BỐI CẢNH SÂU CÓ BOKEH], "
+            "NO text, NO letters, NO numbers, NO speech-bubble lettering anywhere in the frame — "
+            "the quoted line is drawn later by the overlay layer, never generated into the image, "
             "soft rim lighting matching background."
         ),
     },
@@ -72,12 +75,13 @@ SHOT_TYPES_V2: dict[str, dict[str, str]] = {
     "diagram": {
         "name": "4. Sơ đồ 3D / Infographic trên nền thật (3D Diorama Diagram)",
         "when_to_use": "Số liệu, quỹ đạo vệ tinh, khoảng cách, cơ chế vật lý, so sánh quy mô",
-        "focal_point": "Mô hình 3D chi tiết cao (Trái Đất, vệ tinh, chip, tàu) kết hợp đường vector phát sáng & 1 con số/nhãn lớn nổi bật",
-        "video_motion_30_40_30": "Đường quỹ đạo/tia sáng chạy mượt từ A tới B; số liệu hiện lên dứt khoát; giữ yên 30% cuối để đọc",
+        "focal_point": "Mô hình 3D chi tiết cao (Trái Đất, vệ tinh, chip, tàu) với một vật thể tiêu điểm rõ nét; KHÔNG số/nhãn trong ảnh — overlay vẽ sau",
+        "video_motion_30_40_30": "Đường quỹ đạo/tia sáng chạy mượt từ A tới B; vật thể tiến triển rõ; giữ yên 30% cuối; số liệu do overlay vẽ sau, không nằm trong ảnh",
         "prompt_template": (
             "[STYLE LOCKED], dramatic 3D editorial visualization over [MÔ HÌNH TẢ THỰC: e.g. rim-lit Earth from orbit / cutaway mechanical hardware], "
-            "clean glowing vector trajectory lines and ONE large crisp focal readout: \"[NUMBER/LABEL]\". "
-            "Volumetric space/studio lighting, deep contrast, zero garbled text."
+            "clean glowing vector trajectory lines and ONE clear focal object; "
+            "NO text, NO letters, NO numbers, NO readout inside the image — all numeric labels are drawn later by the overlay layer. "
+            "Volumetric space/studio lighting, deep contrast."
         ),
     },
 }
@@ -90,6 +94,7 @@ GOLDEN_RULES_V2: list[str] = [
     "5. Một màu nhấn chủ đạo (cam lửa / đỏ / xanh cyan) mỗi cảnh để dẫn mắt người xem ngay lập tức.",
     "6. Tỉ lệ khung hình 16:9 (1280x720), giữ vùng 20% đáy khung thoáng sạch cho phụ đề.",
     "7. Ảnh tham khảo làm mỏ neo chân thực: Quan sát chi tiết đặc thù từ `reference_images` (dáng tên lửa, chảo Starlink, boong tàu) để dựng đúng bối cảnh 3D tả thực hoành tráng, vẫn đặt nhân vật que StickSto làm người dẫn chuyện.",
+    "8. Luật chữ: chữ KHÔNG BAO GIỜ nằm trong ảnh sinh ra. Mọi chữ/số/nhãn đều do lớp overlay vẽ sau (`callout_spec`), nên prompt ảnh phải cấm text/letters/numbers.",
 ]
 
 

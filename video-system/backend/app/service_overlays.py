@@ -126,6 +126,99 @@ def validate_callout_spec(raw: Any) -> dict[str, Any]:
     return {"items": out_items}
 
 
+# on_screen_type (script generator / import vocab) -> overlay item kind.
+_ON_SCREEN_KIND = {
+    "big_number": "stat_card",
+    "handwritten_label": "label_tag",
+    "stamp": "label_tag",
+    "speech_bubble": "label_tag",
+    "thought_bubble": "label_tag",
+    "caption": "label_tag",
+    "label": "label_tag",
+    "diagram_text": "label_tag",
+    "none": "stat_card",
+}
+_CALLOUT_POSITIONS = ("top_right", "bottom_left", "top_left", "bottom_right")
+
+
+def build_callout_spec(shot: dict[str, Any] | None) -> dict[str, Any]:
+    """Dựng `callout_spec` tất định từ một shot — để ảnh AI luôn sạch chữ.
+
+    Ba nhánh, đúng thứ tự ưu tiên:
+    1. `on_screen_text` có giá trị  -> một item, kind suy từ `on_screen_type`.
+    2. `key_numbers` không rỗng     -> mỗi số một item, nhãn qua `_number_label`.
+    3. Không có gì                  -> `{"items": []}` (hợp lệ, không vẽ gì).
+
+    Không có word-timing trong pipeline này, nên cửa sổ hiển thị suy theo tỉ lệ
+    của độ dài shot (`audio_end_sec - audio_start_sec`): vào ở 20%, ra ở 85%.
+    Đây là offset TƯƠNG ĐỐI trong clip, không phải mốc tuyệt đối trên timeline
+    audio — `render_overlay_assets` cắt theo độ dài layer.
+    """
+    if not isinstance(shot, dict):
+        return {"items": []}
+
+    try:
+        start = float(shot.get("audio_start_sec") or 0.0)
+        end = float(shot.get("audio_end_sec") or 0.0)
+    except (TypeError, ValueError):
+        start, end = 0.0, 0.0
+    dur = end - start
+    if dur <= 0:
+        dur = 4.0
+    win_start = round(dur * 0.20, 3)
+    win_end = round(dur * 0.85, 3)
+    if win_end <= win_start:
+        win_end = win_start + 0.5
+
+    items: list[dict[str, Any]] = []
+    ost = str(shot.get("on_screen_text") or "").strip()
+    if ost:
+        kind = _ON_SCREEN_KIND.get(
+            str(shot.get("on_screen_type") or "").strip().lower(), "stat_card"
+        )
+        items.append({
+            "kind": kind,
+            "value": ost,
+            "label": "",
+            "position": _CALLOUT_POSITIONS[0],
+            "start_sec": win_start,
+            "end_sec": win_end,
+        })
+        return {"items": items}
+
+    for i, kn in enumerate(shot.get("key_numbers") or []):
+        if not isinstance(kn, dict):
+            continue
+        value = str(kn.get("value") or "").strip()
+        unit = str(kn.get("unit") or "").strip().upper()
+        # `anchor_word` ("thirteen") cho phép dựng lại "13" ngay cả khi writer
+        # quên ghi `value`. Đọc thẳng bằng `_words_to_int` thay vì đi vòng qua
+        # regex tìm cụm số trong câu — regex đó đòi từ 2 từ trở lên nên
+        # "thirteen" một mình sẽ trả rỗng.
+        if not value:
+            anchor = str(kn.get("anchor_word") or "").strip()
+            if anchor:
+                from .service_shot_direction import _words_to_int
+
+                num = _words_to_int(anchor)
+                if num is not None:
+                    value = f"{num:,}"
+        if not value:
+            continue
+        items.append({
+            "kind": "stat_card",
+            "value": value,
+            "unit": unit,
+            "label": str(kn.get("label") or "").strip(),
+            "position": _CALLOUT_POSITIONS[i % len(_CALLOUT_POSITIONS)],
+            "start_sec": win_start,
+            "end_sec": win_end,
+        })
+        if len(items) >= MAX_ITEMS_PER_SHOT:
+            break
+    return {"items": items}
+
+
 def _load_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     candidates = (
         [
