@@ -24,3 +24,8 @@ loguru~=0.7.3
 sqlalchemy>=2.0,<3.0
 scikit-learn>=1.4,<2.0
 openai>=1.30,<2.0
+# Backend đọc/ghi ảnh keyframe + test dùng PIL. Trước đây chỉ có trên máy dev nên
+# CI thiếu, và suite video-system chưa từng chạy ở đó nên không ai thấy.
+pillow>=10.0,<12.0
+# config.py + service_script_factory.py đọc YAML; thiếu thì backend không import được.
+pyyaml>=6.0,<7.0
