@@ -55,6 +55,7 @@ quả: **67/96 (70%) phiếu hiện có dưới sàn**. Sàn 2,5 cũ lật 0 phi
 | Điểm do **server** tính từ 4 trục | — | gửi `score` → `422 client_score_rejected` |
 | Comment bắt buộc | **≥ 40 ký tự** | `422 comment_required` |
 | **Sàn hook** | `hook < 2,9` | phiếu thành `fail` **bất kể tổng điểm** |
+| **Sàn thời lượng** | `target_seconds < 600` (10 phút) | phiếu thành `fail` **bất kể tổng điểm**; đề xuất mới dưới 600s bị `422` ngay lúc tạo |
 | Số reviewer | 3 | — |
 | Số phiếu pass cần | 2 | — |
 | Ngưỡng tổng | **9,0 (long — đang dùng)** · 9,5 (short — chưa dùng) | — |
@@ -64,6 +65,10 @@ quả: **67/96 (70%) phiếu hiện có dưới sàn**. Sàn 2,5 cũ lật 0 phi
 **Sàn hook là luật quan trọng nhất.** Tổng 9,7 với hook 2,8 vẫn là `fail`. Lý do:
 hook là thứ duy nhất quyết định người xem có bấm vào hay không. Một đề tài làm
 được, mới, đúng thời sự, nhưng mở đầu nhạt thì không có giá trị sản xuất.
+
+**Sàn thời lượng** đứng ngang hàng: đề xuất `long_video` dưới 10 phút (600s) thì
+`fail`, dù điểm bao nhiêu. 480s (8 phút) không đủ chỗ cho một nghịch lý, dẫn
+chứng và kết — đó là lý do phần lớn đề xuất cũ bị loại khi áp luật này.
 
 ## 2. Mốc điểm từng trục
 

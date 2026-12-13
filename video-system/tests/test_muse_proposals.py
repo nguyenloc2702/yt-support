@@ -809,6 +809,48 @@ def test_hook_floor_applies_to_long_rubric(client, agents_hdrs):
     assert orv["verdict"] == "pass", "2,9 đúng sàn phải pass trên rubric long"
 
 
+def test_target_duration_floor(client, agents_hdrs, store_fixture):
+    """long_video dưới 10 phút không được tạo, và nếu đã có trong hàng thì trượt.
+
+    Owner chốt 2026-12-13: 480s (8 phút) quá ngắn để kể một câu chuyện có nghịch
+    lý, dẫn chứng và kết. Áp ở cả lúc tạo (422) và lúc chấm (fail).
+    """
+    base = {
+        "title": "Đề xuất 8 phút — phải bị chặn",
+        "hook": "Một câu chuyện về cây cầu.",
+        "mode": "long_video", "lang": "en",
+        "target_seconds": 480,
+        "paradox": "Cây cầu đứng được vì nó liên tục dịch chuyển.",
+        "key_numbers": [{"value": 27, "source": "Caltrans"},
+                        {"value": 1937, "source": "Caltrans"}],
+        "visual_scenes": [{"scene": "mặt cầu"}, {"scene": "gối cầu"}],
+        "source_url": "https://example.com/duration-floor",
+    }
+    r = client.post("/api/v1/muse-proposals", headers=agents_hdrs["muse-1"], json=base)
+    assert r.status_code == 422, r.text
+    assert "600" in r.json()["detail"] or "10 phút" in r.json()["detail"]
+
+    # Đúng 600s thì tạo được
+    ok = dict(base, target_seconds=600, title="Đề xuất 10 phút — hợp lệ")
+    r2 = client.post("/api/v1/muse-proposals", headers=agents_hdrs["muse-1"], json=ok)
+    assert r2.status_code == 201, r2.text
+    pid = r2.json()["proposal"]["id"]
+
+    # Đề xuất cũ đã nằm trong hàng với 480s (di sản) → chấm phải trượt
+    store_fixture.execute(
+        "UPDATE muse_proposals SET target_seconds=480 WHERE id=?", (pid,))
+    res = client.post(f"/api/v1/muse-proposals/{pid}/reviews",
+                      headers=agents_hdrs["muse-2"],
+                      json={"dimensions": {"paradox_hook": 3.0, "visualizability": 3.0,
+                                           "data_richness": 2.0, "evergreen_appeal": 2.0},
+                            "comment": "Hook và bằng chứng đều đạt, nhưng thời lượng 480s "
+                                       "không đủ chỗ kể hết nghịch lý nên phải trượt."})
+    assert res.status_code == 201, res.text
+    rv = next(x for x in res.json()["reviews"] if x["reviewer"] == "muse-2")
+    assert rv["score"] == 10.0
+    assert rv["verdict"] == "fail", "dưới 600s phải fail dù điểm tối đa"
+
+
 # --------------------------------------------------------------------------
 # Q6 — script-writer tiêu thụ hàng chờ: convert-to-brief
 # --------------------------------------------------------------------------

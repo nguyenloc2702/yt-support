@@ -401,6 +401,7 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 | Số phiếu pass cần | 2 |
 | Điểm pass tối thiểu | 9.5 |
 | **Sàn `hook`** | **2.9 — dưới ngưỡng này là `fail` bất kể tổng** |
+| **Sàn thời lượng** | **`target_seconds` >= 600 (10 phút) — dưới là `fail`; đề xuất mới dưới 600s bị `422`** |
 | **Comment bắt buộc** | **≥ 40 ký tự, phải nêu chứng cứ** |
 | Hết hạn chờ owner | 12 giờ |
 | Hết hạn chưa chốt | **2 tuần** → `expired`, signal thả về `new` |

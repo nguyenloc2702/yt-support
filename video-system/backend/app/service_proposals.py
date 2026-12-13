@@ -121,6 +121,17 @@ def stale_review_hours() -> float:
     return _env_float("VIDEO_PROPOSAL_STALE_HOURS", 14 * 24)
 
 
+def min_target_seconds() -> float:
+    """Thời lượng tối thiểu để một đề xuất long_video được coi là ĐẠT.
+
+    Owner chốt 2026-12-13: dưới 10 phút thì không đủ chỗ để kể một câu chuyện
+    có nghịch lý, dẫn chứng và kết — 480s (8 phút) là quá ngắn, và đó là con số
+    gần như mọi đề xuất đang dùng. Áp ở CẢ lúc tạo (để khỏi tốn một vòng chấm
+    cho đề xuất chắc chắn trượt) và lúc chấm (đề xuất cũ đã nằm trong hàng).
+    """
+    return _env_float("VIDEO_PROPOSAL_MIN_SECONDS", 600.0)
+
+
 def reviews_required() -> int:
     return max(1, _env_int("VIDEO_PROPOSAL_REVIEWS_REQUIRED", 3))
 
@@ -355,8 +366,15 @@ class ProposalService:
             payload.get("target_seconds") or (720.0 if mode == "long_video" else 60.0)
         )
         if mode == "long_video":
-            if not (180.0 <= target_seconds <= 2400.0):
-                raise ProposalError(422, "long_video target_seconds trong khoảng 180-2400.", "validation_error")
+            floor_sec = min_target_seconds()
+            if not (floor_sec <= target_seconds <= 2400.0):
+                raise ProposalError(
+                    422,
+                    f"long_video cần target_seconds >= {floor_sec:.0f}s (10 phút) và "
+                    f"<= 2400s. Đề xuất {target_seconds:.0f}s là quá ngắn để kể được "
+                    "một câu chuyện có nghịch lý, dẫn chứng và kết.",
+                    "validation_error",
+                )
         elif not (10.0 <= target_seconds <= 300.0):
             raise ProposalError(422, "target_seconds trong khoảng 10-300.", "validation_error")
         source_url = (payload.get("source_url") or "").strip() or None
@@ -644,6 +662,12 @@ class ProposalService:
         floor = hook_floor()
         hook_val = clean_dims.get("hook", clean_dims.get("paradox_hook", 0.0))
         if hook_val < floor:
+            verdict = "fail"
+        # Sàn thời lượng: dưới 10 phút thì không đủ chỗ kể một câu chuyện có
+        # nghịch lý, dẫn chứng và kết. CHỈ áp cho long_video — short 60s là
+        # đúng thể loại của nó, không phải lỗi. Owner chốt 2026-12-13.
+        target_sec = float(row.get("target_seconds") or 0.0)
+        if is_long and target_sec < min_target_seconds():
             verdict = "fail"
 
         rv_id = new_id("prv")
