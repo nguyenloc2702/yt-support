@@ -14,11 +14,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 
+import yaml
+
 from . import service_contract as contract
+from .config import CONFIG_DIR
 
 RUBRIC = "RUBRIC_100@v1"
 THUMBNAIL_RUBRIC = "THUMBNAIL_RUBRIC@v1"
@@ -46,6 +51,598 @@ THUMBNAIL_MEANING = {
     "readability": "tương phản chủ thể/nền (15)",
     "craft": "brand mark + không lỗi mỹ thuật (15)",
 }
+
+# ---------------------------------------------------------------------------
+# Task 1 — từ vựng lỗi F1–F19 (ĐÓNG, không đoán thêm mã khi chưa có trong bảng)
+# ---------------------------------------------------------------------------
+#
+# Vì sao có bảng này: audit `itm_2cae6528d496` cho thấy mỗi lần một clip hỏng,
+# người chấm lại mô tả lỗi bằng một câu văn khác nhau ("Ken Burns", "chỉ pan",
+# "ảnh tĩnh lia máy", "không có chuyển động chủ thể"). Bốn câu, cùng một lỗi —
+# không đếm được, không so được giữa các job, không biết lỗi nào đang nhiều.
+# Mã cố định + `detail` tự do: đếm bằng mã, đọc hiểu bằng detail.
+#
+# `severity`:
+#   hard_fail — artefact KHÔNG dùng được, không phải chuyện trừ điểm.
+#   soft      — lỗi thật nhưng là phán đoán mỹ thuật; báo, không chặn.
+# `fix_by` — ai/khâu nào phải sửa: writer (kịch bản/lệnh gen), keyframe, clip.
+# `hint`   — một câu chỉ đúng chỗ sai, để `fix_instruction` không phải viết lại
+#            từ đầu mỗi lượt.
+#
+# Đây là bảng của cổng; `service_board.DEFECT_TABLE` là bảng điểm của board
+# (trọng số + fail_level). Hai bảng sẽ được hợp nhất ở merge — KHÔNG sửa bảng
+# bên kia từ file này.
+DEFECT_CODES: dict[str, dict] = {
+    "F1": {
+        "name": "TEXT_IN_FRAME",
+        "severity": "hard_fail",
+        "fix_by": "keyframe",
+        "hint": "Khung hình phải sạch chữ: không chữ, không số, không nhãn, không "
+                "biển hiệu. Chữ do overlay vẽ sau — vẽ vào ảnh là bỏ cảnh.",
+    },
+    "F2": {
+        "name": "BRAND_VISIBLE",
+        "severity": "hard_fail",
+        "fix_by": "keyframe",
+        "hint": "Logo/nhãn hiệu của bên thứ ba lọt vào khung. Logo của CHÍNH chủ "
+                "thể (NASA trên tên lửa, biển hiệu công ty được kể) là chi tiết "
+                "thật, phải giữ — chỉ bỏ nhãn hiệu không thuộc chủ thể.",
+    },
+    "F3": {
+        "name": "STATIC_PAN_ONLY",
+        "severity": "hard_fail",
+        "fix_by": "clip",
+        "hint": "Chỉ lia máy/zoom trên ảnh tĩnh (Ken Burns), không có chuyển động "
+                "chủ thể thật giữa đầu–giữa–cuối. Prompt ghi 'Camera: static' là "
+                "nguyên nhân, không phải lý do hợp lệ.",
+    },
+    "F4": {
+        "name": "SUBJECT_MORPH",
+        "severity": "hard_fail",
+        "fix_by": "clip",
+        "hint": "Chủ thể trôi/biến dạng giữa các khung (hình khối, số bộ phận, "
+                "tỉ lệ đổi) — clip phải giữ đúng chủ thể của keyframe.",
+    },
+    "F5": {
+        "name": "NO_SUBTITLE_SAFE_ZONE",
+        "severity": "hard_fail",
+        "fix_by": "keyframe",
+        "hint": "Bố cục chừa 20% đáy làm vùng an toàn cho phụ đề; chủ thể/chi "
+                "tiết quan trọng không được nằm trong dải đó.",
+    },
+    "F6": {
+        "name": "NUMBER_NOT_ON_SCREEN",
+        "severity": "hard_fail",
+        "fix_by": "writer",
+        "hint": "Số đọc lên trong lời thoại không xuất hiện trên khung. Thêm vào "
+                "`on_screen_text`/`key_numbers`/`callout_spec` (overlay vẽ), không "
+                "bắt model vẽ số vào ảnh.",
+    },
+    "F7": {
+        "name": "NARRATION_MISMATCH",
+        "severity": "hard_fail",
+        "fix_by": "writer",
+        "hint": "Shot không diễn tả điều lời thoại nói. Sửa lệnh gen hoặc tách "
+                "shot — không chấm điểm cao cho một cảnh khác nghĩa.",
+    },
+    "F8": {
+        "name": "DUPLICATE_VISUAL",
+        "severity": "soft",
+        "fix_by": "writer",
+        "hint": "Hình trùng với shot liền kề (cùng bố cục, cùng chủ thể, cùng "
+                "góc). Đổi hướng nhìn hoặc gộp hai shot.",
+    },
+    "F9": {
+        "name": "CHARACTER_DRIFT",
+        "severity": "hard_fail",
+        "fix_by": "keyframe",
+        "hint": "Nhân vật lệch so với character sheet (mặt, tóc, trang phục, tỉ "
+                "lệ). Vẽ lại theo sheet đã duyệt, không 'gần giống'.",
+    },
+    "F10": {
+        "name": "GEOMETRY_WRONG",
+        "severity": "hard_fail",
+        "fix_by": "keyframe",
+        "hint": "Sai tỉ lệ khung/độ phân giải so với render spec (16:9, đúng "
+                "width×height). Ảnh dọc hoặc vuông không ráp được.",
+    },
+    "F11": {
+        "name": "CLIP_TOO_SHORT",
+        "severity": "hard_fail",
+        "fix_by": "clip",
+        "hint": "Clip ngắn hơn cửa sổ audio của shot — phần thiếu sẽ bị đệm bằng "
+                "khung đứng yên. Xuất clip dài hơn cửa sổ rồi cắt.",
+    },
+    "F12": {
+        "name": "PROVIDER_WATERMARK",
+        "severity": "hard_fail",
+        "fix_by": "clip",
+        "hint": "Watermark của nhà cung cấp ảnh/clip (kho stock, công cụ AI, chữ "
+                "ký ©) cháy sẵn trong asset. Watermark @StickSto của kênh mình "
+                "KHÔNG phải lỗi — assembler đóng nó vào bản cuối.",
+    },
+    "F13": {
+        "name": "GATE_MISSING",
+        "severity": "hard_fail",
+        "fix_by": "clip",
+        "hint": "Shot/clip chưa có task chấm mù nào (hoặc có nhiều hơn một task "
+                "còn hiệu lực). Không có phán quyết thì không được ráp.",
+    },
+    "F14": {
+        "name": "GATE_FAILED",
+        "severity": "hard_fail",
+        "fix_by": "clip",
+        "hint": "Task chấm mù đã kết luận fail, hoặc điểm dưới ngưỡng cấu hình. "
+                "Chỉ owner được hạ cấp bằng `downgrade_approved` có ghi lý do.",
+    },
+    "F15": {
+        "name": "GATE_ORPHAN",
+        "severity": "soft",
+        "fix_by": "clip",
+        "hint": "Task chấm mù trỏ vào shot/artefact không còn tồn tại. Không chặn "
+                "ráp nhưng phải hiện trong báo cáo để không tích tụ âm thầm.",
+    },
+    "F16": {
+        "name": "BEAT_UNCOVERED",
+        "severity": "hard_fail",
+        "fix_by": "writer",
+        "hint": "Beat trong kịch bản không có shot nào phủ — lời thoại nói một "
+                "điều mà video không bao giờ chiếu.",
+    },
+    "F17": {
+        "name": "BEAT_UNKNOWN",
+        "severity": "hard_fail",
+        "fix_by": "writer",
+        "hint": "Shot khai `beat_id` không tồn tại trong kịch bản. Beat bịa nghĩa "
+                "là shot không thuộc câu chuyện nào.",
+    },
+    "F18": {
+        "name": "PROMPT_NAME_LEAK",
+        "severity": "hard_fail",
+        "fix_by": "writer",
+        "hint": "`visual_prompt` chứa tên riêng của nhân vật thật. Model sẽ vẽ "
+                "một khuôn mặt nhận ra được thay vì chủ thể cách điệu — dùng vai "
+                "trò ('the engineer'), không dùng tên.",
+    },
+    "F19": {
+        "name": "DIALOGUE_FIT",
+        "severity": "hard_fail",
+        "fix_by": "writer",
+        "hint": "Shot `quote` phải có `voice='character_2'` và lời thoại là câu "
+                "trích dẫn; shot `scene` không được mang câu trích dẫn. Sai loại "
+                "shot là lỗi người viết, không phải lỗi lúc render.",
+    },
+}
+
+DEFECT_CODE_ORDER: tuple[str, ...] = tuple(DEFECT_CODES)
+
+# Watermark của kênh mình — do `service_assembler` đóng vào bản cuối, KHÔNG nằm
+# trong asset nguồn. Bất kỳ báo cáo nào chỉ nhắc tới nó đều không phải lỗi.
+CHANNEL_WATERMARK = "@StickSto"
+
+# Dấu hiệu watermark của BÊN BÁN ảnh/clip. Chỉ những thứ này (hoặc chữ
+# "watermark" nói chung khi không có handle của kênh mình) mới là F12.
+_THIRD_PARTY_WM = (
+    "shutterstock", "getty", "istock", "alamy", "adobe stock", "dreamstime",
+    "depositphotos", "pond5", "envato", "vecteezy", "123rf", "©", "(c)",
+)
+
+
+class UnknownDefectCode(ValueError):
+    """Mã lỗi không nằm trong `DEFECT_CODES` — gõ sai thì phải nổ, không lọt."""
+
+
+def defect(code: str, detail: str = "") -> dict[str, Any]:
+    """Bản ghi lỗi chuẩn hoá. Mã ngoài bảng ⇒ raise (tập mã đóng)."""
+    key = str(code or "").strip().upper()
+    if key not in DEFECT_CODES:
+        raise UnknownDefectCode(f"unknown defect code: {code!r}")
+    meta = DEFECT_CODES[key]
+    return {
+        "code": key,
+        "name": meta["name"],
+        "severity": meta["severity"],
+        "fix_by": meta["fix_by"],
+        "hint": meta["hint"],
+        "detail": " ".join(str(detail or "").split()),
+    }
+
+
+def is_hard_fail(record: Any) -> bool:
+    """Một bản ghi (hoặc mã) có phải hard fail không. Mã lạ ⇒ raise."""
+    code = record.get("code") if isinstance(record, dict) else record
+    key = str(code or "").strip().upper()
+    if key not in DEFECT_CODES:
+        raise UnknownDefectCode(f"unknown defect code: {code!r}")
+    return DEFECT_CODES[key]["severity"] == "hard_fail"
+
+
+def hard_fails(records: list[Any]) -> list[str]:
+    """Mã của các bản ghi hard-fail, giữ thứ tự, bỏ trùng."""
+    out: list[str] = []
+    for rec in records or []:
+        if not is_hard_fail(rec):
+            continue
+        code = str(rec.get("code") if isinstance(rec, dict) else rec).upper()
+        if code not in out:
+            out.append(code)
+    return out
+
+
+def watermark_defect(text: str) -> dict[str, Any] | None:
+    """Phân loại một câu mô tả watermark thành F12 hoặc None.
+
+    `@StickSto` KHÔNG BAO GIỜ là lỗi: nó được assembler đóng vào bản cuối
+    (`service_assembler.py`, khối watermark). Đã có lần nó bị báo nhầm là
+    blocker và tốn một lượt sửa vô ích — hàm này là chốt chặn cho lỗi đó.
+    """
+    raw = " ".join(str(text or "").split())
+    if not raw:
+        return None
+    low = raw.lower()
+    if CHANNEL_WATERMARK.lower() in low and not any(k in low for k in _THIRD_PARTY_WM):
+        return None
+    if not any(k in low for k in ("watermark",) + _THIRD_PARTY_WM):
+        return None
+    return defect("F12", raw)
+
+
+# ---------------------------------------------------------------------------
+# Ngưỡng & số lần — đọc từ config, không hardcode trong đường ráp
+# ---------------------------------------------------------------------------
+
+_QG_CACHE: dict[str, Any] | None = None
+
+
+def _quality_gate_config() -> dict[str, Any]:
+    """`config/quality_gate_v2.yaml` (nguồn số của cổng). Thiếu file ⇒ {}."""
+    global _QG_CACHE
+    if _QG_CACHE is not None:
+        return _QG_CACHE
+    data: dict[str, Any] = {}
+    try:
+        path = Path(CONFIG_DIR) / "quality_gate_v2.yaml"
+        if path.exists():
+            loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            if isinstance(loaded, dict):
+                data = loaded
+    except Exception:  # noqa: BLE001 — config hỏng không được làm sập cổng
+        data = {}
+    _QG_CACHE = data
+    return data
+
+
+def pass_threshold() -> int:
+    """Ngưỡng điểm của cổng. Env > config > hằng số lịch sử."""
+    env = os.environ.get("VIDEO_GATE_PASS_THRESHOLD")
+    if env not in (None, ""):
+        try:
+            return int(env)
+        except ValueError:
+            pass
+    cfg = _quality_gate_config().get("pass_threshold")
+    try:
+        return int(cfg)
+    except (TypeError, ValueError):
+        return PASS_THRESHOLD
+
+
+def three_strike_limit() -> int:
+    """Số lần bị trả LIÊN TIẾP thì giữ shot lại cho owner (mặc định 3).
+
+    Env `VIDEO_GATE_STRIKE_LIMIT` > `quality_gate_v2.yaml:strikes.limit` > 3.
+    """
+    env = os.environ.get("VIDEO_GATE_STRIKE_LIMIT")
+    if env not in (None, ""):
+        try:
+            return max(1, int(env))
+        except ValueError:
+            pass
+    cfg = _quality_gate_config().get("strikes")
+    if isinstance(cfg, dict):
+        try:
+            return max(1, int(cfg.get("limit")))
+        except (TypeError, ValueError):
+            pass
+    return 3
+
+
+def strike_counter_column(kind: str) -> str:
+    """Cột đếm số lần artefact bị trả — dùng cột ĐÃ CÓ, không thêm cột.
+
+    keyframe → `keyframe_reject_count` (luỹ kế, service_keyframe cũng tăng).
+    clip     → `consecutive_gate_fails` (liên tiếp; PASS đặt lại 0). Đây là bộ
+               đếm clip duy nhất đang tồn tại; `clip_reject_count` không có
+               trong schema và người sửa sau KHÔNG được thêm cột ở đây.
+    """
+    return "keyframe_reject_count" if kind == "keyframe" else "consecutive_gate_fails"
+
+
+# ---------------------------------------------------------------------------
+# Task 6 — thang chi phí L1–L7 (phân loại, CHƯA nối vào pipeline)
+# ---------------------------------------------------------------------------
+COST_LADDER: dict[int, dict[str, str]] = {
+    1: {"path": "still image + motion prompt",
+        "note": "một ảnh tĩnh + chuyển động máy/overlay; rẻ nhất"},
+    2: {"path": "still image + 2-layer parallax",
+        "note": "ảnh tĩnh tách 2 lớp (tiền cảnh/nền) trượt nhẹ"},
+    3: {"path": "still image + multi-layer 2.5D parallax",
+        "note": "tách 3+ lớp theo chiều sâu, có parallax thật"},
+    4: {"path": "generated clip",
+        "note": "image-to-video cho chuyển động vật thể đơn giản"},
+    5: {"path": "generated clip + character lock",
+        "note": "clip có nhân vật, khoá danh tính theo character sheet"},
+    6: {"path": "generated clip + physics/VFX",
+        "note": "cơ chế vật lý (nổ, cháy, phóng, va chạm), nhiều phần tử"},
+    7: {"path": "full bespoke render",
+        "note": "nhiều nhân vật tương tác / đám đông / hành động phức tạp"},
+}
+
+_LADDER_DATA_RE = re.compile(
+    r"\b(chart|graph|bar chart|line chart|pie|percentage|percent|table|diagram|"
+    r"infographic|timeline|map|blueprint|schematic|document|letter|contract|"
+    r"headline|newspaper|poster|logo|numbers?|figures?|statistics?|data)\b",
+    re.IGNORECASE,
+)
+_LADDER_MECHANISM_RE = re.compile(
+    r"\b(explode|explodes|exploding|ignite|ignites|ignition|blast|detonate|"
+    r"launch|launches|liftoff|lift off|collide|collides|crash|shatter|shatters|"
+    r"melt|melts|burn|burns|fire|smoke|explosion|turbine|engine|thruster|"
+    r"compress|pressure|shockwave|debris|avalanche|erupt|erupts)\b",
+    re.IGNORECASE,
+)
+_LADDER_CROWD_RE = re.compile(
+    r"\b(crowd|crowds|thousands|hundreds of people|audience|protest|battle|"
+    r"army|soldiers|team of|crew of|dozens of|interact|interacts|handshake|"
+    r"fight|fights|chase|chases)\b",
+    re.IGNORECASE,
+)
+_LADDER_PERSON_RE = re.compile(
+    r"\b(man|men|woman|women|person|people|human|astronaut|cosmonaut|engineer|"
+    r"pilot|scientist|technician|commander|captain|worker|child|girl|boy|"
+    r"character|face|hands?|crew|team)\b",
+    re.IGNORECASE,
+)
+_LADDER_ACTION_RE = re.compile(
+    r"\b(walk|walks|walking|run|runs|running|turn|turns|reach|reaches|point|"
+    r"points|write|writes|type|types|open|opens|close|closes|lift|lifts|carry|"
+    r"carries|climb|climbs|jump|jumps|drives|driving|speaks|speaking|talks|"
+    r"works|working|builds|building|assembles|inspects|studies|"
+    r"drift|drifts|drifting|glide|glides|float|floats|orbit|orbits|"
+    r"rotate|rotates|rotating|spin|spins|spinning|rise|rises|rising|"
+    r"fall|falls|falling|flow|flows|expand|expands|contract|contracts|"
+    r"pulse|pulses|slide|slides|swing|swings|tilt|tilts|accelerate|accelerates)\b",
+    re.IGNORECASE,
+)
+_LADDER_DEPTH_RE = re.compile(
+    r"\b(foreground|background|depth|layers?|parallax|horizon|skyline|valley|"
+    r"corridor|hall|street|landscape|cityscape|interior|exterior|wide shot)\b",
+    re.IGNORECASE,
+)
+
+
+def classify_cost_ladder(shot: dict[str, Any]) -> dict[str, Any]:
+    """Đường sản xuất RẺ NHẤT còn thoả lời thoại — không phải đường đẹp nhất.
+
+    Ví dụ: "a bar chart rising" là L1 (một ảnh + overlay/motion prompt), không
+    được đốt ngân sách video-generation. Chỉ phân loại; nơi áp dụng do owner
+    quyết định (hàm này không được gọi từ pipeline).
+    """
+    card: dict[str, Any] = {}
+    raw_card = shot.get("shot_card_json")
+    if isinstance(raw_card, dict):
+        card = raw_card
+    elif isinstance(raw_card, str) and raw_card.strip():
+        try:
+            parsed = json.loads(raw_card)
+            if isinstance(parsed, dict):
+                card = parsed
+        except (TypeError, ValueError):
+            card = {}
+
+    parts = [
+        str(shot.get("narration") or ""),
+        str(shot.get("shot_type") or ""),
+        str(shot.get("beat_type") or ""),
+        str(card.get("subject") or ""),
+        str(card.get("action") or ""),
+        str(card.get("mechanism") or ""),
+        str(card.get("setting") or ""),
+        " ".join(str(x) for x in (card.get("elements") or []) if x),
+    ]
+    text = " ".join(p for p in parts if p)
+    shot_type = str(shot.get("shot_type") or "").strip().lower()
+
+    def out(level: int, reason: str) -> dict[str, Any]:
+        return {
+            "level": level,
+            "path": COST_LADDER[level]["path"],
+            "reason": reason,
+        }
+
+    if _LADDER_CROWD_RE.search(text):
+        return out(7, "nhiều người/đám đông tương tác — cần render riêng")
+    if _LADDER_MECHANISM_RE.search(text):
+        return out(6, "cơ chế vật lý/VFX (nổ, cháy, va chạm) — clip + VFX")
+    if shot_type == "quote":
+        return out(5, "câu trích dẫn của nhân vật — clip khoá danh tính")
+    if _LADDER_PERSON_RE.search(text) and _LADDER_ACTION_RE.search(text):
+        return out(5, "nhân vật hành động — clip khoá danh tính theo sheet")
+    if _LADDER_DATA_RE.search(text):
+        return out(1, "dữ liệu/đồ thị/chữ đọc được bằng ảnh tĩnh + overlay")
+    if _LADDER_ACTION_RE.search(text):
+        return out(4, "chuyển động vật thể đơn giản — clip image-to-video")
+    if _LADDER_DEPTH_RE.search(text):
+        return out(3, "bối cảnh có chiều sâu, không có hành động — parallax nhiều lớp")
+    return out(2, "cảnh tĩnh thật — ảnh + parallax 2 lớp")
+
+
+# ---------------------------------------------------------------------------
+# Beat coverage — hợp đồng `shot_card_json.beat_id`
+# ---------------------------------------------------------------------------
+#
+# Hợp đồng (chốt với agent sinh script):
+#   - `scripts.scenes_json` của job là object `{"beats": [{"beat_id": "b1", ...}]}`
+#     hoặc list các object có `beat_id` (chấp nhận cả khoá `id`).
+#   - `shots.shot_card_json` là object có `beat_id` (chuỗi).
+#   - NULL/không parse được = KHÔNG BIẾT. Không biết thì không được kết luận,
+#     vì job cũ (7810 shot) chưa từng có cột này.
+
+def script_beat_ids(store, item_id: str) -> set[str] | None:
+    """Tập beat_id khai trong kịch bản. None = kịch bản không khai ⇒ bỏ qua."""
+    try:
+        row = store.query_one(
+            "SELECT scenes_json FROM scripts WHERE item_id=? ORDER BY version DESC LIMIT 1",
+            (item_id,),
+        )
+    except Exception:  # noqa: BLE001 — bảng scripts có thể chưa có ở DB cũ
+        return None
+    if not row:
+        return None
+    try:
+        data = json.loads(row.get("scenes_json") or "null")
+    except (TypeError, ValueError):
+        return None
+    beats: Any = None
+    if isinstance(data, dict):
+        beats = data.get("beats") or data.get("scenes") or data.get("script_beats")
+    elif isinstance(data, list):
+        beats = data
+    if not isinstance(beats, list):
+        return None
+    ids: set[str] = set()
+    for beat in beats:
+        if not isinstance(beat, dict):
+            continue
+        raw = beat.get("beat_id") or beat.get("id")
+        if raw is not None and str(raw).strip():
+            ids.add(str(raw).strip())
+    return ids or None
+
+
+def shot_beat_id(shot_card_json: Any) -> str | None:
+    """`beat_id` khai trong shot card. None = không khai/không đọc được."""
+    data: Any = shot_card_json
+    if isinstance(data, str):
+        if not data.strip():
+            return None
+        try:
+            data = json.loads(data)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(data, dict):
+        return None
+    raw = data.get("beat_id")
+    return str(raw).strip() if raw is not None and str(raw).strip() else None
+
+
+def beat_coverage(store, item_id: str) -> dict[str, Any]:
+    """Đối chiếu beat kịch bản ↔ beat shot khai.
+
+    Trạng thái:
+      not_declared  — kịch bản không có beat_id ⇒ không kiểm (job cũ).
+      unverifiable  — có shot chưa khai beat (NULL) ⇒ không kết luận được.
+      ok            — mọi beat có ít nhất một shot, không shot nào bịa beat.
+      uncovered     — beat không shot nào phủ (F16).
+      unknown_beat  — shot khai beat không có trong kịch bản (F17).
+    """
+    declared = script_beat_ids(store, item_id)
+    if not declared:
+        return {"status": "not_declared", "declared": [], "claimed": [],
+                "uncovered": [], "unknown": [], "unclaimed_shots": []}
+
+    shots = store.query(
+        "SELECT index_num, shot_card_json FROM shots "
+        "WHERE item_id=? AND status != 'superseded' ORDER BY index_num",
+        (item_id,),
+    )
+    claimed: dict[str, list[int]] = {}
+    unclaimed: list[int] = []
+    unknown: list[dict[str, Any]] = []
+    for row in shots:
+        idx = int(row["index_num"])
+        bid = shot_beat_id(row.get("shot_card_json"))
+        if bid is None:
+            unclaimed.append(idx)
+            continue
+        claimed.setdefault(bid, []).append(idx)
+        if bid not in declared:
+            unknown.append({"shot_index": idx, "beat_id": bid})
+
+    uncovered = sorted(declared - set(claimed))
+    # Thứ tự ưu tiên: beat bịa (chắc chắn sai) > không kết luận được (NULL) >
+    # beat không shot nào phủ (chỉ khi MỌI shot đều khai beat).
+    if unknown:
+        status = "unknown_beat"
+    elif uncovered and unclaimed:
+        status = "unverifiable"
+    elif uncovered:
+        status = "uncovered"
+    elif unclaimed:
+        status = "unverifiable"
+    else:
+        status = "ok"
+    return {
+        "status": status,
+        "declared": sorted(declared),
+        "claimed": [{"beat_id": b, "shot_indexes": sorted(v)} for b, v in sorted(claimed.items())],
+        "uncovered": uncovered,
+        "unknown": unknown,
+        "unclaimed_shots": unclaimed,
+    }
+
+
+def orphan_gate_tasks(store, item_id: str) -> list[dict[str, Any]]:
+    """Task chấm mù trỏ vào shot/artefact không còn tồn tại.
+
+    Audit: 23 task mồ côi tích tụ âm thầm. Không chặn ráp (F15 soft) nhưng phải
+    hiện ra trong báo cáo — nếu không chúng lại tích tụ tiếp.
+    """
+    shot_rows = store.query("SELECT index_num FROM shots WHERE item_id=?", (item_id,))
+    live_indexes = {int(r["index_num"]) for r in shot_rows}
+    clip_rows = store.query(
+        "SELECT seq_num, covered_shot_indexes FROM todo_videos WHERE item_id=?", (item_id,)
+    )
+    video_by_seq: dict[int, list[int]] = {}
+    for v in clip_rows:
+        try:
+            cov = [int(x) for x in json.loads(v.get("covered_shot_indexes") or "[]")]
+        except (TypeError, ValueError):
+            cov = []
+        video_by_seq[int(v["seq_num"])] = cov or [int(v["seq_num"])]
+
+    tasks = store.query(
+        "SELECT task_id, artifact_kind, artifact_seq FROM blind_gate_tasks "
+        "WHERE item_id=? AND status != 'void'", (item_id,),
+    )
+    orphans: list[dict[str, Any]] = []
+    for t in tasks:
+        kind = t.get("artifact_kind")
+        seq = int(t.get("artifact_seq") or 0)
+        if kind == "clip":
+            indexes = video_by_seq.get(seq)
+            if indexes is None:
+                orphans.append({"task_id": t["task_id"], "artifact_kind": kind,
+                                "artifact_seq": seq, "reason": "clip_missing"})
+                continue
+        elif kind == "keyframe":
+            img = store.query_one(
+                "SELECT shot_index FROM todo_images WHERE item_id=? AND kind='keyframe' AND seq_num=?",
+                (item_id, seq),
+            )
+            if not img:
+                orphans.append({"task_id": t["task_id"], "artifact_kind": kind,
+                                "artifact_seq": seq, "reason": "keyframe_missing"})
+                continue
+            indexes = [int(img.get("shot_index") or seq)]
+        else:
+            continue
+        if not any(i in live_indexes for i in indexes):
+            orphans.append({"task_id": t["task_id"], "artifact_kind": kind,
+                            "artifact_seq": seq, "reason": "shot_missing",
+                            "shot_indexes": indexes})
+    return orphans
+
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS blind_gate_tasks (
@@ -560,7 +1157,16 @@ def _reset_shot_fail(store, item_id: str, shot_indexes: list[int]) -> None:
 
 
 def _record_shot_fail_once(store, row: dict[str, Any]) -> None:
-    """3-Fail Circuit Breaker (Component 5): đếm tối đa 1 lần / task_id cho job v2."""
+    """Đếm 1 lần / task_id; đủ 3 lần thì GIỮ shot cho owner, không tự xếp lại.
+
+    Trước đây shot bị trả bao nhiêu lần cũng quay lại hàng đợi: muse vẽ lại
+    y nguyên, cổng lại fail, vòng lặp không có điểm dừng. Ba lần là ngưỡng
+    (config `VIDEO_GATE_STRIKE_LIMIT`, mặc định 3): lần thứ 3 đặt
+    `prompt_status='needs_owner'` + `held_reason/held_detail` để shot hiện ra ở
+    danh sách chờ owner thay vì lặng lẽ vào lại queue.
+
+    Bộ đếm dùng cột ĐÃ CÓ (xem `strike_counter_column`), không thêm cột.
+    """
     task_id = row["task_id"]
     item_id = row["item_id"]
     if _item_pipeline_version(store, item_id) < 2:
@@ -583,41 +1189,39 @@ def _record_shot_fail_once(store, row: dict[str, Any]) -> None:
     if not claimed:
         return
 
+    column = strike_counter_column(kind)
     try:
         cols = {r["name"] for r in store.query("PRAGMA table_info(shots)")}
-        if "consecutive_gate_fails" not in cols or "prompt_status" not in cols:
+        if column not in cols or "prompt_status" not in cols:
             return
     except Exception:
         return
 
+    limit = three_strike_limit()
     t = time.time()
     for idx in shot_indexes:
         srow = store.query_one(
-            "SELECT id, consecutive_gate_fails, prompt_revision_count, prompt_round "
-            "FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
+            f"SELECT id, {column} AS strikes FROM shots "
+            "WHERE item_id=? AND index_num=? AND status != 'superseded'",
             (item_id, int(idx)),
         )
         if not srow:
             continue
-        fails = int(srow.get("consecutive_gate_fails") or 0) + 1
-        rev_count = int(srow.get("prompt_revision_count") or 0)
-        if fails >= 3:
-            if rev_count < 1:
-                next_round = int(srow.get("prompt_round") or 1) + 1
-                store.execute(
-                    "UPDATE shots SET prompt_status='needs_revision', prompt_revision_count=1, "
-                    "consecutive_gate_fails=0, prompt_round=?, updated_at=? WHERE id=?",
-                    (next_round, t, srow["id"]),
-                )
-            else:
-                store.execute(
-                    "UPDATE shots SET prompt_status='needs_owner', consecutive_gate_fails=?, updated_at=? WHERE id=?",
-                    (fails, t, srow["id"]),
-                )
+        strikes = int(srow.get("strikes") or 0) + 1
+        if strikes >= limit:
+            detail = (
+                f"{kind} bị trả {strikes} lần (ngưỡng {limit}) — dừng retry, "
+                "cần owner quyết định: sửa lệnh/kịch bản hay hạ cấp artefact."
+            )
+            store.execute(
+                f"UPDATE shots SET {column}=?, prompt_status='needs_owner', "
+                "held_reason=?, held_detail=?, updated_at=? WHERE id=?",
+                (strikes, "HUMAN_REJECT", detail, t, srow["id"]),
+            )
         else:
             store.execute(
-                "UPDATE shots SET consecutive_gate_fails=?, updated_at=? WHERE id=?",
-                (fails, t, srow["id"]),
+                f"UPDATE shots SET {column}=?, updated_at=? WHERE id=?",
+                (strikes, t, srow["id"]),
             )
 
 

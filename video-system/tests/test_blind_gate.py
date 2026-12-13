@@ -480,10 +480,15 @@ def _seed_v2_item_and_shot(store, item_id="itm_v2_bg"):
     )
 
 
-def test_early_fail_closure_and_3fail_circuit_breaker_on_v2(store):
+def test_early_fail_closure_and_3fail_holds_the_shot_on_v2(store):
+    """3 lần bị trả ⇒ GIỮ shot cho owner, không tự xếp lại hàng đợi.
+
+    Trước đây lần thứ 3 chỉ đẩy `needs_revision` rồi đặt lại bộ đếm: muse sửa
+    một vòng, fail tiếp 3 lần nữa mới tới `needs_owner` — tức 6 lượt vẽ lại cho
+    cùng một artefact. Ba lần là ngưỡng (config), và lần thứ 3 phải dừng.
+    """
     _seed_v2_item_and_shot(store, "itm_v2_cb")
 
-    # Fails 1..3 on keyframe -> 3-fail circuit breaker flips prompt_status -> needs_revision
     for fail_num in range(1, 4):
         tid = bg.create_task(store, {
             "item_id": "itm_v2_cb",
@@ -499,29 +504,19 @@ def test_early_fail_closure_and_3fail_circuit_breaker_on_v2(store):
         out = bg.submit_score(store, tid, "muse-03", _score(85))
         assert out["status"] == "failed"
 
-    srow = store.query_one(
-        "SELECT prompt_status, prompt_revision_count, consecutive_gate_fails "
-        "FROM shots WHERE item_id='itm_v2_cb' AND index_num=1"
-    )
-    assert srow["prompt_status"] == "needs_revision"
-    assert srow["prompt_revision_count"] == 1
-    assert srow["consecutive_gate_fails"] == 0
-
-    # Fail 3 more times after prompt_revision -> needs_owner
-    store.execute("UPDATE shots SET prompt_status='approved' WHERE item_id='itm_v2_cb' AND index_num=1")
-    for fail_num in range(1, 4):
-        tid = bg.create_task(store, {
-            "item_id": "itm_v2_cb",
-            "artifact_kind": "keyframe",
-            "artifact_seq": 1,
-            "generator": "muse-01",
-            "narration": "This one goes up empty.",
-            "must_show": ["empty seats"],
-        }, "auto")["task_id"]
-        bg.submit_score(store, tid, "muse-02", _score(80))
-        bg.submit_score(store, tid, "muse-03", _score(85))
-    srow2 = store.query_one("SELECT prompt_status FROM shots WHERE item_id='itm_v2_cb' AND index_num=1")
-    assert srow2["prompt_status"] == "needs_owner"
+        srow = store.query_one(
+            "SELECT prompt_status, keyframe_reject_count, held_reason, held_detail "
+            "FROM shots WHERE item_id='itm_v2_cb' AND index_num=1"
+        )
+        if fail_num < 3:
+            # Chưa đủ 3 lần: không được giữ, và bộ đếm phải là số lần THẬT.
+            assert srow["prompt_status"] != "needs_owner"
+            assert int(srow["keyframe_reject_count"] or 0) == fail_num
+        else:
+            assert srow["prompt_status"] == "needs_owner"
+            assert int(srow["keyframe_reject_count"] or 0) == 3
+            assert srow["held_reason"] == "HUMAN_REJECT"
+            assert "3 lần" in (srow["held_detail"] or "")
 
 
 def test_clip_pass_fail_dynamic_quorum_and_judge_stats(store):

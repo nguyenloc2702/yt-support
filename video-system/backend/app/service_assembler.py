@@ -14,6 +14,7 @@ Rules:
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -190,15 +191,25 @@ class ClipGateError(Exception):
     """Một clip sắp ráp chưa có task chấm mù `pass` cho ĐÚNG bytes hiện tại.
 
     Sự cố `itm_2cae6528d496`: 82 clip vào bản cuối, chỉ 14 clip có task khớp,
-    5 clip đã FAIL vẫn nằm trong video. Ráp phải chặn trước, kèm shot index +
-    lý do để người vận hành biết phải chấm/chấm lại clip nào.
+    5 clip đã FAIL vẫn nằm trong video, 68 clip chưa từng được chấm. Ráp phải
+    chặn trước, kèm shot index + lý do + TOÀN BỘ danh sách shot vi phạm để
+    người vận hành biết phải chấm/chấm lại clip nào, thay vì sửa từng cái một
+    rồi ráp lại.
     """
 
-    def __init__(self, shot_index: int, seq_num: int, reason: str, message: str) -> None:
+    def __init__(
+        self,
+        shot_index: int,
+        seq_num: int,
+        reason: str,
+        message: str,
+        report: dict[str, Any] | None = None,
+    ) -> None:
         self.shot_index = shot_index
         self.seq_num = seq_num
         self.reason = reason
         self.message = message
+        self.report = report or {}
         super().__init__(message)
 
     def as_dict(self) -> dict[str, Any]:
@@ -207,6 +218,7 @@ class ClipGateError(Exception):
             "seq_num": self.seq_num,
             "reason": self.reason,
             "message": self.message,
+            "report": self.report,
         }
 
 
@@ -421,65 +433,246 @@ class AssemblerService:
             "missing_shot_indexes": missing_shot_indexes,
         }
 
-    def _assert_clip_gate_coverage(self, item_id: str, videos: list[dict[str, Any]]) -> None:
-        """Mỗi clip sắp ráp phải có task chấm mù `clip` đã PASS cho ĐÚNG sha.
+    def _assert_clip_gate_coverage(self, item_id: str, videos: list[dict[str, Any]]) -> dict[str, Any]:
+        """Cổng phủ sóng: mỗi shot bàn giao phải có ĐÚNG MỘT phán quyết `pass`.
 
         Chỉ áp cho item pipeline_version >= 2 — job v1 dùng cổng 2 phiếu cũ và
         không sinh task chấm mù, nên đòi task ở đó sẽ chặn oan mọi job cũ.
 
-        Điều kiện eligibility:
-          - có `blind_gate_tasks` row với `artifact_kind='clip'`, `artifact_seq`
-            = seq của clip;
-          - `artifact_sha` khớp `todo_videos.sha256` hiện tại (clip đã bị thay
-            thì task cũ không còn phủ);
-          - `final_verdict='pass'` hoặc `status='passed'`.
+        Điều kiện (mỗi shot còn hiệu lực):
+          - có clip hiệu lực (clip mới nhất phủ shot — cùng quy tắc với
+            `_build_script_assembly_plan`, để cổng kiểm đúng clip sẽ vào bản cuối);
+          - clip đó có ĐÚNG MỘT task chấm mù còn hiệu lực (status != 'void');
+          - task ở trạng thái kết thúc (`passed` / `failed`), không phải `open`;
+          - `artifact_sha` khớp sha clip hiện tại (clip bị thay ⇒ task cũ hết phủ);
+          - kết luận `pass` VÀ điểm >= ngưỡng đọc từ config;
+          - task `failed` chỉ được ráp khi owner đã hạ cấp (`downgrade_approved`).
 
-        Không có cờ override: owner phải chấm clip (hoặc chấm lại) rồi ráp.
+        Beat coverage: beat trong kịch bản phải có ít nhất một shot phủ, và shot
+        không được khai `beat_id` không tồn tại. `shot_card_json` NULL = không
+        biết ⇒ không kết luận (job cũ chưa từng có cột này).
+
+        Task mồ côi (trỏ vào shot/artefact đã biến mất) KHÔNG chặn ráp nhưng
+        luôn nằm trong report — audit đếm được 23 cái tích tụ âm thầm.
+
+        Trả về report; ném `ClipGateError` (kèm report) nếu có bất kỳ shot nào
+        không đủ điều kiện.
         """
         from . import service_blind_gate as blind_gate
 
         row = self.store.query_one("SELECT * FROM items WHERE id=?", (item_id,))
         if int((row or {}).get("pipeline_version") or 1) < 2:
-            # Job v1 dùng cổng 2 phiếu cũ, không sinh task chấm mù.
-            return
+            return {
+                "item_id": item_id, "skipped": True, "reason": "pipeline_v1",
+                "threshold": None, "blocking": [], "blocked_shot_indexes": [],
+                "orphans": [], "beat": {"status": "not_checked"}, "downgraded": [],
+            }
+
         blind_gate._ensure(self.store)
-        for v in videos:
-            seq = int(v["seq_num"])
-            sha = str(v.get("sha256") or "")
+        threshold = blind_gate.pass_threshold()
+
+        shot_rows = self.store.query(
+            "SELECT index_num, status, COALESCE(downgrade_approved, 0) AS downgrade_approved "
+            "FROM shots WHERE item_id=? ORDER BY index_num",
+            (item_id,),
+        )
+        live_indexes = {
+            int(s["index_num"]) for s in shot_rows
+            if (s.get("status") or "") != "superseded"
+        }
+        downgraded_shots = {
+            int(s["index_num"]) for s in shot_rows
+            if int(s.get("downgrade_approved") or 0) == 1
+        }
+
+        # Clip hiệu lực cho từng shot: bản cập nhật mới nhất thắng, đúng như
+        # `_build_script_assembly_plan` chọn layer.
+        effective: dict[int, dict[str, Any]] = {}
+        ordered = sorted(
+            videos,
+            key=lambda v: (
+                str(v.get("updated_at") or v.get("created_at") or ""),
+                int(v.get("seq_num") or 0),
+            ),
+        )
+        for v in ordered:
             raw_cov = v.get("covered_shot_indexes") or []
             try:
-                cov = [int(x) for x in raw_cov]
+                cov = [int(x) for x in (json.loads(raw_cov) if isinstance(raw_cov, str) else raw_cov)]
             except (TypeError, ValueError):
                 cov = []
-            shot_index = cov[0] if cov else seq
-            task = self.store.query_one(
-                "SELECT task_id, artifact_sha, status, final_verdict "
+            if not cov and int(v["seq_num"]) in live_indexes:
+                cov = [int(v["seq_num"])]
+            for ix in cov:
+                if ix in live_indexes:
+                    effective[ix] = v
+
+        seq_to_shots: dict[int, list[int]] = {}
+        seq_to_video: dict[int, dict[str, Any]] = {}
+        missing_clip: list[int] = []
+        if live_indexes:
+            for ix in sorted(live_indexes):
+                v = effective.get(ix)
+                if v is None:
+                    missing_clip.append(ix)
+                    continue
+                seq = int(v["seq_num"])
+                seq_to_shots.setdefault(seq, []).append(ix)
+                seq_to_video.setdefault(seq, v)
+        else:
+            # Item chưa có hàng `shots`: ráp theo danh sách video (fallback của
+            # `_build_script_assembly_plan`) ⇒ kiểm từng video như trước.
+            for v in videos:
+                seq = int(v["seq_num"])
+                raw_cov = v.get("covered_shot_indexes") or []
+                cov = [int(x) for x in raw_cov] if isinstance(raw_cov, list) else []
+                seq_to_shots.setdefault(seq, []).append(cov[0] if cov else seq)
+                seq_to_video.setdefault(seq, v)
+
+        blocking: list[dict[str, Any]] = []
+        downgraded: list[dict[str, Any]] = []
+
+        def _block(code: str, reason: str, shot_indexes: list[int], seq: int | None,
+                   message: str, **extra: Any) -> None:
+            blocking.append({
+                "code": code,
+                "reason": reason,
+                "shot_indexes": sorted(shot_indexes),
+                "seq_num": seq,
+                "message": message,
+                **extra,
+            })
+
+        for ix in missing_clip:
+            _block(
+                "F13", "shot_without_clip", [ix], None,
+                f"Shot {ix} chưa có clip nào — lời thoại có nhưng video không bao giờ chiếu.",
+            )
+
+        for seq, shot_indexes in sorted(seq_to_shots.items()):
+            v = seq_to_video[seq]
+            tasks = self.store.query(
+                "SELECT task_id, artifact_sha, status, final_verdict, final_score "
                 "FROM blind_gate_tasks WHERE item_id=? AND artifact_kind='clip' "
-                "AND artifact_seq=? AND status != 'void' "
-                "ORDER BY created_at DESC LIMIT 1",
+                "AND artifact_seq=? AND status != 'void' ORDER BY created_at DESC",
                 (item_id, seq),
             )
-            if not task:
-                raise ClipGateError(
-                    shot_index, seq, "no_gate_task",
-                    f"Shot {shot_index} (clip seq {seq}) chưa có task chấm mù clip — "
-                    "không được ráp. Chấm clip này (blind gate) rồi ráp lại.",
+            if not tasks:
+                _block(
+                    "F13", "no_gate_task", shot_indexes, seq,
+                    f"Shot {shot_indexes[0]} (clip seq {seq}) chưa có task chấm mù clip.",
                 )
+                continue
+            if len(tasks) > 1:
+                _block(
+                    "F13", "duplicate_gate_task", shot_indexes, seq,
+                    f"Shot {shot_indexes[0]} (clip seq {seq}) có {len(tasks)} task chấm mù "
+                    "còn hiệu lực — không biết phán quyết nào governs. Void bớt một task.",
+                    task_ids=[t["task_id"] for t in tasks],
+                )
+                continue
+
+            task = tasks[0]
+            sha = str(v.get("sha256") or "")
             if sha and str(task.get("artifact_sha") or "") != sha:
-                raise ClipGateError(
-                    shot_index, seq, "stale_gate_task",
-                    f"Shot {shot_index} (clip seq {seq}) chỉ có task chấm mù cho một "
-                    "phiên bản clip KHÁC (sha không khớp) — task cũ đã hết hiệu lực, "
-                    "phải chấm lại clip hiện tại.",
+                _block(
+                    "F13", "stale_gate_task", shot_indexes, seq,
+                    f"Shot {shot_indexes[0]} (clip seq {seq}) chỉ có task cho một phiên bản "
+                    "clip KHÁC (sha không khớp) — phải chấm lại clip hiện tại.",
                 )
-            passed = task.get("final_verdict") == "pass" or task.get("status") == "passed"
-            if not passed:
-                raise ClipGateError(
-                    shot_index, seq, "gate_not_passed",
-                    f"Shot {shot_index} (clip seq {seq}) chưa qua cổng chấm mù "
-                    f"(status={task.get('status')!r}, verdict={task.get('final_verdict')!r}) "
-                    "— không được ráp.",
+                continue
+
+            status = str(task.get("status") or "")
+            if status not in {"passed", "failed"}:
+                _block(
+                    "F13", "gate_not_terminal", shot_indexes, seq,
+                    f"Shot {shot_indexes[0]} (clip seq {seq}) có task ở trạng thái "
+                    f"{status or '(trống)'!r}, chưa kết luận — không được ráp.",
+                    task_id=task["task_id"],
                 )
+                continue
+
+            failed = status == "failed" or task.get("final_verdict") == "fail"
+            below = False
+            if not failed and task.get("final_score") is not None:
+                below = int(task["final_score"]) < threshold
+            if failed or below:
+                if all(i in downgraded_shots for i in shot_indexes):
+                    downgraded.append({
+                        "shot_indexes": sorted(shot_indexes),
+                        "seq_num": seq,
+                        "task_id": task["task_id"],
+                        "reason": "downgrade_approved",
+                    })
+                    continue
+                reason = "gate_not_passed" if failed else "gate_below_threshold"
+                score_txt = (
+                    f"điểm {task.get('final_score')} < ngưỡng {threshold}"
+                    if below else f"status={status!r}"
+                )
+                _block(
+                    "F14", reason, shot_indexes, seq,
+                    f"Shot {shot_indexes[0]} (clip seq {seq}) chưa qua cổng ({score_txt}) "
+                    "— không được ráp. Chấm lại, hoặc owner hạ cấp rõ ràng.",
+                    task_id=task["task_id"],
+                    final_score=task.get("final_score"),
+                )
+
+        beat = blind_gate.beat_coverage(self.store, item_id)
+        if beat.get("uncovered") and beat.get("status") != "unverifiable":
+            _block(
+                "F16", "beat_uncovered", [], None,
+                "Beat không có shot nào phủ: " + ", ".join(beat["uncovered"]),
+                beat_ids=beat["uncovered"],
+            )
+        if beat.get("unknown"):
+            _block(
+                "F17", "beat_unknown", [u["shot_index"] for u in beat["unknown"]], None,
+                "Shot khai beat_id không có trong kịch bản: "
+                + ", ".join(f"{u['beat_id']}@shot{u['shot_index']}" for u in beat["unknown"]),
+                unknown=beat["unknown"],
+            )
+
+        orphans = blind_gate.orphan_gate_tasks(self.store, item_id)
+        report = {
+            "item_id": item_id,
+            "skipped": False,
+            "threshold": threshold,
+            "checked_shots": len(live_indexes) if live_indexes else len(videos),
+            "blocking": blocking,
+            "blocking_codes": blind_gate.hard_fails(blocking),
+            "blocked_shot_indexes": sorted({i for b in blocking for i in b["shot_indexes"]}),
+            "orphans": orphans,
+            "beat": beat,
+            "downgraded": downgraded,
+        }
+
+        if blocking:
+            bad_shots = report["blocked_shot_indexes"]
+            first = blocking[0]
+            lead = first["shot_indexes"][0] if first["shot_indexes"] else 0
+            reasons = ", ".join(sorted({b["reason"] for b in blocking}))
+            seq_txt = (
+                f"clip seq {first['seq_num']}" if first.get("seq_num") else "chưa có clip"
+            )
+            if bad_shots:
+                msg = (
+                    f"Shot {lead} ({seq_txt}): "
+                    f"{len(blocking)} lỗi cổng — {reasons}. "
+                    f"Không được ráp. Shot vi phạm: {bad_shots}."
+                )
+            else:
+                msg = (
+                    f"{len(blocking)} lỗi cổng phủ sóng — {reasons}. Không được ráp. "
+                    f"Chi tiết: {[b['message'] for b in blocking]}."
+                )
+            if orphans:
+                msg += f" Ngoài ra {len(orphans)} task chấm mù mồ côi (báo cáo, không chặn)."
+            raise ClipGateError(
+                int(lead), int(first.get("seq_num") or 0),
+                str(first["reason"]), msg, report,
+            )
+        return report
 
     def confirm_and_assemble(
         self,
@@ -499,8 +692,9 @@ class AssemblerService:
         videos = self.todos.list_videos(item_id)
         # Chặn TRƯỚC khi tốn công chuẩn hoá/ghép: clip không có task pass
         # cho đúng bytes hiện tại thì không được vào bản cuối. (Hàm tự bỏ qua
-        # job pipeline_version < 2.)
-        self._assert_clip_gate_coverage(item_id, videos)
+        # job pipeline_version < 2.) Report được trả lại để task mồ côi và
+        # beat thiếu phủ hiện ra thay vì tích tụ âm thầm.
+        gate_report = self._assert_clip_gate_coverage(item_id, videos)
         progress = self.todos.compute_video_progress(item, videos)
 
         if not videos:
@@ -903,6 +1097,7 @@ class AssemblerService:
                     "watermark_enabled": watermark_actually_burned,
                     "watermark_text": wm_text if watermark_actually_burned else "",
                     "final_sha256": final_sha,
+                    "gate_report": gate_report,
                 },
             )
 
@@ -942,6 +1137,7 @@ class AssemblerService:
                 "watermark_enabled": watermark_actually_burned,
                 "watermark_text": wm_text if watermark_actually_burned else "",
                 "storage_sync": sync_result,
+                "gate_report": gate_report,
             }
 
         except Exception as exc:
