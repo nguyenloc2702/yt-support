@@ -186,6 +186,30 @@ class AssembleLayerError(Exception):
         }
 
 
+class ClipGateError(Exception):
+    """Một clip sắp ráp chưa có task chấm mù `pass` cho ĐÚNG bytes hiện tại.
+
+    Sự cố `itm_2cae6528d496`: 82 clip vào bản cuối, chỉ 14 clip có task khớp,
+    5 clip đã FAIL vẫn nằm trong video. Ráp phải chặn trước, kèm shot index +
+    lý do để người vận hành biết phải chấm/chấm lại clip nào.
+    """
+
+    def __init__(self, shot_index: int, seq_num: int, reason: str, message: str) -> None:
+        self.shot_index = shot_index
+        self.seq_num = seq_num
+        self.reason = reason
+        self.message = message
+        super().__init__(message)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "shot_index": self.shot_index,
+            "seq_num": self.seq_num,
+            "reason": self.reason,
+            "message": self.message,
+        }
+
+
 def _norm_is_complete(path: Path, target_frames: int) -> bool:
     """File norm đã đủ frame chưa — để lượt ráp sau bỏ qua phần đã làm.
 
@@ -397,6 +421,66 @@ class AssemblerService:
             "missing_shot_indexes": missing_shot_indexes,
         }
 
+    def _assert_clip_gate_coverage(self, item_id: str, videos: list[dict[str, Any]]) -> None:
+        """Mỗi clip sắp ráp phải có task chấm mù `clip` đã PASS cho ĐÚNG sha.
+
+        Chỉ áp cho item pipeline_version >= 2 — job v1 dùng cổng 2 phiếu cũ và
+        không sinh task chấm mù, nên đòi task ở đó sẽ chặn oan mọi job cũ.
+
+        Điều kiện eligibility:
+          - có `blind_gate_tasks` row với `artifact_kind='clip'`, `artifact_seq`
+            = seq của clip;
+          - `artifact_sha` khớp `todo_videos.sha256` hiện tại (clip đã bị thay
+            thì task cũ không còn phủ);
+          - `final_verdict='pass'` hoặc `status='passed'`.
+
+        Không có cờ override: owner phải chấm clip (hoặc chấm lại) rồi ráp.
+        """
+        from . import service_blind_gate as blind_gate
+
+        row = self.store.query_one("SELECT * FROM items WHERE id=?", (item_id,))
+        if int((row or {}).get("pipeline_version") or 1) < 2:
+            # Job v1 dùng cổng 2 phiếu cũ, không sinh task chấm mù.
+            return
+        blind_gate._ensure(self.store)
+        for v in videos:
+            seq = int(v["seq_num"])
+            sha = str(v.get("sha256") or "")
+            raw_cov = v.get("covered_shot_indexes") or []
+            try:
+                cov = [int(x) for x in raw_cov]
+            except (TypeError, ValueError):
+                cov = []
+            shot_index = cov[0] if cov else seq
+            task = self.store.query_one(
+                "SELECT task_id, artifact_sha, status, final_verdict "
+                "FROM blind_gate_tasks WHERE item_id=? AND artifact_kind='clip' "
+                "AND artifact_seq=? AND status != 'void' "
+                "ORDER BY created_at DESC LIMIT 1",
+                (item_id, seq),
+            )
+            if not task:
+                raise ClipGateError(
+                    shot_index, seq, "no_gate_task",
+                    f"Shot {shot_index} (clip seq {seq}) chưa có task chấm mù clip — "
+                    "không được ráp. Chấm clip này (blind gate) rồi ráp lại.",
+                )
+            if sha and str(task.get("artifact_sha") or "") != sha:
+                raise ClipGateError(
+                    shot_index, seq, "stale_gate_task",
+                    f"Shot {shot_index} (clip seq {seq}) chỉ có task chấm mù cho một "
+                    "phiên bản clip KHÁC (sha không khớp) — task cũ đã hết hiệu lực, "
+                    "phải chấm lại clip hiện tại.",
+                )
+            passed = task.get("final_verdict") == "pass" or task.get("status") == "passed"
+            if not passed:
+                raise ClipGateError(
+                    shot_index, seq, "gate_not_passed",
+                    f"Shot {shot_index} (clip seq {seq}) chưa qua cổng chấm mù "
+                    f"(status={task.get('status')!r}, verdict={task.get('final_verdict')!r}) "
+                    "— không được ráp.",
+                )
+
     def confirm_and_assemble(
         self,
         item_id: str,
@@ -413,6 +497,10 @@ class AssemblerService:
             raise KeyError(item_id)
 
         videos = self.todos.list_videos(item_id)
+        # Chặn TRƯỚC khi tốn công chuẩn hoá/ghép: clip không có task pass
+        # cho đúng bytes hiện tại thì không được vào bản cuối. (Hàm tự bỏ qua
+        # job pipeline_version < 2.)
+        self._assert_clip_gate_coverage(item_id, videos)
         progress = self.todos.compute_video_progress(item, videos)
 
         if not videos:

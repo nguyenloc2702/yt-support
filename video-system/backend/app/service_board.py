@@ -19,6 +19,7 @@ from .store import Store
 
 # Bảng trừ điểm §4.2 — nguồn chân lý duy nhất trên server (C-1).
 DEFECT_TABLE: dict[str, tuple[float, bool, str]] = {
+    "WATERMARK": (10.0, True, "Watermark/logo cháy sẵn trong khung (logo kênh, chữ ký ©/@handle, nhãn hiệu mờ ở góc) — asset không dùng được"),
     "STATIC_PAN_ONLY": (10.0, True, "Chỉ lia máy/zoom (Ken Burns) trên ảnh tĩnh, không có animation chủ thể thật"),
     "FACE_REFLECTION": (0.4, True, "Mặt/người phản chiếu trong kính/visor"),
     "SUBJECT_OUT_OF_FRAME": (0.4, True, "Subject chính ra khỏi khung khi drift"),
@@ -528,11 +529,22 @@ class BoardService:
         # cụt, mệnh đề ảnh thật có được nêu). Muse thấy trước khi vẽ, không phải
         # sau khi bị 422.
         ct = contract.build(self.store, shot["item_id"], shot["index_num"])
+        # Style phải đi kèm MỌI payload mô tả shot, không chỉ nhánh dispatch
+        # `next_shot`. Board inbox (`empty_ready_shots`/`red_regen_shots`) và
+        # endpoint xem 1 shot cũng là chỗ agent đọc để gen CLIP; thiếu style ở
+        # đây thì clip trôi khỏi style đã khoá dù keyframe đúng.
+        slv_row = self.store.query_one(
+            "SELECT style_lock_version FROM items WHERE id=?", (shot["item_id"],)
+        )
+        slv = (slv_row or {}).get("style_lock_version")
         return {
             "id": shot["id"],
             "item_id": shot["item_id"],
             "index": shot["index_num"],
             "index_num": shot["index_num"],
+            "style_profile": _style_profile_id(slv),
+            "style_block": _style_block(slv),
+            "motion_prompt": shot.get("motion_prompt"),
             "priority": int(shot.get("priority") or 0),
             # C-7: cả hai đều SUY RA, read-only — client không được gửi lên.
             "tier": derive_tier(shot),

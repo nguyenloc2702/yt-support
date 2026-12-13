@@ -79,7 +79,7 @@ from .schemas import (AudioRegenerateRequest, BatchCreate, BgmTrackSubmitJson,
                       WebLoginRequest, WebhookRegister,
                       YouTubePublishRequest, YouTubeVideoPatchRequest)
 from .service_assembler import (AssembleBusyError, AssembleLayerError, AssemblerService,
-                                ShortfallWarningError, ThumbnailMissingError)
+                                ClipGateError, ShortfallWarningError, ThumbnailMissingError)
 from .service_news import (dismiss_news, list_news, push_selected as push_selected_news,
                            run_once as news_run_once, start_news_scheduler)
 from .service_digest import (get_digest_status, get_digest_submission,
@@ -1493,20 +1493,25 @@ def _auto_gate_clip(
             (item_id, int(seq_num)),
         )
         vid_sha = str((vid or {}).get("sha256") or "")
-        open_tasks = store.query(
-            "SELECT task_id, artifact_sha FROM blind_gate_tasks WHERE item_id=? "
-            "AND artifact_kind='clip' AND artifact_seq=? AND status='open' "
+        existing = store.query(
+            "SELECT task_id, artifact_sha, status FROM blind_gate_tasks WHERE item_id=? "
+            "AND artifact_kind='clip' AND artifact_seq=? AND status != 'void' "
             "ORDER BY created_at DESC",
             (item_id, int(seq_num)),
         )
-        for old in open_tasks:
+        # Clip bị THAY THẾ: task cũ — dù đang `open`, `passed` hay `failed` —
+        # trỏ vào bytes không còn tồn tại. Để nguyên thì board vẫn thấy shot
+        # "đã qua cổng" trong khi clip đang dùng là clip mới chưa ai chấm. Nộp
+        # lại Y NGUYÊN bytes (muse retry) thì dùng lại task, không chấm lại.
+        matching = [t for t in existing if str(t.get("artifact_sha") or "") == vid_sha]
+        for old in existing:
             if str(old.get("artifact_sha") or "") != vid_sha:
                 store.execute(
-                    "UPDATE blind_gate_tasks SET status='void' WHERE task_id=? AND status='open'",
+                    "UPDATE blind_gate_tasks SET status='void' WHERE task_id=?",
                     (old["task_id"],),
                 )
-        if open_tasks and str(open_tasks[0].get("artifact_sha") or "") == vid_sha:
-            return {"task_id": open_tasks[0]["task_id"], "reused": True}
+        if matching:
+            return {"task_id": matching[0]["task_id"], "reused": True}
 
         primary_idx = int(shot_indexes[0])
         shot = store.query_one(
@@ -4029,6 +4034,20 @@ def confirm_assemble_todo(
                 "message": e.detail,
                 "hint": "Đang có một lượt ráp chạy cho item này. Chờ xong rồi ráp lại; "
                         "chạy song song sẽ làm hỏng file tạm của nhau.",
+            },
+            status_code=409,
+        )
+    except ClipGateError as e:
+        return JSONResponse(
+            {
+                "error": "clip_gate_unmet",
+                "message": e.message,
+                "failed_clip": e.as_dict(),
+                "hint": (
+                    "Mỗi clip phải có task chấm mù `clip` đã PASS cho đúng bytes "
+                    "hiện tại trước khi ráp. Chấm clip (hoặc chấm lại nếu clip đã "
+                    "bị thay) rồi gọi lại confirm-assemble."
+                ),
             },
             status_code=409,
         )

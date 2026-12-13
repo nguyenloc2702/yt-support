@@ -89,9 +89,14 @@ def test_end_to_end_signal_to_promoted_v2_job_and_buffer_cap(store):
     })
     pid = created["proposal"]["id"]
     for judge in ("muse-02", "muse-03"):
-        psvc.submit_proposal_review(judge, pid, {
-            "paradox_hook": 2.9, "visualizability": 2.8, "data_richness": 1.8, "evergreen_appeal": 1.8,
-        })
+        psvc.submit_proposal_review(
+            judge, pid,
+            {"paradox_hook": 2.9, "visualizability": 2.8,
+             "data_richness": 1.8, "evergreen_appeal": 1.8},
+            "Nghịch lý tự đứng được trong một câu: quá nguy hiểm để giữ, quá giá "
+            "trị để bỏ. Số liệu 420 tấn và $843 triệu đều có nguồn, dựng được "
+            "bằng ảnh truss thật. Người xem tò mò vì sao phải đốt cả trạm.",
+        )
     assert psvc.get_proposal(pid)["status"] == "awaiting_owner"
 
     # 4. Owner approves -> auto creates script_factory_job in stage='needs_research'

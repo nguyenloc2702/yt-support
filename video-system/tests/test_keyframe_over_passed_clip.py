@@ -111,10 +111,15 @@ def test_force_overwrites_and_records_killed_clip(
     assert "deadbeef" in (ev["payload_json"] or "")
 
 
-def test_identical_bytes_rejected_even_on_reupload(
+def test_identical_bytes_are_idempotent_and_do_not_kill_the_clip(
     client, ingest, make_item_fn, import_payload_factory, wav_file, store_fixture
 ):
-    """Luật chống trùng sha phải chạy cả khi shot ĐÃ có keyframe."""
+    """Nộp lại Y NGUYÊN ảnh đang dùng: không đổi gì, nên không được phá gì.
+
+    Bản đầu của luật này TỪ CHỐI mọi ảnh trùng sha, kể cả ảnh đang dùng — muse
+    retry sau lỗi mạng bị 422 oan, và task chấm đang mở không được tái dùng.
+    Đúng phải là: trùng ảnh ĐANG DÙNG ⇒ idempotent; trùng bản CŨ đã bỏ ⇒ từ chối.
+    """
     item_id = _job(client, ingest, make_item_fn, import_payload_factory, wav_file)
     same = _png_bytes()
     assert _upload(client, ingest, item_id, same).status_code == 201
@@ -122,16 +127,29 @@ def test_identical_bytes_rejected_even_on_reupload(
     before = store_fixture.query_one(
         "SELECT sha256 FROM todo_images WHERE item_id=? AND kind='keyframe' "
         "AND seq_num=1", (item_id,))["sha256"]
+    # Giả lập shot đã có clip đạt: nộp lại y nguyên KHÔNG được xoá nó.
+    store_fixture.execute(
+        "UPDATE shots SET video_hash='keepme', board_status='green' "
+        "WHERE item_id=? AND index_num=1", (item_id,))
+    tasks_before = store_fixture.query(
+        "SELECT task_id FROM blind_gate_tasks WHERE item_id=? "
+        "AND artifact_kind='keyframe'", (item_id,))
 
     r = _upload(client, ingest, item_id, same)
-    assert r.status_code == 422, r.text
-    assert "sha256" in r.text.lower() or "trùng" in r.text.lower()
+    assert r.status_code == 201, r.text
 
-    # Ảnh đang dùng không được mất.
     after = store_fixture.query_one(
         "SELECT sha256 FROM todo_images WHERE item_id=? AND kind='keyframe' "
         "AND seq_num=1", (item_id,))["sha256"]
     assert after == before
+    shot = store_fixture.query_one(
+        "SELECT video_hash, board_status FROM shots WHERE item_id=? AND index_num=1",
+        (item_id,))
+    assert shot["video_hash"] == "keepme", "ảnh không đổi thì clip không được mất"
+    tasks_after = store_fixture.query(
+        "SELECT task_id FROM blind_gate_tasks WHERE item_id=? "
+        "AND artifact_kind='keyframe'", (item_id,))
+    assert len(tasks_after) == len(tasks_before), "không được mở thêm vòng chấm"
 
 
 def test_new_keyframe_still_allowed_when_no_clip(

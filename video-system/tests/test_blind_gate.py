@@ -573,3 +573,75 @@ def test_clip_pass_fail_dynamic_quorum_and_judge_stats(store):
     strict_row = next(j for j in stats["judges"] if j["judge"] == "muse-strict")
     assert strict_row["flag"] == "outlier_strict"
     assert strict_row["peer_bias"] < -8.0
+
+
+# --- Watermark: defect code cứng + payload bắt buộc soi ----------------------
+
+def test_watermark_defect_code_is_hard_fail_and_public():
+    """Watermark là lỗi TUYỆT ĐỐI — không phải trừ điểm.
+
+    Sự cố `itm_2cae6528d496`: 82 clip mang "© StickSto" vào bản cuối vì thang
+    chấm không có mã nào để judge gắn cờ.
+    """
+    from backend.app import service_board as sb
+
+    assert "WATERMARK" in sb.DEFECT_TABLE
+    deduction, fail_level, desc = sb.DEFECT_TABLE["WATERMARK"]
+    assert deduction == 10.0, "watermark phải kéo điểm về 0"
+    assert fail_level is True, "watermark phải là hard-fail, không phải trừ điểm thường"
+    assert "watermark" in desc.lower() or "logo" in desc.lower()
+
+    # Không có lỗi nào khác, chỉ watermark → vẫn fail, điểm 0.
+    score, verdict = sb.compute_score_and_verdict(["WATERMARK"], pairing_ok=True)
+    assert score == 0.0
+    assert verdict == "fail"
+
+    codes = {c["code"]: c for c in sb.defect_codes_public()}
+    assert "WATERMARK" in codes
+    assert codes["WATERMARK"]["fail_level"] is True
+
+
+def test_defect_codes_endpoint_lists_watermark(client, admin):
+    r = client.get("/api/v1/board/defect-codes", headers=admin)
+    assert r.status_code == 200, r.text
+    codes = {c["code"]: c for c in r.json()["codes"]}
+    assert "WATERMARK" in codes, sorted(codes)
+    assert codes["WATERMARK"]["fail_level"] is True
+
+
+def test_clip_gate_payload_requires_watermark_and_watermark_hard_fails(store):
+    """Clip payload phải nhắc soi watermark; chấm dính watermark thì hard-fail
+    kể cả khi các chiều khác cho điểm cao."""
+    store.execute(
+        "INSERT INTO todo_images (id,item_id,kind,seq_num,shot_index,image_asset_id) "
+        "VALUES ('kf1','itm_wm','keyframe',1,1,'ast_kf1')"
+    )
+    store.execute(
+        "INSERT INTO shots (id,item_id,index_num,status,visual_prompt) "
+        "VALUES ('s1','itm_wm',1,'pending',?)", (PROMPT,)
+    )
+    store.execute(
+        "INSERT INTO todo_videos (id,item_id,seq_num,video_asset_id,duration_sec,"
+        "covered_shot_indexes) VALUES ('v1','itm_wm',5,'ast_v1',7.0,'[1]')"
+    )
+    task = bg.create_task(store, {
+        "item_id": "itm_wm", "artifact_kind": "clip", "artifact_seq": 5,
+        "narration": "This one goes up empty.",
+        "must_show": ["empty capsule"], "must_not_show": ["crew"],
+    }, "owner")
+    payload = bg.next_task(store, "muse-77")["task"]
+    assert "watermark_clause" in payload
+    assert any("watermark" in str(x).lower() for x in payload["must_not_show"])
+    assert any("logo" in str(x).lower() for x in payload["must_not_show"])
+
+    body = _score(99)  # tổng 99 — nếu không hard-fail thì đã pass
+    body.update({
+        "hard_fail": True,
+        "hard_fail_reason": "WATERMARK: © StickSto burned into bottom-right corner",
+    })
+    body["fix_instruction"] = (
+        "Remove the baked-in watermark/logo and regenerate a clean clip with no branding."
+    )
+    out = bg.submit_score(store, task["task_id"], "muse-78", body)
+    assert out["received"]["total"] == 0
+    assert out["received"]["verdict"] == "fail"

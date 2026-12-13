@@ -351,12 +351,23 @@ def test_new_keyframe_drops_the_clip_drawn_from_the_old_one(
     )
     assert clip.status_code == 201, clip.text
 
-    # Vẽ lại keyframe cho shot 1 → clip cũ phải biến mất.
-    again = client.post(
+    # Vẽ lại keyframe cho shot 1: mặc định PHẢI bị chặn, vì clip đã đạt sẽ bị
+    # xoá (sự cố shot 5 ISS 2026-12-13 — 6 lần clip pass rồi bị xoá âm thầm).
+    blocked = client.post(
         f"/api/v1/todos/{item_id}/images",
         headers=ingest,
         files={"file": ("kf2.png", _png((90, 20, 20)), "image/png")},
         data={"kind": "keyframe", "shot_index": "1", "seq_num": "2"},
+    )
+    assert blocked.status_code == 422, blocked.text
+    assert "clip" in blocked.text.lower() and "force" in blocked.text.lower()
+
+    # Gửi force=true mới được vẽ lại — và khi đó clip cũ phải biến mất.
+    again = client.post(
+        f"/api/v1/todos/{item_id}/images",
+        headers=ingest,
+        files={"file": ("kf2.png", _png((90, 20, 20)), "image/png")},
+        data={"kind": "keyframe", "shot_index": "1", "seq_num": "2", "force": "true"},
     )
     assert again.status_code == 201, again.text
 

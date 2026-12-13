@@ -87,6 +87,16 @@ ANIMATION_CLAUSE = (
     "(Ken Burns) hoặc chủ thể đứng yên hoàn toàn → hard_fail = true, craft = 0, tổng 0. "
     "Evidence bắt buộc nêu rõ chủ thể đã dịch chuyển/biến đổi gì từ đầu tới cuối clip."
 )
+# Watermark là lỗi TUYỆT ĐỐI: asset có watermark/logo cháy sẵn thì không dùng
+# được, không phải chuyện trừ điểm. Đây là lỗ đã để lọt 82 clip mang "© StickSto"
+# vào bản cuối vì thang chấm không hề có mục này.
+WATERMARK_CLAUSE = (
+    "BẮT BUỘC SOI WATERMARK/LOGO: nếu khung hình có watermark, logo kênh, "
+    "chữ ký ©, @handle, tên kênh, hoặc bất kỳ nhãn hiệu nào cháy sẵn trong "
+    "clip/ảnh (kể cả watermark mờ ở góc) → hard_fail = true, và "
+    "`hard_fail_reason` PHẢI bắt đầu bằng `WATERMARK:`. Asset có watermark là "
+    "KHÔNG dùng được, bất kể các chiều điểm khác cao đến đâu."
+)
 _DDL_SCORES = """
 CREATE TABLE IF NOT EXISTS blind_gate_scores (
   id TEXT PRIMARY KEY,
@@ -340,8 +350,22 @@ def _blind_payload(row: dict[str, Any], store: Any = None) -> dict[str, Any]:
             "hoặc đổi ánh sáng chủ đạo → `continuity` = 0 và hard_fail. "
             "Mở cả hai rồi mới chấm."
         )
+    if row["artifact_kind"] == "keyframe":
+        payload["watermark_clause"] = WATERMARK_CLAUSE
+        mn = list(payload["must_not_show"])
+        if not any("watermark" in str(x).lower() or "logo" in str(x).lower() for x in mn):
+            mn.extend(["watermark", "logo"])
+            payload["must_not_show"] = mn
     if row["artifact_kind"] == "clip":
         payload["animation_clause"] = ANIMATION_CLAUSE
+        payload["watermark_clause"] = WATERMARK_CLAUSE
+        # Watermark phải nằm trong danh sách BẮT BUỘC kiểm, không phải tuỳ
+        # chọn. Task do pipeline tạo không truyền must_not_show nên danh sách
+        # rỗng; thêm mặc định để judge nào cũng được nhắc soi watermark.
+        mn = list(payload["must_not_show"])
+        if not any("watermark" in str(x).lower() or "logo" in str(x).lower() for x in mn):
+            mn.extend(["watermark", "logo"])
+            payload["must_not_show"] = mn
         if store is not None:
             try:
                 vrow = store.query_one(

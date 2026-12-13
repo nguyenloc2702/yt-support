@@ -144,12 +144,13 @@ def status(store, identity: str) -> dict[str, Any]:
                     **required_payload(store),
                     "ok": True,
                     "playbook": row.get("playbook") or PLAYBOOK_V2,
-                    # Báo rõ còn nợ guide chấm đề tài hay không — thiếu field này
-                    # thì muse chỉ biết khi ăn 428, và không tự kiểm được trước.
+                    # `missing` chỉ liệt kê thứ CHẶN `ok`. Guide chấm đề tài không
+                    # chặn việc gen/chấm artefact, nên nó không thuộc `missing` —
+                    # trạng thái của nó nằm ở `topic_rubric_acked`.
                     "topic_rubric_acked": tr_acked,
                     "acked_at": row.get("acked_at"),
                     "expires_at": row.get("expires_at"),
-                    "missing": [] if tr_acked else ["topic_rubric"],
+                    "missing": [],
                 }
     return {
         **required_payload(store),

@@ -1392,27 +1392,10 @@ class TodoService:
         # Sự cố 2026-12-13 (shot 5, ISS v7): clip được muse-03 pass 00:54, tới
         # 01:17 một keyframe mới vào, video_hash về NULL, clip biến mất. Shot 5
         # đã bị vậy 6 lần (video_version=6) và không bao giờ xong.
-        if kind == "keyframe" and not force:
-            guard_shots = (
-                [int(shot_index)] if shot_index is not None
-                else [int(x) for x in (covered_shot_indexes or [])]
-            )
-            passed: list[int] = []
-            for _si in guard_shots:
-                _row = self.store.query_one(
-                    "SELECT video_hash FROM shots WHERE item_id=? AND index_num=? "
-                    "AND status != 'superseded'",
-                    (item_id, _si),
-                )
-                if _row and str(_row.get("video_hash") or "").strip():
-                    passed.append(_si)
-            if passed:
-                raise ValueError(
-                    "Shot {} đã có clip ĐẠT. Upload keyframe mới sẽ XOÁ clip đó "
-                    "(clip được vẽ từ ảnh neo cũ nên mất căn cứ). Nếu thật sự "
-                    "muốn vẽ lại, gửi force=true.".format(
-                        ", ".join(str(x) for x in passed))
-                )
+        #
+        # Guard này chạy SAU bước kiểm sha (bên dưới) chứ không phải trước: nộp
+        # lại y nguyên ảnh đang dùng là idempotent, không thay đổi gì nên không
+        # có gì để mất — chặn nó chỉ làm muse retry sau lỗi mạng bị 422 oan.
 
         if raw_bytes is None and file_bytes is not None:
             raw_bytes = file_bytes
@@ -1517,10 +1500,14 @@ class TodoService:
         # đè vừa unlink, xoá mất ảnh hiện hành trong khi `todo_images` vẫn trỏ
         # vào nó.
         #
-        # Trước đây luật chỉ chạy khi CHƯA có row `todo_images` (lần upload đầu),
-        # nên shot đã có keyframe vẫn nộp lại y nguyên bytes cũ được, và vẫn
-        # cascade xoá clip — upload lại một tấm ảnh y hệt lại phá được một clip
-        # đã đạt. Bỏ điều kiện đó.
+        # Ba nhánh, KHÔNG được gộp:
+        #   1. Trùng đúng ảnh ĐANG DÙNG  → idempotent: dùng lại, không cascade,
+        #      không mở vòng chấm mới. Muse retry sau lỗi mạng rơi vào đây, và
+        #      trước bản này họ bị chặn oan.
+        #   2. Trùng một bản CŨ đã bị bỏ → từ chối, đây mới là lỗ 05/12.
+        #   3. Ảnh khác + shot đã có clip đạt → chặn ở guard phía trên.
+        incoming_sha = ""
+        identical = False
         if kind == "keyframe":
             if raw_bytes is not None:
                 incoming_sha = hashlib.sha256(raw_bytes).hexdigest()
@@ -1528,9 +1515,16 @@ class TodoService:
                 incoming_sha = sha256_file(resolved)
             elif download_tmp is not None:
                 incoming_sha = sha256_file(download_tmp)
-            else:
-                incoming_sha = ""
-            if incoming_sha:
+            current = self.store.query_one(
+                "SELECT sha256 FROM todo_images WHERE item_id=? AND kind=? AND seq_num=?",
+                (item_id, kind, int(seq_num)),
+            )
+            current_sha = str((current or {}).get("sha256") or "")
+            # Trùng đúng ảnh ĐANG DÙNG: không có gì đổi, nên không được phá gì.
+            # Vẫn chạy tiếp để cổng tái dùng task chấm đang có (muse retry sau
+            # lỗi mạng không được mở thêm một vòng 3 judge).
+            identical = bool(incoming_sha and current_sha and incoming_sha == current_sha)
+            if incoming_sha and not identical:
                 prefix = f"items/{item_id}/images/{kind}_{int(seq_num):04d}"
                 old = self.store.query_one(
                     "SELECT id FROM assets WHERE sha256=? AND storage_key LIKE ? LIMIT 1",
@@ -1544,6 +1538,32 @@ class TodoService:
                         "Mở ảnh reference rồi vẽ LẠI — nộp lại bản cũ không tính "
                         "là đã sửa."
                     )
+
+        # Ảnh KHÁC ảnh đang dùng ⇒ clip cũ mất căn cứ. Chặn, trừ khi force.
+        # `identical` thì bỏ qua: không đổi ảnh neo thì không có gì để mất.
+        if kind == "keyframe" and not force and not identical:
+            guard_shots = (
+                [int(shot_index)] if shot_index is not None
+                else [int(x) for x in (covered_shot_indexes or [])]
+            )
+            passed: list[int] = []
+            for _si in guard_shots:
+                _row = self.store.query_one(
+                    "SELECT video_hash FROM shots WHERE item_id=? AND index_num=? "
+                    "AND status != 'superseded'",
+                    (item_id, _si),
+                )
+                if _row and str(_row.get("video_hash") or "").strip():
+                    passed.append(_si)
+            if passed:
+                if download_tmp is not None:
+                    download_tmp.unlink(missing_ok=True)
+                raise ValueError(
+                    "Shot {} đã có clip ĐẠT. Upload keyframe mới sẽ XOÁ clip đó "
+                    "(clip được vẽ từ ảnh neo cũ nên mất căn cứ). Nếu thật sự "
+                    "muốn vẽ lại, gửi force=true.".format(
+                        ", ".join(str(x) for x in passed))
+                )
 
         # Da qua kiem tra: gio moi duoc thay artefact. Xoa ban cu KHAC duoi
         # truoc khi ghi. Su co 2026-12-05: muse up lai keyframe shot 2 duoi dang
@@ -1623,7 +1643,10 @@ class TodoService:
                         source_engine, phash, retrieved_at, t, t,
                     ),
                 )
-            if kind == "keyframe" and target_shots:
+            # Ảnh y nguyên ảnh đang dùng ⇒ không đổi ảnh neo, nên KHÔNG được
+            # reset keyframe về pending_review và KHÔNG được xoá clip. Đây là
+            # đường muse retry sau lỗi mạng.
+            if kind == "keyframe" and target_shots and not identical:
                 from .service_contract import command_hash
                 cmd_row = conn.execute(
                     "SELECT visual_prompt FROM shots WHERE item_id=? AND index_num=? "
