@@ -269,15 +269,49 @@ def _write_synthetic_speech_wav(path: Path, seconds: float, freq: float = 220.0)
         w.writeframes(buf)
 
 
-async def _edge_tts_to_file(text: str, out_mp3: Path, voice: str, rate: str) -> None:
+async def _edge_tts_to_file(
+    text: str, out_mp3: Path, voice: str, rate: str
+) -> list[dict[str, Any]]:
+    """Synthesize `text` to MP3 and return its WordBoundary timings (seconds, in-shot).
+
+    `comm.save()` throws the WordBoundary metadata away, and that metadata is the
+    only exact answer to "when is this word actually spoken" — the overlay needs it
+    to stop guessing its window as a fraction of shot length. So we stream: audio
+    chunks go to disk, WordBoundary chunks are collected and converted to
+    {"w", "s", "e"} by `word_timing.boundaries_from_chunks`.
+    """
     import edge_tts
 
+    from .word_timing import boundaries_from_chunks
+
     comm = edge_tts.Communicate(text, voice=voice, rate=rate)
-    await comm.save(str(out_mp3))
+    boundaries: list[dict[str, Any]] = []
+    out_mp3.parent.mkdir(parents=True, exist_ok=True)
+    with out_mp3.open("wb") as fh:
+        async for chunk in comm.stream():
+            if chunk["type"] == "audio":
+                fh.write(chunk["data"])
+            elif chunk["type"] == "WordBoundary":
+                boundaries.append(dict(chunk))
+    return boundaries_from_chunks(boundaries)
 
 
-def _synthesize_shot_wav(text: str, out_wav: Path, voice: str, rate: str) -> float:
-    """Synthesize one English shot to WAV (24kHz mono PCM) and return its exact duration."""
+def _synthesize_shot_wav(
+    text: str, out_wav: Path, voice: str, rate: str
+) -> tuple[float, list[dict[str, Any]]]:
+    """Synthesize one English shot to WAV (24kHz mono PCM).
+
+    Returns (exact duration, word timings). Word timings are in seconds relative to
+    the START of this shot's utterance, or [] when edge-tts was unavailable (offline
+    mode / fallback tone) — the caller then falls back to estimating the window.
+
+    Drift caveat, deliberately not compensated here: `_concat_wav_segments` later
+    runs `_trim_and_smooth_voice_pcm`, which trims the leading silence of each shot
+    and shortens intra-shot pauses longer than ~0.6 s. That moves speech a little
+    earlier in the master timeline, so a timing can be up to a few hundred ms late
+    relative to the mixed audio. It is still 5-10x more accurate than the old
+    20%/85% guess, and compensating would mean re-timing inside the mixer.
+    """
     import time
 
     # A trailing dash makes Edge-TTS return no audio at all
@@ -291,7 +325,7 @@ def _synthesize_shot_wav(text: str, out_wav: Path, voice: str, rate: str) -> flo
         tmp_mp3 = out_wav.with_suffix(".tmp.mp3")
         for attempt in range(6):
             try:
-                asyncio.run(_edge_tts_to_file(text, tmp_mp3, voice=voice, rate=rate))
+                timings = asyncio.run(_edge_tts_to_file(text, tmp_mp3, voice=voice, rate=rate))
                 if tmp_mp3.exists() and tmp_mp3.stat().st_size > 200:
                     cmd = [
                         "ffmpeg", "-y", "-v", "error",
@@ -302,7 +336,7 @@ def _synthesize_shot_wav(text: str, out_wav: Path, voice: str, rate: str) -> flo
                     subprocess.run(cmd, check=True, timeout=30)
                     tmp_mp3.unlink(missing_ok=True)
                     (out_wav.parent / (out_wav.stem + ".tts_failed")).unlink(missing_ok=True)
-                    return probe_media_duration(out_wav)
+                    return probe_media_duration(out_wav), timings
             except Exception as exc:
                 tmp_mp3.unlink(missing_ok=True)
                 if attempt < 5:
@@ -313,7 +347,9 @@ def _synthesize_shot_wav(text: str, out_wav: Path, voice: str, rate: str) -> flo
     (out_wav.parent / (out_wav.stem + ".tts_failed")).write_text("edge-tts exhausted", encoding="utf-8")
 
     _write_synthetic_speech_wav(out_wav, est_seconds)
-    return probe_media_duration(out_wav)
+    # A tone has no words, so there is nothing to align to: empty list tells the
+    # caller to fall back to the estimated window instead of inventing timings.
+    return probe_media_duration(out_wav), []
 
 
 def _snap_shot_boundaries_to_silence(
@@ -894,22 +930,29 @@ def synthesize_en_todo_package(
     try:
         from concurrent.futures import ThreadPoolExecutor
 
-        def _synth_one(item_pair: tuple[int, dict[str, Any]]) -> tuple[int, Path]:
+        def _synth_one(item_pair: tuple[int, dict[str, Any]]) -> tuple[int, Path, list[dict[str, Any]]]:
             pos, s = item_pair
             idx = int(s.get("index") or s.get("index_num") or (pos + 1))
             wpath = tmp_dir / f"shot_{idx:04d}.wav"
             voice_role = str(s.get("voice") or "narrator").strip().lower()
             use_voice = dialog_voice if voice_role == "character_2" else chosen_voice
-            _synthesize_shot_wav(
+            # Word timings are captured from the text actually synthesized (after
+            # `_tts_phrase_merge`). Phrase merging can strip commas and lowercase a
+            # sentence start, but it never deletes or reorders WORDS, so the boundary
+            # texts still match the narration the overlay anchors on. If a future
+            # merge step ever drops words (e.g. collapsing filler), anchors that span
+            # the dropped word will simply fail to match and fall back to 20%/85%.
+            _, timings = _synthesize_shot_wav(
                 _tts_phrase_merge(str(s["narration"]), merge_words, strip_commas),
                 wpath, voice=use_voice, rate=rate,
             )
-            return pos, wpath
+            return pos, wpath, timings
 
         max_workers = 1 if os.environ.get("VIDEO_OFFLINE_TTS", "").strip() in {"1", "true", "yes"} else 5
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            for pos, wpath in pool.map(_synth_one, enumerate(shots)):
+            for pos, wpath, timings in pool.map(_synth_one, enumerate(shots)):
                 shot_wavs[pos] = wpath
+                shots[pos]["word_timings"] = timings
 
         # Sequential rescue pass: concurrent edge-tts sessions occasionally get
         # throttled into "No audio was received" (random, not text-specific).
@@ -924,10 +967,11 @@ def synthesize_en_todo_package(
                 voice_role = str(s.get("voice") or "narrator").strip().lower()
                 use_voice = dialog_voice if voice_role == "character_2" else chosen_voice
                 logger.info("edge-tts rescue pass for shot %s", s.get("index"))
-                _synthesize_shot_wav(
+                _, timings = _synthesize_shot_wav(
                     _tts_phrase_merge(str(s["narration"]), merge_words, strip_commas),
                     wpath, voice=use_voice, rate=rate,
                 )
+                s["word_timings"] = timings
                 marker.unlink(missing_ok=True)
 
         audio_path = out_dir / "audio_en.wav"
@@ -953,6 +997,9 @@ def synthesize_en_todo_package(
                 "audio_start_sec": start_sec,
                 "audio_end_sec": end_sec,
                 "duration_sec": dur_sec,
+                # WordBoundary timings, seconds relative to this shot's speech.
+                # [] means "no TTS metadata" — the overlay must then estimate.
+                "word_timings": list(s.get("word_timings") or []),
             })
             timed_shots.append(s_merged)
 

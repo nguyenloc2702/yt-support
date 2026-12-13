@@ -15,6 +15,8 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
+from .pipeline_en.word_timing import align_callout, from_json
+
 ALLOWED_KINDS = frozenset({
     "stat_card", "gauge", "progress_bar", "label_tag", "timeline_badge",
 })
@@ -141,7 +143,10 @@ _ON_SCREEN_KIND = {
 _CALLOUT_POSITIONS = ("top_right", "bottom_left", "top_left", "bottom_right")
 
 
-def build_callout_spec(shot: dict[str, Any] | None) -> dict[str, Any]:
+def build_callout_spec(
+    shot: dict[str, Any] | None,
+    word_timings: list[dict[str, Any]] | str | None = None,
+) -> dict[str, Any]:
     """Dựng `callout_spec` tất định từ một shot — để ảnh AI luôn sạch chữ.
 
     Ba nhánh, đúng thứ tự ưu tiên:
@@ -149,10 +154,17 @@ def build_callout_spec(shot: dict[str, Any] | None) -> dict[str, Any]:
     2. `key_numbers` không rỗng     -> mỗi số một item, nhãn qua `_number_label`.
     3. Không có gì                  -> `{"items": []}` (hợp lệ, không vẽ gì).
 
-    Không có word-timing trong pipeline này, nên cửa sổ hiển thị suy theo tỉ lệ
-    của độ dài shot (`audio_end_sec - audio_start_sec`): vào ở 20%, ra ở 85%.
-    Đây là offset TƯƠNG ĐỐI trong clip, không phải mốc tuyệt đối trên timeline
-    audio — `render_overlay_assets` cắt theo độ dài layer.
+    Cửa sổ hiển thị (`start_sec`/`end_sec`, offset TƯƠNG ĐỐI trong clip, không phải
+    mốc tuyệt đối trên timeline audio) có hai chế độ:
+
+    - CÓ word-timings (`WordBoundary` của TTS, cột `shots.word_timings_json` hoặc
+      key `word_timings` trong shot): bám đúng lúc từ khoá được đọc, qua
+      `word_timing.align_callout`. Anchor ưu tiên chính `on_screen_text`, rồi tới
+      `key_numbers[].anchor_word` — dạng ĐỌC của con số ("twenty-seven"), thứ duy
+      nhất khớp được với boundary; "27 YEARS" thì không bao giờ khớp.
+    - KHÔNG có timings (job cũ, hoặc TTS offline): giữ nguyên luật cũ — vào ở 20%,
+      ra ở 85% độ dài shot. Nhánh này phải byte-identical với bản trước để job cũ
+      render y hệt.
     """
     if not isinstance(shot, dict):
         return {"items": []}
@@ -170,6 +182,12 @@ def build_callout_spec(shot: dict[str, Any] | None) -> dict[str, Any]:
     if win_end <= win_start:
         win_end = win_start + 0.5
 
+    timings = from_json(
+        word_timings if word_timings is not None else shot.get("word_timings_json")
+    )
+    if not timings:
+        timings = from_json(shot.get("word_timings"))
+
     items: list[dict[str, Any]] = []
     ost = str(shot.get("on_screen_text") or "").strip()
     if ost:
@@ -184,8 +202,9 @@ def build_callout_spec(shot: dict[str, Any] | None) -> dict[str, Any]:
             "start_sec": win_start,
             "end_sec": win_end,
         })
-        return {"items": items}
+        return {"items": _with_word_window(items, [ost], shot, timings, dur)}
 
+    anchors: list[str] = []
     for i, kn in enumerate(shot.get("key_numbers") or []):
         if not isinstance(kn, dict):
             continue
@@ -205,6 +224,9 @@ def build_callout_spec(shot: dict[str, Any] | None) -> dict[str, Any]:
                     value = f"{num:,}"
         if not value:
             continue
+        anchor_word = str(kn.get("anchor_word") or "").strip()
+        if anchor_word:
+            anchors.append(anchor_word)
         items.append({
             "kind": "stat_card",
             "value": value,
@@ -216,7 +238,37 @@ def build_callout_spec(shot: dict[str, Any] | None) -> dict[str, Any]:
         })
         if len(items) >= MAX_ITEMS_PER_SHOT:
             break
-    return {"items": items}
+    return {"items": _with_word_window(items, anchors, shot, timings, dur)}
+
+
+def _with_word_window(
+    items: list[dict[str, Any]],
+    anchors: list[str],
+    shot: dict[str, Any],
+    timings: list[dict[str, Any]],
+    dur: float,
+) -> list[dict[str, Any]]:
+    """Ghi đè cửa sổ 20%/85% bằng cửa sổ bám lời đọc, nếu tìm được anchor.
+
+    Không có timings / không khớp anchor -> trả `items` nguyên vẹn, tức là giữ
+    đúng cửa sổ cũ. `anchor_word` của `key_numbers` được thêm vào sau anchor
+    chính, vì đó là dạng ĐỌC của con số và là thứ duy nhất khớp với boundary.
+    """
+    if not items or not timings:
+        return items
+    candidates = [a for a in anchors if a]
+    for kn in shot.get("key_numbers") or []:
+        if isinstance(kn, dict):
+            aw = str(kn.get("anchor_word") or "").strip()
+            if aw and aw not in candidates:
+                candidates.append(aw)
+    if not candidates:
+        return items
+    aligned = align_callout({"items": items, "anchor": candidates}, timings, dur)
+    for it in items:
+        it["start_sec"] = aligned["in_sec"]
+        it["end_sec"] = aligned["out_sec"]
+    return items
 
 
 def _load_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
