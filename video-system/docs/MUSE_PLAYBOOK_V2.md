@@ -10,7 +10,7 @@
   chung lượt preflight ở trên):
   `POST /api/v1/muse/preflight` với body
   `{"playbook": "MUSE_PLAYBOOK@v2", "topic_rubric": "TOPIC_RUBRIC@v1"}`.
-  Đọc `docs/TOPIC_RUBRIC.md` trước — mốc điểm từng trục, sàn `hook` 2,5, cách
+  Đọc `docs/TOPIC_RUBRIC.md` trước — mốc điểm từng trục, sàn `hook` **2,9**, cách
   dùng `evidence.outlier_ratio`, và luật phản biện chéo. Thiếu ack thì
   `GET /api/v1/muse-proposals/next` và `POST /api/v1/muse-proposals/{id}/reviews`
   trả **428 `topic_rubric_required`**. Guide này chỉ cần cho khâu đề xuất — vẽ
@@ -30,7 +30,7 @@
 | `script_critique` | Phản biện mù `fact_ledger` & nhịp giữ chân >= 90/100 (khác Writer). | `POST /api/v1/script-factory/jobs/{id}/critique` |
 | `script_revision` / `script_write` | Viết/sửa kịch bản từ `fact_ledger` + `>= 4` chương + `callout_spec`. | `POST /api/v1/script-factory/jobs/{id}/script` |
 | `script_research` | Thu `>= 5` fact (2 nguồn hoặc 1 nguồn `.gov`/NASA/CSB/SEC) + `>= 3` ảnh thật. | `POST /api/v1/script-factory/jobs/{id}/research` |
-| `long_proposal_review` | Chấm mù pitch video dài trên 4 trục (`>= 9.0/10`). | `POST /api/v1/muse-proposals/{id}/reviews` |
+| `long_proposal_review` | Chấm mù pitch video dài trên 4 trục (`>= 9.0/10`). Comment bắt buộc ≥ 40 ký tự, nêu chứng cứ, và phải nêu rõ đồng ý hay phản đối comment của người chấm trước (đọc `reviews[].comment` trong payload). | `POST /api/v1/muse-proposals/{id}/reviews` |
 | `signal_pitch` | Nhặt `topic_signals` viết Pitch nghịch lý (`mode="long_video"`). | `POST /api/v1/muse-proposals` |
 
 ## 3. Hai Style Rạch Ròi & Show Bible

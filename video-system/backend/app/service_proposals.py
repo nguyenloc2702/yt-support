@@ -81,15 +81,18 @@ def long_pass_score() -> float:
 
 
 def hook_floor() -> float:
-    """Sàn cứng cho trục `hook`.
+    """Sàn cứng cho trục `hook` — mặc định 2.9.
 
-    Rubric cũ chỉ so TỔNG với 9.5, nên hook 2.5/3 vẫn pass nếu ba trục kia cao —
+    Rubric cũ chỉ so TỔNG với ngưỡng, nên hook 2,8/3 vẫn pass nếu ba trục kia cao —
     trục quyết định "người ta có bấm vào không" lại là trục duy nhất không có
-    sàn. Đo 80 phiếu thật (2026-12-13): hook tb 2.83, chỉ 2/80 cho điểm tối đa,
-    tức hook gần như hằng số và không phân biệt được gì; pass/fail do
-    topicality/freshness/feasibility quyết. Sàn này trả hook về đúng vai.
+    sàn. Đo 96 phiếu chấm đúng trục trên prod (snapshot 2026-12-13 09:50, toàn bộ
+    là long_video nên trục là `paradox_hook`): tb 2,80, dồn vào 2,8 (44 phiếu) và
+    2,9 (27 phiếu), chỉ 1/96 chạm trần 3,0 — tức gần như hằng số, không phân biệt
+    được gì. Với sàn 2.5 luật này vô hại: lật 0 phiếu đang pass. Sàn 2.9 đúng chỗ
+    phân bố tách đôi: 67/96 phiếu dưới sàn, 25/45 phiếu đang pass bị lật.
+    Sàn này trả hook về đúng vai.
     """
-    return _env_float("VIDEO_PROPOSAL_HOOK_FLOOR", 2.5)
+    return _env_float("VIDEO_PROPOSAL_HOOK_FLOOR", 2.9)
 
 
 def comment_min_chars() -> int:

@@ -703,6 +703,112 @@ def test_hook_floor_forces_fail_regardless_of_total(client, agents_hdrs):
     assert res.json()["reviews"][0]["verdict"] == "fail", "sàn hook phải thắng tổng"
 
 
+def test_hook_floor_default_is_29(client, agents_hdrs):
+    """Sàn hook mặc định 2,9: 2,8 trượt dù tổng 9,8 ≥ 9,5; đúng 2,9 thì pass.
+
+    Đo 135 phiếu thật: hook dồn ở 2,9 (94 phiếu), 2,8 (21), chỉ 7 cho 3,0. Sàn
+    2,5 cũ lật 0/92 phiếu đang pass nên vô hại; sàn 2,9 lật 42/92. Test này chốt
+    đúng biên trên một đề xuất short (ngưỡng tổng 9,5): 2,8 fail, 2,9 pass.
+    """
+    r = _propose(client, agents_hdrs["muse-1"])
+    assert r.status_code == 201, r.text
+    pid = r.json()["proposal"]["id"]
+
+    # 2,8 + 3 + 2 + 2 = 9,8 ≥ 9,5 — nếu không có sàn thì đây là pass.
+    low = client.post(
+        f"/api/v1/muse-proposals/{pid}/reviews",
+        headers=agents_hdrs["muse-2"],
+        json={
+            "dimensions": {"hook": 2.8, "topicality": 3.0,
+                           "freshness": 2.0, "feasibility": 2.0},
+            "comment": "Mâu thuẫn chỉ hiện ra khi đọc sang câu thứ hai: cái giá của "
+                       "việc bỏ trạm không nằm ngay câu mở đầu. Nguồn NASA có mốc "
+                       "2030 nên topicality cao, tư liệu ảnh đủ dựng 60 giây.",
+        },
+    )
+    assert low.status_code == 201, low.text
+    low_rev = next(rv for rv in low.json()["reviews"] if rv["reviewer"] == "muse-2")
+    assert low_rev["score"] == 9.8, "2,8 + 3 + 2 + 2 phải là 9,8"
+    assert low_rev["verdict"] == "fail", "hook 2,8 dưới sàn 2,9 phải thắng tổng 9,8"
+
+    # 2,9 + 3 + 2 + 2 = 9,9 — 2,9 đúng bằng sàn nên phải pass.
+    ok = client.post(
+        f"/api/v1/muse-proposals/{pid}/reviews",
+        headers=agents_hdrs["muse-3"],
+        json={
+            "dimensions": {"hook": 2.9, "topicality": 3.0,
+                           "freshness": 2.0, "feasibility": 2.0},
+            "comment": "Mâu thuẫn hiện rõ ngay câu đầu: trạm 13 năm xây, 25 năm ở, "
+                       "nay có ngày bị đốt. Người xem quen chủ đề vũ trụ sẽ bấm vào "
+                       "để biết vì sao. Đồng ý với muse-2 về nguồn NASA, nhưng hook "
+                       "đã tự đứng được trong một câu.",
+        },
+    )
+    assert ok.status_code == 201, ok.text
+    ok_rev = next(rv for rv in ok.json()["reviews"] if rv["reviewer"] == "muse-3")
+    assert ok_rev["score"] == 9.9, "2,9 + 3 + 2 + 2 phải là 9,9"
+    assert ok_rev["verdict"] == "pass", "2,9 đúng bằng sàn nên phải pass, không phải fail"
+
+
+def test_hook_floor_applies_to_long_rubric(client, agents_hdrs):
+    """Sàn phải bắt trên `paradox_hook` của đề xuất long — đường đang chạy thật.
+
+    Toàn bộ đề xuất trên prod là long_video. Trước 2026-12-13 rubric được chọn
+    theo hình dạng payload, nên đề xuất long gửi bộ trục short vẫn được chấm và
+    sàn rơi vào `hook` do người chấm tự đặt. Test này chốt: long phải dùng
+    paradox_hook, và 2,8 trượt còn 2,9 đạt.
+    """
+    r = client.post("/api/v1/muse-proposals", headers=agents_hdrs["muse-1"],
+                    json={
+                        "title": "Đề xuất long để kiểm sàn paradox_hook",
+                        "hook": "Một câu chuyện về cây cầu.",
+                        "mode": "long_video", "lang": "en",
+                        "target_seconds": 720,
+                        "paradox": "Cây cầu đứng được vì nó liên tục dịch chuyển.",
+                        "key_numbers": [{"value": 27, "source": "Caltrans"},
+                                        {"value": 1937, "source": "Caltrans"}],
+                        "visual_scenes": [{"scene": "mặt cầu"}, {"scene": "gối cầu"}],
+                        "source_url": "https://example.com/floor-long-boundary",
+                    })
+    assert r.status_code == 201, r.text
+    pid = r.json()["proposal"]["id"]
+
+    # Bộ trục short trên đề xuất long phải bị từ chối (không còn lách được rubric)
+    wrong = client.post(f"/api/v1/muse-proposals/{pid}/reviews",
+                        headers=agents_hdrs["muse-2"],
+                        json={"dimensions": {"hook": 3, "topicality": 3,
+                                             "freshness": 2, "feasibility": 2},
+                              "comment": "Gửi sai bộ trục: đề xuất này là long nên "
+                                         "phải chấm paradox_hook, không phải hook."})
+    assert wrong.status_code == 422, wrong.text
+
+    # 2,8 + 2,8 + 2 + 2 = 9,6 ≥ 9,0 → nếu không có sàn thì đây là pass
+    low = client.post(f"/api/v1/muse-proposals/{pid}/reviews",
+                      headers=agents_hdrs["muse-2"],
+                      json={"dimensions": {"paradox_hook": 2.8, "visualizability": 2.8,
+                                           "data_richness": 2.0, "evergreen_appeal": 2.0},
+                            "comment": "Nghịch lý chỉ hiện ra khi đọc sang câu hai; câu "
+                                       "mở đầu vẫn là mô tả. Số liệu 27 feet có nguồn "
+                                       "Caltrans nên data_richness cao."})
+    assert low.status_code == 201, low.text
+    lr = next(rv for rv in low.json()["reviews"] if rv["reviewer"] == "muse-2")
+    assert lr["score"] == 9.6
+    assert lr["verdict"] == "fail", "paradox_hook 2,8 dưới sàn phải thắng tổng 9,6"
+
+    # 2,9 + 2,8 + 2 + 2 = 9,7 → 2,9 đúng sàn nên pass
+    ok = client.post(f"/api/v1/muse-proposals/{pid}/reviews",
+                     headers=agents_hdrs["muse-3"],
+                     json={"dimensions": {"paradox_hook": 2.9, "visualizability": 2.8,
+                                          "data_richness": 2.0, "evergreen_appeal": 2.0},
+                           "comment": "Nghịch lý tự đứng được trong một câu: cầu đứng vì "
+                                      "nó dịch chuyển. Đồng ý với muse-2 về số liệu, "
+                                      "nhưng hook đã đủ mạnh nên tôi cho 2,9."})
+    assert ok.status_code == 201, ok.text
+    orv = next(rv for rv in ok.json()["reviews"] if rv["reviewer"] == "muse-3")
+    assert orv["score"] == 9.7
+    assert orv["verdict"] == "pass", "2,9 đúng sàn phải pass trên rubric long"
+
+
 # --------------------------------------------------------------------------
 # Q6 — script-writer tiêu thụ hàng chờ: convert-to-brief
 # --------------------------------------------------------------------------

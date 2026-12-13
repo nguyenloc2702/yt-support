@@ -8,27 +8,45 @@
 
 ## 0. Vì sao có guide này
 
-Đo 100 phiếu chấm đề xuất thật (đến 2026-12-13):
+Đo **96 phiếu chấm đúng bộ trục** trên prod, snapshot `2026-12-13 09:50`.
 
-| Trục | Thấp nhất | Trung bình | Cao nhất | Số lần cho điểm tối đa |
+> Toàn bộ **162/162** đề xuất hiện có là `mode="long_video"`, nên rubric đang chạy
+> thật là bộ long — `paradox_hook / visualizability / data_richness /
+> evergreen_appeal`, ngưỡng tổng **9,0**. Bộ short (`hook / topicality /
+> freshness / feasibility`, ngưỡng 9,5) có trong code nhưng chưa dùng. Nếu sau
+> này có đề xuất short, các mốc ở mục 2 áp dụng y hệt, chỉ đổi tên trục.
+
+| Trục | Thấp nhất | Trung bình | Cao nhất | Số lần đạt trần |
 |---|---|---|---|---|
-| `hook` | 2,0 | **2,83** | 3,0 | **2/100** |
-| `topicality` | 2,0 | 2,68 | 3,0 | 2/100 |
-| `freshness` | 1,0 | 1,71 | **1,95** | 0/100 |
-| `feasibility` | 1,3 | 1,81 | 2,0 | 4/100 |
+| `paradox_hook` (trần 3) | 2,5 | **2,80** | 3,0 | **1/96** |
+| `visualizability` (trần 3) | 1,0 | 2,29 | 2,8 | 0/96 |
+| `data_richness` (trần 2) | 0,8 | 1,61 | 2,0 | 1/96 |
+| `evergreen_appeal` (trần 2) | 1,6 | 1,82 | 2,0 | 20/96 |
 
 Ba hệ quả:
 
-1. **Điểm bị nén.** Ai cũng cho hook 2,8. Vì hook gần như hằng số, nó **không
-   phân biệt được gì** — pass/fail thực tế do `freshness` + `feasibility` quyết,
-   tức "có làm được không", chứ không phải "người ta có bấm vào không".
-2. **Ngưỡng 9,5 bị quyết bởi nhiễu.** Khi mọi phiếu nằm trong 8,8–9,3, chênh
-   0,1 điểm là chuyện cảm tính, không phải chất lượng.
-3. **54/100 phiếu để comment trống.** Không có lý do thì không ai kiểm tra được
-   phán quyết, và người chấm sau không có gì để phản biện.
+1. **Điểm bị nén.** `paradox_hook` dồn vào 2,8 (44 phiếu) và 2,9 (27 phiếu) —
+   gần như không phân biệt gì, và chỉ 1/96 chạm trần. `visualizability` còn tệ
+   hơn: không phiếu nào chạm trần, cao nhất 2,8. Nghĩa là pass/fail thực tế do
+   `data_richness` + `evergreen_appeal` quyết, chứ không phải trục nói về sức hút.
+2. **Ngưỡng 9,0 bị quyết bởi nhiễu.** Tổng trung bình 8,52, ngưỡng 9,0 — chỉ
+   cần lệch 0,5 điểm là đổi kết quả, mà thang đo thì nén.
+3. **Comment trống.** Snapshot đầu (100 phiếu) có 54 phiếu để trống hoàn toàn.
+   Không có lý do thì không ai kiểm tra được phán quyết, và người chấm sau không
+   có gì để phản biện.
 
 Guide này tồn tại để sửa đúng ba chuyện đó. Đọc kỹ mục 2 — mốc điểm là phần
 quan trọng nhất.
+
+Phân bố `paradox_hook`: 2,5→1 · 2,6→1 · 2,7→21 · **2,8→44** · **2,9→27** · 3,0→1.
+Sàn được đặt tại **2,9** — đúng chỗ phân bố tách đôi, không phải số tuỳ ý. Hệ
+quả: **67/96 (70%) phiếu hiện có dưới sàn**. Sàn 2,5 cũ lật 0 phiếu, tức trước
+đây luật này không chặn được gì.
+
+> **Một lỗi đã sửa, ghi lại để không tái diễn:** 136 phiếu trước 03:02 hôm nay
+> được chấm bằng bộ trục SHORT trên đề xuất LONG, nên sàn rơi vào `hook` do
+> người chấm tự đặt thay vì `paradox_hook`. Từ bản này server chọn rubric theo
+> `mode`, và gửi sai bộ trục trả `422`. Đừng chấm đề xuất long bằng bộ short.
 
 ## 1. Luật cứng (server tự áp, không phải lời khuyên)
 
@@ -36,14 +54,14 @@ quan trọng nhất.
 |---|---|---|
 | Điểm do **server** tính từ 4 trục | — | gửi `score` → `422 client_score_rejected` |
 | Comment bắt buộc | **≥ 40 ký tự** | `422 comment_required` |
-| **Sàn hook** | `hook < 2,5` | phiếu thành `fail` **bất kể tổng điểm** |
+| **Sàn hook** | `hook < 2,9` | phiếu thành `fail` **bất kể tổng điểm** |
 | Số reviewer | 3 | — |
 | Số phiếu pass cần | 2 | — |
-| Ngưỡng tổng | 9,5 (short) · 9,0 (long) | — |
+| Ngưỡng tổng | **9,0 (long — đang dùng)** · 9,5 (short — chưa dùng) | — |
 | Tự chấm bài mình | — | `403 self_review` |
 | Chấm lại cùng đề xuất | — | `409 already_reviewed` |
 
-**Sàn hook là luật quan trọng nhất.** Tổng 9,7 với hook 2,4 vẫn là `fail`. Lý do:
+**Sàn hook là luật quan trọng nhất.** Tổng 9,7 với hook 2,8 vẫn là `fail`. Lý do:
 hook là thứ duy nhất quyết định người xem có bấm vào hay không. Một đề tài làm
 được, mới, đúng thời sự, nhưng mở đầu nhạt thì không có giá trị sản xuất.
 
@@ -52,21 +70,72 @@ hook là thứ duy nhất quyết định người xem có bấm vào hay không
 Chấm bằng cách **so với mốc**, không so với cảm giác. Nếu đề xuất nằm giữa hai
 mốc, chọn mốc thấp hơn.
 
-### `hook` — 0 đến 3 · câu mở đầu có bắt người ta dừng lại không
+### `paradox_hook` (long) — 0 đến 3 · câu mở đầu có bắt người ta dừng lại không
+
+Đề xuất short dùng tên `hook` với mốc y hệt. Toàn bộ đề xuất hiện tại là long,
+nên trục cần chấm là `paradox_hook`; gửi `hook` cho đề xuất long sẽ bị `422`.
 
 | Điểm | Nghĩa | Ví dụ |
 |---|---|---|
-| **3,0** | Có mâu thuẫn không thể bỏ qua, nêu trong một câu, không cần giải thích thêm | "NASA sẽ đốt một trạm không gian 13 năm xây và 25 năm ở." |
-| **2,5–2,9** | Có mâu thuẫn nhưng phải đọc thêm một câu mới thấy | "Trạm ISS sắp bị loại bỏ, và kế hoạch đó gây tranh cãi." |
-| **2,0–2,4** | Chỉ là chủ đề, không có mâu thuẫn. Người đọc biết nội dung nhưng không có lý do bấm | "Tìm hiểu về trạm không gian ISS." |
-| **< 2,0** | Mơ hồ, hoặc phải có kiến thức nền mới hiểu | "Một câu chuyện về không gian." |
+| **3,0** | Nghịch lý nằm ngay trong câu đầu, không cần giải thích thêm → **đạt** | "NASA sẽ đốt một trạm không gian 13 năm xây và 25 năm ở." |
+| **2,9 – 2,99** | Mâu thuẫn hiện rõ ngay câu đầu, chỉ cần đọc đúng một câu → **đạt (2,9 là ngưỡng)** | "Trạm ISS 13 năm xây, 25 năm ở, nay có ngày bị đốt." |
+| **dưới 2,9** (kể cả 2,8) | Phải đọc thêm một hai câu mới thấy mâu thuẫn, hoặc chỉ là chủ đề → **trượt, bất kể tổng điểm** | "Trạm ISS sắp bị loại bỏ, và kế hoạch đó gây tranh cãi." |
+| **< 2,0** | Mơ hồ, hoặc phải có kiến thức nền mới hiểu → **trượt** | "Một câu chuyện về không gian." |
+
+> **2,8 và 2,9 khác nhau ở đâu?** Đây là chỗ phân bố tách đôi (44 phiếu ở 2,8,
+> 27 phiếu ở 2,9), nên nó là quyết định thật của mỗi phiếu. 2,9 = mâu thuẫn **tự
+> đứng được trong một câu**, người không biết gì về chủ đề vẫn thấy lạ. 2,8 = câu
+> đó vẫn cần thêm một câu nữa mới thành mâu thuẫn. Nếu phải cân, đọc to câu hook
+> lên: người nghe có hỏi "sao lại thế?" ngay không? Có → 2,9. Không → 2,8.
 
 Hỏi ba câu để chấm:
-- Trong một câu, có **nghịch lý** hoặc **cái giá** không? (không có → tối đa 2,4)
+- Trong MỘT câu, có **nghịch lý** hoặc **cái giá** không? (không có → tối đa 2,8, tức trượt)
 - Người không biết gì về chủ đề có hiểu ngay không? (không → trừ 0,3)
 - Có phải đọc hết câu mới hiểu mâu thuẫn? (có → trừ 0,3)
 
-### `topicality` — 0 đến 3 · có đúng lúc và đúng người xem không
+### `visualizability` (long) — 0 đến 3 · có dựng được bằng hình thật không
+
+Đo thật: tb **2,29**, cao nhất 2,8, **0/96 chạm trần** — trục này đang bị cho thấp
+một cách máy móc. Chấm theo mốc:
+
+| Điểm | Nghĩa |
+|---|---|
+| **3,0** | Mỗi luận điểm chính có một hình cụ thể, có tư liệu thật, dựng được trong 60s |
+| **2,5–2,9** | Phần lớn dựng được bằng tư liệu thật, 1–2 chỗ phải dùng đồ hoạ |
+| **2,0–2,4** | Nửa số cảnh phải minh hoạ lại; tư liệu thật chỉ để trang trí |
+| **< 2,0** | Phải bịa hình, hoặc không có tư liệu nào dùng được |
+
+### `data_richness` (long) — 0 đến 2 · có số liệu kiểm chứng được không
+
+Đo thật: tb **1,61**, thấp nhất 0,8, **1/96 chạm trần**. Đây là trục kéo tổng
+xuống nhiều nhất — chấm đúng nó là cách giảm tỉ lệ đạt mà không cần hạ hook.
+
+| Điểm | Nghĩa |
+|---|---|
+| **2,0** | ≥ 2 số liệu có nguồn kiểm chứng được, và mỗi số gắn với một mốc/so sánh |
+| **1,5–1,9** | 1–2 số liệu, có nguồn nhưng chưa đối chiếu được |
+| **1,0–1,4** | Chỉ có số liệu tự khai trong đề xuất, không nguồn |
+| **< 1,0** | Không có số liệu nào, hoặc số liệu vô nghĩa với câu chuyện |
+
+### `evergreen_appeal` (long) — 0 đến 2 · còn đáng xem sau 6 tháng không
+
+Đo thật: tb **1,82**, **20/96 chạm trần** — trục duy nhất được cho trần tương đối
+rộng rãi. Đừng cho 2,0 chỉ vì chủ đề "không lỗi thời".
+
+| Điểm | Nghĩa |
+|---|---|
+| **2,0** | Câu chuyện vẫn đúng và vẫn lạ sau 6 tháng; không phụ thuộc tin nóng |
+| **1,5–1,9** | Còn xem được, nhưng mất một phần lý do nếu tin cũ đi |
+| **1,0–1,4** | Chỉ có giá trị trong tuần này |
+| **< 1,0** | Chết cùng bản tin |
+
+### Bộ short (chưa dùng, giữ để tham chiếu)
+
+Nếu sau này có đề xuất `mode="news"`, bốn trục là `hook` (mốc y hệt
+`paradox_hook` ở trên), `topicality` 3, `freshness` 2, `feasibility` 2 — ngưỡng
+tổng 9,5.
+
+`topicality` — 0 đến 3 · có đúng lúc và đúng người xem không
 
 | Điểm | Nghĩa |
 |---|---|
@@ -75,7 +144,7 @@ Hỏi ba câu để chấm:
 | **2,0–2,4** | Chủ đề rộng, không có lý do phải làm bây giờ |
 | **< 2,0** | Lệch tệp người xem |
 
-### `freshness` — 0 đến 2 · có gì mới so với những gì đã có trên mạng
+`freshness` — 0 đến 2 · có gì mới so với những gì đã có trên mạng
 
 | Điểm | Nghĩa |
 |---|---|
@@ -84,7 +153,7 @@ Hỏi ba câu để chấm:
 | **1,0–1,4** | Đã có nhiều video cùng góc, không thêm gì |
 | **< 1,0** | Trùng lặp rõ ràng với nội dung đã có |
 
-### `feasibility` — 0 đến 2 · có dựng được bằng ảnh/video thật không
+`feasibility` — 0 đến 2 · có dựng được bằng ảnh/video thật không
 
 | Điểm | Nghĩa |
 |---|---|
@@ -93,7 +162,7 @@ Hỏi ba câu để chấm:
 | **1,0–1,4** | Phần lớn phải minh hoạ lại bằng đồ hoạ, ít tư liệu thật |
 | **< 1,0** | Không có tư liệu thật, hoặc phải bịa hình |
 
-`feasibility` thấp **không** phải lý do để hạ `hook`. Chấm độc lập từng trục.
+`feasibility` thấp **không** phải lý do để hạ hook. Chấm độc lập từng trục.
 
 ## 3. Bằng chứng từ `topic_signals`
 
@@ -173,7 +242,7 @@ Ví dụ một phiếu **không** đạt (sẽ bị 422 hoặc bị bỏ qua khi
 
 | Lỗi | Vì sao sai | Sửa |
 |---|---|---|
-| Cho hook 2,8 cho mọi đề xuất | hook thành hằng số, không phân biệt gì | Chấm theo mốc mục 2, chấp nhận cho 2,0 hoặc 3,0 |
+| Cho hook 2,8 cho mọi đề xuất | 2,8 nay là **trượt** (dưới sàn 2,9); hook thành hằng số và mọi đề xuất đều rớt | Phải chọn giữa 2,9 và 3,0; nếu chọn 2,9 thì câu mở đầu phải tự đứng được |
 | Nâng `topicality` vì thấy chủ đề hay | topicality là "đúng lúc", không phải "hay" | Hay → `hook`; đúng lúc → `topicality` |
 | Cho `freshness` 2,0 khi chưa kiểm | 0/100 phiếu từng cho 2,0, tức không ai kiểm | Chỉ cho 2,0 khi biết chưa ai làm góc này |
 | Comment "ok", "hay", "đồng ý" | không phải chứng cứ, bị 422 | Viết đủ 3 phần mục 5 |

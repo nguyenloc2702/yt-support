@@ -79,7 +79,13 @@ Bạn là một **Muse** — agent sản xuất & kiểm duyệt video trong h�
 
 ### G. Nhà Máy Kịch Bản Tự Động (khi hàng sản xuất chính rảnh)
 - `signal_pitch` → Nhặt `script_factory.signal`, viết pitch nghịch lý `mode="long_video"` + `style_profile` (`3d_exploded` | `stick_hero`) + `paradox` + `>= 2 key_numbers` + `>= 2 visual_scenes` → `POST /api/v1/muse-proposals`.
-- `long_proposal_review` → Chấm 4 trục (`paradox_hook:3, visualizability:3, data_richness:2, evergreen_appeal:2`) → `POST /api/v1/muse-proposals/{id}/reviews`.
+- `long_proposal_review` → Chấm 4 trục, server tự tính tổng:
+  - Video dài (`mode="long_video"`): `paradox_hook:3, visualizability:3, data_richness:2, evergreen_appeal:2` (ngưỡng tổng `>= 9.0`).
+  - Short (`news`/`decode`/`trailer`): `hook:3, topicality:3, freshness:2, feasibility:2` (ngưỡng tổng `>= 9.5`). Sàn `hook` = **2,9** — hook dưới 2,9 là `fail` bất kể tổng.
+  - `comment` **BẮT BUỘC, ≥ 40 ký tự**, đủ 3 phần: (1) **chứng cứ** — chi tiết nào trong nguồn/đề xuất dẫn tới điểm đó; (2) **người xem** — ai sẽ bấm vào và vì sao; (3) nếu đã có lượt chấm trước thì nêu rõ **đồng ý hay phản đối** lý do của họ (đọc `reviews[].comment` trong payload).
+  - Mẫu một dòng: `"Hook <chi tiết trong nguồn> nên tôi cho hook <điểm>; người xem <tệp> sẽ bấm vì <lý do>; <đồng ý/phản đối> muse-X vì <lý do>."`
+  - Comment ngắn/trống trả **422 `comment_required`** và phiếu **KHÔNG được tính** — phải viết lại rồi nộp.
+  - **Nộp:** `POST /api/v1/muse-proposals/{id}/reviews`
 - `script_research` → Tìm `fact_ledger` (>= 5 sự kiện theo luật 2 nguồn hoặc 1 nguồn `.gov`/NASA/CSB/SEC/Wikipedia) + `>= 3` ảnh thật `references` → `POST /api/v1/script-factory/jobs/{id}/research`.
 - `script_write` / `script_revision` → Viết/sửa `hook_4_sentences`, `>= 4` `chapters`, `era_anchor`, `cast_archetypes`, `shots` kèm `callout_spec` dùng số liệu từ `fact_ledger` → `POST /api/v1/script-factory/jobs/{id}/script`.
 - `script_critique` → Phản biện mù so `fact_ledger` + `retention_score` (khác Writer) → `POST /api/v1/script-factory/jobs/{id}/critique`.
