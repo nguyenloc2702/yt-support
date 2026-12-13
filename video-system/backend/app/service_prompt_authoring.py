@@ -81,6 +81,119 @@ _TEXT_REQUEST_RE = re.compile(
     re.IGNORECASE,
 )
 
+# ---------------------------------------------------------------------------
+# prompt-no-names — tên riêng trong lệnh gen kéo theo khuôn mặt nhận ra được
+# ---------------------------------------------------------------------------
+#
+# Model ảnh gặp tên người thật ("Elon Musk") thì vẽ một khuôn mặt giống người
+# đó thay vì chủ thể cách điệu của style. Tên trong lệnh gen là lỗi người viết,
+# không phải lỗi của model. Vai trò ("the engineer", "the pilot") thì hợp lệ.
+#
+# Chống dương tính giả:
+#   - khớp theo word-boundary, không khớp substring ("Ann" ≠ "announcement");
+#   - tên chỉ gồm các từ vai trò chung ("The Engineer") bị bỏ qua;
+#   - chỉ soi phần SAU style_block — tên nằm trong style block không tính.
+
+# Từ chỉ vai trò/nghề — xuất hiện trong character sheet nhưng KHÔNG phải tên riêng.
+_ROLE_WORDS = frozenset({
+    "the", "a", "an", "engineer", "pilot", "scientist", "technician",
+    "commander", "captain", "doctor", "nurse", "soldier", "guard", "worker",
+    "astronaut", "cosmonaut", "narrator", "character", "hero", "villain",
+    "woman", "man", "girl", "boy", "child", "mother", "father", "crowd",
+    "operator", "mechanic", "officer", "agent", "analyst", "manager", "ceo",
+})
+
+_QUOTED_SPEECH_RE = re.compile(
+    r'"[^"\n]{2,}"'                      # "straight double quotes"
+    r"|“[^”\n]{2,}”"                     # “curly double quotes”
+    r"|‘[^’\n]{2,}’"                     # ‘curly single quotes’
+    r"|(?:^|[\s(\[])'[^'\n]{3,}'(?=[\s.,!?;:)\]]|$)"  # 'single' có khoảng trắng
+    r"|^[-—–]\s+\S"                      # — dòng thoại kiểu kịch bản
+)
+
+
+def character_names(store: Store, item_id: str) -> list[str]:
+    """Tên riêng của nhân vật trong job (character sheet, bản mới nhất mỗi tên).
+
+    Đọc `character_sheets.name` — `role` là vai trò, không phải tên. Tên chỉ
+    gồm từ vai trò chung bị loại (xem `_ROLE_WORDS`).
+    """
+    try:
+        rows = store.query(
+            "SELECT name FROM character_sheets WHERE item_id=? ORDER BY name ASC, version DESC",
+            (item_id,),
+        )
+    except Exception:  # noqa: BLE001 — bảng có thể chưa tồn tại ở DB cũ
+        return []
+    seen: list[str] = []
+    for row in rows:
+        name = " ".join(str(row.get("name") or "").split())
+        if len(name) < 3 or name in seen:
+            continue
+        tokens = [t for t in re.findall(r"[a-z0-9']+", name.lower())]
+        if tokens and all(t in _ROLE_WORDS for t in tokens):
+            continue
+        seen.append(name)
+    return seen
+
+
+def _name_pattern(name: str) -> re.Pattern[str]:
+    """Regex word-boundary cho tên nhiều từ, cho phép khoảng trắng/gạch nối."""
+    words = [w for w in re.split(r"[\s\-]+", name.strip()) if w]
+    body = r"[\s\-]+".join(re.escape(w) for w in words)
+    return re.compile(rf"(?<![A-Za-z0-9]){body}(?![A-Za-z0-9])", re.IGNORECASE)
+
+
+def check_prompt_no_names(
+    store: Store, item_id: str, visual_prompt: str, style_block: str | None = None
+) -> list[dict[str, Any]]:
+    """Trả bản ghi lỗi F18 cho mỗi tên nhân vật lọt vào lệnh gen (rỗng = sạch)."""
+    from . import service_blind_gate as blind_gate
+
+    text = " ".join(str(visual_prompt or "").split())
+    if not text:
+        return []
+    if style_block:
+        block = " ".join(str(style_block).split())
+        if block and text.startswith(block):
+            text = text[len(block):]
+        if block:
+            text = text.replace(block, " ")
+    records: list[dict[str, Any]] = []
+    for name in character_names(store, item_id):
+        match = _name_pattern(name).search(text)
+        if match:
+            records.append(blind_gate.defect(
+                "F18", f'tên nhân vật "{match.group(0)}" nằm trong visual_prompt'))
+    return records
+
+
+def narration_has_quoted_speech(narration: str) -> bool:
+    return bool(_QUOTED_SPEECH_RE.search(str(narration or "")))
+
+
+def check_dialogue_fit(shot: dict[str, Any]) -> list[dict[str, Any]]:
+    """`quote` phải là lời trích dẫn + voice character_2; `scene` thì ngược lại."""
+    from . import service_blind_gate as blind_gate
+
+    shot_type = str(shot.get("shot_type") or "").strip().lower()
+    voice = str(shot.get("voice") or "").strip().lower()
+    narration = str(shot.get("narration") or "")
+    quoted = narration_has_quoted_speech(narration)
+    records: list[dict[str, Any]] = []
+    if shot_type == "quote":
+        if voice != "character_2":
+            records.append(blind_gate.defect(
+                "F19", f'shot_type=quote nhưng voice={voice or "(trống)"}, phải là character_2'))
+        if not quoted:
+            records.append(blind_gate.defect(
+                "F19", "shot_type=quote nhưng lời thoại không có câu trích dẫn nào"))
+    elif shot_type == "scene" and quoted:
+        records.append(blind_gate.defect(
+            "F19", "shot_type=scene nhưng lời thoại có câu trích dẫn — phải khai là quote"))
+    return records
+
+
 _DDL_REVIEWS = """
 CREATE TABLE IF NOT EXISTS shot_prompt_reviews (
   id TEXT PRIMARY KEY,
@@ -320,7 +433,17 @@ def submit_prompt_draft(
             409, "Shot đang ở trạng thái `needs_owner` sau Circuit Breaker — cần owner xử lý.", "shot_needs_owner"
         )
 
-    from . import service_blind_gate as blind_gate
+    # Loại shot và lời thoại phải khớp nhau TRƯỚC khi nộp lệnh gen. Phát hiện ở
+    # bước render thì đã đốt một lượt vẽ + một lượt chấm.
+    dialogue_defects = check_dialogue_fit(shot)
+    if dialogue_defects:
+        raise PromptAuthoringError(
+            422,
+            "Loại shot không khớp lời thoại: "
+            + " | ".join(d["detail"] for d in dialogue_defects)
+            + " Sửa `shot_type`/`voice`/lời thoại ở bước viết kịch bản.",
+            "dialogue_fit",
+        )
 
     profile = resolve_style_profile(item.get("style_lock_version"))
     style_prefix = " ".join(profile["style_block"].split())
@@ -352,6 +475,19 @@ def submit_prompt_draft(
                     f"`visual_prompt` chứa từ cấm của style `{profile['id']}`: {term!r}.",
                     "banned_style_term",
                 )
+
+    # Tên riêng nhân vật trong lệnh gen ⇒ model vẽ khuôn mặt nhận ra được thay
+    # vì chủ thể cách điệu. Vai trò ("the engineer") hợp lệ; "Elon Musk" thì không.
+    name_defects = check_prompt_no_names(store, item_id, visual_raw, profile["style_block"])
+    if name_defects:
+        raise PromptAuthoringError(
+            422,
+            "`visual_prompt` chứa tên riêng của nhân vật ("
+            + ", ".join(d["detail"] for d in name_defects)
+            + "). Dùng vai trò (\"the engineer\") thay cho tên — tên thật khiến model "
+              "vẽ một khuôn mặt nhận ra được thay vì chủ thể cách điệu.",
+            "prompt_names_person",
+        )
 
     motion_raw = " ".join(str(body.get("motion_prompt") or "").split())
     if len(motion_raw) < 25:
