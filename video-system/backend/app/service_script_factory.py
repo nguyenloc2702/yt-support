@@ -834,8 +834,8 @@ def promote_to_pipeline_v2(store: Store, job_id: str, actor: str = "factory") ->
                 cs_json = json.dumps(s["callout_spec"], ensure_ascii=False) if s.get("callout_spec") else None
                 conn.execute(
                     "INSERT OR IGNORE INTO shots (id,item_id,script_version,index_num,shot_type,narration,"
-                    "audio_start_sec,audio_end_sec,status,prompt_status,callout_spec_json,"
-                    "created_at,updated_at) VALUES (?,?,1,?,?,?,?,?,'pending','needs_draft',?,?,?)",
+                    "audio_start_sec,audio_end_sec,status,prompt_status,motion_prompt,callout_spec_json,"
+                    "created_at,updated_at) VALUES (?,?,1,?,?,?,?,?,'pending','needs_draft',?,?,?,?)",
                     (
                         new_id("sht"),
                         item_id,
@@ -844,6 +844,7 @@ def promote_to_pipeline_v2(store: Store, job_id: str, actor: str = "factory") ->
                         s["narration"],
                         round(cursor_sec, 3),
                         s_end,
+                        s.get("motion_prompt"),
                         cs_json,
                         t_now,
                         t_now,

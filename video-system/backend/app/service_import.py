@@ -50,6 +50,24 @@ def _callout_json(shot: dict) -> str | None:
     return json.dumps(spec, ensure_ascii=False)
 
 
+def _motion_prompt_for(shot: dict) -> str | None:
+    """Animation instruction for an imported shot.
+
+    A script JSON written elsewhere rarely carries `motion_prompt`, and a shot
+    with no motion instruction is animated as a still image with a camera pan —
+    the STATIC_PAN_ONLY hard-fail. Derive one from the shot type when missing.
+    """
+    given = str(shot.get("motion_prompt") or "").strip()
+    if len(given) >= 25:
+        return given
+    try:
+        from .pipeline_en.script_generator_en import build_motion_prompt
+
+        return build_motion_prompt(shot, int(shot.get("index") or 1))
+    except Exception:  # noqa: BLE001 — never block an import on motion shaping
+        return given or None
+
+
 # ---------------------------------------------------------------------------
 # audio probe — wav via stdlib header, other formats via probe adapter (ffprobe)
 # ---------------------------------------------------------------------------
@@ -389,13 +407,14 @@ class ImportGate:
             for s in clean:
                 conn.execute(
                     "INSERT INTO shots (id,item_id,script_version,index_num,shot_type,"
-                    "narration,audio_start_sec,audio_end_sec,visual_prompt,"
+                    "narration,audio_start_sec,audio_end_sec,visual_prompt,motion_prompt,"
                     "on_screen_text,on_screen_type,callout_spec_json,keyframe_asset_id,"
                     "keyframe_hash,character_ids,status,created_at,"
-                    "updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (new_id("shot"), item_id, script_version, s["index"], s["shot_type"],
                      s["narration"], s["audio_start_sec"], s["audio_end_sec"],
-                     s["visual_prompt_clean"], s["on_screen_text"], s["on_screen_type"],
+                     s["visual_prompt_clean"], _motion_prompt_for(s),
+                     s["on_screen_text"], s["on_screen_type"],
                      _callout_json(s),
                      s["_kf_asset_id"], s.get("keyframe_sha256"),
                      json.dumps(s.get("character_ids") or []),

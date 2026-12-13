@@ -53,6 +53,10 @@ def normalize_english_text(text: str) -> str:
     s = re.sub(r"\s+", " ", s).strip()
     # A trailing dash makes Edge-TTS return no audio at all
     s = re.sub(r"[\u2013\u2014\s-]+$", "", s).strip()
+    # Một mảnh cắt ở ranh giới mệnh đề có thể kết thúc bằng "," hoặc ";" —
+    # cộng thêm "." sẽ thành ",." và TTS đọc sai. Đổi dấu treo thành dấu chấm.
+    if s and s[-1] in ",;:":
+        s = s[:-1].rstrip() + "."
     if s and s[-1] not in ".!?":
         s += "."
     return s
@@ -70,7 +74,24 @@ ENGINE_VERSION = "story-architect-v2.1"
 
 TRANSCRIPT_MAX_CHARS = 24_000      # ~6k words ≈ 20+ minutes of source narration
 WORDS_PER_SEC = 2.65               # English documentary narration pace
-WORDS_PER_SHOT = 38                # 12-18s macro-shot ≈ 25-45 words
+
+
+def _env_int(name: str, default: int, lo: int, hi: int) -> int:
+    raw = os.environ.get(name)
+    try:
+        val = int(str(raw).strip()) if raw not in (None, "") else default
+    except (TypeError, ValueError):
+        val = default
+    return max(lo, min(hi, val))
+
+
+# Nhịp cắt. Đo trên 4 video mẫu (yt-dlp + ffmpeg scene detect):
+# 11,9-12,3 cuts/phút, tức một hình mới mỗi ~5s. Hệ thống cũ để 38 từ/shot
+# (~14s) ⇒ 5,9 cuts/phút, hình đứng quá lâu nên tụt retention.
+# 20 từ ≈ 7,5s ≈ 8 cuts/phút là mức tăng an toàn mà lời vẫn liền mạch; hạ tiếp
+# bằng env khi đã nghe lại audio và thấy ổn.
+WORDS_PER_SHOT = _env_int("VIDEO_WORDS_PER_SHOT", 20, 8, 38)
+MAX_SHOTS = _env_int("VIDEO_MAX_SHOTS", 240, 40, 400)
 MIN_LLM_SOURCE_WORDS = 80          # below this, deterministic path is better
 LLM_TIMEOUT_SEC = 120
 
@@ -556,7 +577,7 @@ def _normalize_llm_shot(s: dict[str, Any], pos: int, total: int) -> dict[str, An
         chapter = int(chapter_raw) if chapter_raw is not None else None
     except (TypeError, ValueError):
         chapter = None
-    return _attach_callout({
+    shot = {
         "index": pos,
         "shot_type": shot_type,
         "narration": narr,
@@ -568,7 +589,9 @@ def _normalize_llm_shot(s: dict[str, Any], pos: int, total: int) -> dict[str, An
         "on_screen_type": ost_type,
         "visual_brief": brief,
         "key_numbers": _normalize_key_numbers(s.get("key_numbers")),
-    })
+    }
+    shot["motion_prompt"] = build_motion_prompt(shot, pos)
+    return _attach_callout(shot)
 
 
 def normalize_llm_shots(raw_shots: list[Any]) -> list[dict[str, Any]]:
@@ -703,6 +726,53 @@ def _bubble_text(shot: dict[str, Any]) -> str:
     return first or narr[:60]
 
 
+# Chuyển động theo loại shot. Phải là chuyển động của CHỦ THỂ, không chỉ máy
+# quay: `submit_prompt_draft` từ chối motion_prompt chỉ có pan/zoom (Ken Burns)
+# và đó đúng là hard-fail STATIC_PAN_ONLY nhiều nhất của job thật.
+_MOTION_BY_SHOT_TYPE: dict[str, str] = {
+    "scene": (
+        "the main character steps into frame and reaches for the focal object, "
+        "the object lifts and turns under their hand, dust and steam drift off it; "
+        "in the last third the character settles while the steam keeps rising"
+    ),
+    "diagram": (
+        "the focal object builds itself up piece by piece — segments slide into place, "
+        "the bars rise one after another, a needle sweeps to its mark and a stamp "
+        "descends onto the band; the last third holds while the bars keep pulsing"
+    ),
+    "quote": (
+        "the speaker turns toward the viewer, shoulders drop and the expression shifts "
+        "from tension to certainty, the empty bubble space brightens as they speak; "
+        "the last third holds on the face while the light keeps drifting"
+    ),
+    "crowd": (
+        "the crowd sways and turns as one body, the main character steps forward out of "
+        "the row and points at the focal object, the rows behind compress and shift; "
+        "the last third holds while the crowd keeps breathing"
+    ),
+}
+
+
+def build_motion_prompt(shot: dict[str, Any], index: int = 1) -> str:
+    """Animation instruction for the video model — chuyển động chủ thể, 30/40/30.
+
+    Sinh tại thời điểm viết script để `motion_prompt` không còn rỗng: trước đây
+    cột này chỉ được muse điền tay, nên 100% shot ra video với một ảnh tĩnh và
+    chỉ có lia máy — đúng lỗi STATIC_PAN_ONLY.
+    """
+    st = str(shot.get("shot_type") or "scene").lower()
+    brief = str(shot.get("visual_brief") or "").strip() or _brief_from_narration(
+        str(shot.get("narration") or "")
+    )
+    camera = _SCENE_CAMERAS[(index - 1) % len(_SCENE_CAMERAS)]
+    body = _MOTION_BY_SHOT_TYPE.get(st, _MOTION_BY_SHOT_TYPE["scene"])
+    return (
+        f"Subject: {brief}. "
+        f"Motion: {body}. "
+        f"Camera: {camera}, never a freeze frame."
+    )
+
+
 def build_visual_prompt(shot: dict[str, Any], index: int, total: int) -> str:
     """Expand a beat into a full keyframe/shot prompt using the 4-type framework.
 
@@ -778,22 +848,62 @@ def build_visual_prompt(shot: dict[str, Any], index: int, total: int) -> str:
 # ---------------------------------------------------------------------------
 # Deterministic fallback chunking (no LLM) — public behaviour unchanged
 # ---------------------------------------------------------------------------
+def _split_sentence_at_clauses(sentence: str, max_words: int,
+                               min_fragment: int = 5) -> list[str]:
+    """Cắt MỘT câu dài thành nhiều mệnh đề đủ dài để làm một shot.
+
+    Ranh giới hợp lệ: `;` `:` `,` và gạch ngang dài — đúng những chỗ người nói
+    thật sự ngắt hơi, nên TTS đọc từng mảnh vẫn nghe tự nhiên. Mảnh nào ngắn
+    hơn `min_fragment` từ thì gộp vào mảnh trước, tránh shot 2-3 từ vô nghĩa.
+    """
+    if max_words <= 0 or len(sentence.split()) <= max_words:
+        return [sentence]
+    parts = [p.strip() for p in re.split(r"(?<=[;:,])\s+|\s+[—–]\s+", sentence) if p.strip()]
+    if len(parts) <= 1:
+        return [sentence]
+
+    chunks: list[str] = []
+    buf: list[str] = []
+    for part in parts:
+        if buf and len(" ".join([*buf, part]).split()) > max_words:
+            chunks.append(" ".join(buf))
+            buf = [part]
+        else:
+            buf.append(part)
+    if buf:
+        chunks.append(" ".join(buf))
+
+    merged: list[str] = []
+    for chunk in chunks:
+        if merged and len(chunk.split()) < min_fragment:
+            merged[-1] = f"{merged[-1]} {chunk}".strip()
+        else:
+            merged.append(chunk)
+    return merged or [sentence]
+
+
 def split_script_text_into_shots(
     script_text: str,
-    target_words_per_shot: int = 38,
+    target_words_per_shot: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Split raw English script text into macro-shots (~12-18s / 35-45 words per shot).
+    """Split raw English script text into shots of ~`target_words_per_shot` words.
 
     Supports either:
-    - Paragraph/line-separated scenes (each non-empty line or paragraph is a macro-scene,
+    - Paragraph/line-separated scenes (each non-empty line or paragraph is a scene,
       optionally formatted as `Narration || Visual Prompt`), OR
-    - Continuous prose (automatically grouped on sentence boundaries into 12-18s macro-shots,
-      while short <65-word demo scripts still split cleanly into >= 2 shots).
+    - Continuous prose (grouped on sentence boundaries, then split again at CLAUSE
+      boundaries when a single sentence is longer than the target).
+
+    Clause splitting matters: a shot is a VISUAL cut, not a grammatical unit. The
+    reference videos cut every ~5s while the narration runs straight through, so a
+    long sentence has to be able to span two shots. Splitting only on `.` capped
+    us at 5,9 cuts/min against their 11,9-12,3.
 
     Every shot is routed through the 4-type shot framework (scene / quote / crowd /
     diagram) with heuristic beat classification, so even the no-LLM fallback never
     repeats one identical visual template.
     """
+    max_w_target = int(target_words_per_shot or WORDS_PER_SHOT)
     raw_lines = [ln.strip() for ln in script_text.strip().splitlines() if ln.strip()]
     if not raw_lines:
         raise ValueError("script_text is empty")
@@ -815,23 +925,30 @@ def split_script_text_into_shots(
             if len(raw_lines) > 1 and len(words) <= 50:
                 raw_items.append((ln_clean, None))
             elif len(sentences) <= 1:
-                raw_items.append((ln_clean, None))
+                # Một câu duy nhất vẫn có thể dài hơn một shot — vẫn phải cắt ở
+                # mệnh đề, nếu không cả đoạn thành một hình đứng 12-18s.
+                single_w = 18 if total_words_all < 70 else max(8, max_w_target)
+                for piece in _split_sentence_at_clauses(ln_clean, single_w):
+                    raw_items.append((piece, None))
             else:
                 buf: list[str] = []
                 buf_words = 0
                 if len(raw_lines) == 1 and total_words_all < 70:
                     max_w = 18
                 else:
-                    max_w = max(28, int(target_words_per_shot))
+                    max_w = max(8, max_w_target)
                 for sent in sentences:
-                    sw = len(sent.split())
-                    if buf and buf_words + sw > max_w:
-                        raw_items.append((" ".join(buf), None))
-                        buf = [sent]
-                        buf_words = sw
-                    else:
-                        buf.append(sent)
-                        buf_words += sw
+                    # Câu dài hơn một shot thì cắt tiếp ở ranh giới mệnh đề,
+                    # không để một hình phải "gánh" cả câu 40 từ.
+                    for piece in _split_sentence_at_clauses(sent, max_w):
+                        pw = len(piece.split())
+                        if buf and buf_words + pw > max_w:
+                            raw_items.append((" ".join(buf), None))
+                            buf = [piece]
+                            buf_words = pw
+                        else:
+                            buf.append(piece)
+                            buf_words += pw
                 if buf:
                     raw_items.append((" ".join(buf), None))
 
@@ -857,6 +974,7 @@ def split_script_text_into_shots(
         }
         prompt = vprompt or build_visual_prompt(shot, idx, total)
         shot["visual_prompt"] = prompt
+        shot["motion_prompt"] = build_motion_prompt(shot, idx)
         _attach_callout(shot)
         shots.append(shot)
     return shots
@@ -910,7 +1028,7 @@ def build_en_shots_from_transcript_segments(
                 if target_duration_sec and target_duration_sec > 0
                 else source_words
             )
-            target_shots = max(8, min(80, int(round(words_target / WORDS_PER_SHOT))))
+            target_shots = max(8, min(MAX_SHOTS, int(round(words_target / WORDS_PER_SHOT))))
 
             plan = build_story_plan(full_text, words_target, target_shots, film_angle)
             if plan:

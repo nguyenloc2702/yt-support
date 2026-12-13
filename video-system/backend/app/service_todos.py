@@ -382,14 +382,15 @@ class TodoService:
             for s in timed_shots:
                 conn.execute(
                     "INSERT INTO shots (id,item_id,script_version,index_num,shot_type,"
-                    "narration,audio_start_sec,audio_end_sec,visual_prompt,"
+                    "narration,audio_start_sec,audio_end_sec,visual_prompt,motion_prompt,"
                     "on_screen_text,on_screen_type,callout_spec_json,beat_type,voice,"
                     "generator,character_ids,status,created_at,updated_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         new_id("shot"), item_id, 1, s["index"], s["shot_type"],
                         s["narration"], s["audio_start_sec"], s["audio_end_sec"],
-                        s["visual_prompt"], s.get("on_screen_text"), s.get("on_screen_type"),
+                        s["visual_prompt"], s.get("motion_prompt"),
+                        s.get("on_screen_text"), s.get("on_screen_type"),
                         (json.dumps(s["callout_spec"], ensure_ascii=False)
                          if s.get("callout_spec") else None),
                         s.get("beat_type"), s.get("voice"), s.get("generator"),
