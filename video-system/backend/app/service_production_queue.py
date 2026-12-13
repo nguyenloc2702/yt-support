@@ -109,13 +109,18 @@ def _progress(store: Store, item_id: str) -> dict[str, Any]:
         "FROM shots WHERE item_id=? AND status != 'superseded'", (item_id,))
     total = int((row or {}).get("total") or 0)
     with_clip = int((row or {}).get("with_clip") or 0)
-    # Clip "xanh" = đủ 2 phiếu pass, không có reject.
+    # Clip "xanh" = đủ 2 phiếu pass, không có fail.
+    # `shot_reviews.verdict` chỉ có hai giá trị `pass` / `fail` (xem
+    # `service_board` chỗ ghi phiếu). Bản cũ lọc `'approve'` / `'reject'` —
+    # từ vựng của `keyframe_reviews`, không phải bảng này — nên đếm ra 0 mãi.
+    # Đo trên prod 2026-12-14: ISS có 81/82 shot đủ 2 phiếu pass, query cũ trả 0,
+    # kéo theo `complete` luôn False và `finish_if_done` không bao giờ đóng job.
     green = store.query_one(
         "SELECT COUNT(*) AS n FROM ("
         "  SELECT shot_index FROM shot_reviews WHERE item_id=? AND stale=0 "
         "  GROUP BY shot_index "
-        "  HAVING SUM(CASE WHEN verdict='approve' THEN 1 ELSE 0 END) >= ? "
-        "     AND SUM(CASE WHEN verdict='reject' THEN 1 ELSE 0 END) = 0"
+        "  HAVING SUM(CASE WHEN verdict='pass' THEN 1 ELSE 0 END) >= ? "
+        "     AND SUM(CASE WHEN verdict='fail' THEN 1 ELSE 0 END) = 0"
         ")", (item_id, APPROVALS_NEEDED))
     return {"total_shots": total, "shots_with_clip": with_clip,
             "shots_green": int((green or {}).get("n") or 0)}
