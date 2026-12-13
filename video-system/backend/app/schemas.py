@@ -65,7 +65,7 @@ class TodoFromScriptCreate(BaseModel):
         default=None,
         description="Optional structured list of shots [{index, narration, visual_prompt, shot_type, ...}]",
     )
-    bgm_enabled: bool = Field(default=True, description="Mix background music with sidechain ducking")
+    bgm_enabled: bool = Field(default=True, description="Mix a loudness-normalised background music bed under the voice (static level, no sidechain compression)")
     voice: str | None = Field(default=None, description="Edge-TTS English voice name")
     collect_references: bool = Field(
         default=True,
@@ -80,7 +80,7 @@ class TodoFromYoutubeCreate(BaseModel):
         default=None, ge=5.0, le=3600.0,
         description="Optional target duration cap in seconds",
     )
-    bgm_enabled: bool = Field(default=True, description="Mix background music with sidechain ducking")
+    bgm_enabled: bool = Field(default=True, description="Mix a loudness-normalised background music bed under the voice (static level, no sidechain compression)")
     voice: str | None = Field(default=None, description="Edge-TTS English voice name")
     transcript_segments: list[dict] | None = Field(
         default=None,
