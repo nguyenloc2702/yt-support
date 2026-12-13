@@ -45,11 +45,22 @@ def test_camera_move_reads_prompt_before_rotation():
     ) == "STATIC"
 
 
-def test_tier_a_when_camera_moves():
+def test_camera_motion_alone_does_not_make_a_shot_tier_a():
+    """Máy quay động là mặc định bắt buộc ⇒ nó không còn phân biệt được shot.
+
+    Trước đây "động ⇒ A". Từ khi `motion_prompt` được sinh ở khâu viết script,
+    mọi shot đều động, nên luật đó biến 128/128 shot thành A và thứ tự chấm
+    quay về thứ tự index. Tier phải theo NỘI DUNG: mặt người / kính / chữ / số.
+    """
     from backend.app.service_board import derive_tier
 
+    # Động nhưng rỗng nội dung rủi ro -> không phải A.
     assert derive_tier(
         _shot(index_num=1, visual_prompt="slow pull-out, empty corridor")
+    ) == "B"
+    # Cùng chuyển động đó, thêm nội dung rủi ro -> A.
+    assert derive_tier(
+        _shot(index_num=1, visual_prompt="slow pull-out, empty corridor, a cosmonaut")
     ) == "A"
 
 

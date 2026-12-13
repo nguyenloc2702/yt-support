@@ -140,8 +140,8 @@ def derive_tier(shot: dict) -> str:
 
     | Tier | Điều kiện |
     |---|---|
-    | A | có mặt người / kính phản chiếu / chữ hoặc số trên hình, hoặc máy quay động |
-    | B | STATIC, không mặt người, có chi tiết máy móc (hoặc không suy được gì) |
+    | A | có mặt người / kính phản chiếu / chữ hoặc số trên hình |
+    | B | không có các thứ trên: chi tiết máy móc, hoặc máy quay động, hoặc không suy được gì |
     | C | STATIC, vật thể đơn, không chữ, < 3s |
 
     Lý do xếp A trước: theo bảng 4.2, lỗi nặng (mặt phản chiếu, sai hướng camera,
@@ -156,10 +156,16 @@ def derive_tier(shot: dict) -> str:
     """
     prompt = contract.shot_body(str(shot.get("visual_prompt") or ""))
     move = camera_move_for(shot)
-    if move is None:
-        return "B"  # không suy được thì mặc định B — không đoán A
-    if move != "STATIC":
-        return "A"
+    # Rủi ro là NỘI DUNG, không phải máy quay.
+    #
+    # Bản trước xếp "máy quay động ⇒ A". Điều đó đúng khi prompt còn tuỳ ý
+    # "Camera: static"; từ khi `motion_prompt` được sinh bắt buộc ở khâu viết
+    # script (và STATIC_PAN_ONLY là hard-fail), MỌI shot đều động ⇒ mọi shot
+    # thành A và thứ tự chấm lại quay về thứ tự index. Đo trên narration ISS
+    # thật: 128/128 shot tier A, cả ba tier còn lại rỗng.
+    #
+    # Nội dung mới là thứ cần mắt người: mặt người (trôi danh tính), kính phản
+    # chiếu (lỗi gương), chữ (khung phải sạch chữ), số (phải khớp lời đọc).
     if (
         _mentions(prompt, _PERSON_RE)
         or _mentions(prompt, _GLASS_RE)
@@ -167,6 +173,8 @@ def derive_tier(shot: dict) -> str:
         or _DIGIT_RE.search(prompt)
     ):
         return "A"
+    if move is None:
+        return "B"  # không suy được thì mặc định B — không đoán A
     if _MECHANICAL_RE.search(prompt):
         return "B"
     try:
@@ -175,7 +183,8 @@ def derive_tier(shot: dict) -> str:
         )
     except (TypeError, ValueError):
         dur = 0.0
-    if 0.0 < dur < 3.0:
+    # C chỉ dành cho shot TĨNH, vật thể đơn, ngắn: không có gì để trôi.
+    if move == "STATIC" and 0.0 < dur < 3.0:
         return "C"
     return "B"
 
