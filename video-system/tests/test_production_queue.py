@@ -59,6 +59,9 @@ def test_finished_job_lets_next_run(store_fixture, make_job):
     queue.set_enabled(store_fixture, b, True, "owner", force=True)
 
     # giả lập job a xong: mọi shot có clip + 2 phiếu pass
+    # `shot_reviews.verdict` chỉ có `pass`/`fail`. Bản cũ ghi `'approve'` —
+    # từ vựng của `keyframe_reviews` — nên test này đỏ từ 5e7ffa2 mà không ai
+    # thấy: nó đang khẳng định đúng cái bug (phiếu không bao giờ được đếm).
     store_fixture.execute(
         "UPDATE shots SET video_hash='h' WHERE item_id=?", (a,))
     for i in (1,):
@@ -68,7 +71,7 @@ def test_finished_job_lets_next_run(store_fixture, make_job):
                 "video_version,reviewer,defect_codes_json,pairing_ok,score,verdict,"
                 "stale,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (f"rv_{a}_{who}", a, f"shot_{who}", i, "h", 1, who, "[]", 1,
-                 9.0, "approve", 0, 1.0))
+                 9.0, "pass", 0, 1.0))
 
     assert queue.finish_if_done(store_fixture, a) is True
     assert queue.active_item(store_fixture) == b, "a xong thì b mới được chạy"

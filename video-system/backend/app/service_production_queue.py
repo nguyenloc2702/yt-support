@@ -4,8 +4,9 @@ Owner chốt: muse **chỉ** được ùa vào job đã bật. Bật nhiều job
 lượt — job cũ xong mới sang job mới. Không có cơ chế này thì 54 muse chia nhau
 21 job, job nào cũng dở dang, không job nào xong.
 
-"Xong" ở đây là **xong việc của muse**: mọi shot có clip và mỗi clip đủ phiếu.
-Ráp và xuất bản là việc sau, không giữ chỗ trong hàng đợi.
+"Xong" ở đây là **xong việc của muse**: mọi shot có clip và mỗi clip được một
+cửa duyệt chốt — hoặc 2 phiếu `pass` của muse, hoặc blind gate `passed` trên
+đúng hash đó. Ráp và xuất bản là việc sau, không giữ chỗ trong hàng đợi.
 """
 from __future__ import annotations
 
@@ -27,6 +28,23 @@ class QueueError(Exception):
 def _row(store: Store, item_id: str) -> dict | None:
     r = store.query_one("SELECT * FROM production_queue WHERE item_id=?", (item_id,))
     return dict(r) if r else None
+
+
+def _has_table(store: Store, name: str) -> bool:
+    """Bảng đã tồn tại chưa.
+
+    `blind_gate_tasks` do `service_blind_gate._ensure` tạo LƯỜI — DB mới, DB cũ
+    chưa chấm mù lần nào, và cả fixture test đều không có bảng này. Tham chiếu
+    thẳng vào một bảng không tồn tại là `OperationalError`, mà `_progress` ném
+    thì `snapshot` ném, `queue` ném, `finish_if_done` ném — sập cả hàng đợi chỉ
+    vì một tính năng chưa dùng tới. Thiếu bảng thì bỏ qua cửa đó.
+    """
+    try:
+        return store.query_one(
+            "SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name=?",
+            (name,)) is not None
+    except Exception:  # noqa: BLE001 — không bao giờ để việc dò bảng làm sập
+        return False
 
 
 def is_enabled(store: Store, item_id: str) -> bool:
@@ -109,19 +127,52 @@ def _progress(store: Store, item_id: str) -> dict[str, Any]:
         "FROM shots WHERE item_id=? AND status != 'superseded'", (item_id,))
     total = int((row or {}).get("total") or 0)
     with_clip = int((row or {}).get("with_clip") or 0)
-    # Clip "xanh" = đủ 2 phiếu pass, không có fail.
-    # `shot_reviews.verdict` chỉ có hai giá trị `pass` / `fail` (xem
-    # `service_board` chỗ ghi phiếu). Bản cũ lọc `'approve'` / `'reject'` —
-    # từ vựng của `keyframe_reviews`, không phải bảng này — nên đếm ra 0 mãi.
-    # Đo trên prod 2026-12-14: ISS có 81/82 shot đủ 2 phiếu pass, query cũ trả 0,
-    # kéo theo `complete` luôn False và `finish_if_done` không bao giờ đóng job.
+    # Clip "xanh" = có một cửa duyệt THẬT đã cho ĐÚNG cái hash đang nằm trên shot.
+    #
+    # Hệ thống này có HAI cửa duyệt, và cả hai đều là "hai giám khảo độc lập nói
+    # pass trên cùng một artefact":
+    #   1. hai phiếu `pass` của muse trong `shot_reviews`, không có `fail` nào;
+    #   2. Unified Blind Gate: `blind_gate_tasks.status='passed'` cho clip đó.
+    #
+    # Bản cũ chỉ biết cửa 1. Nhưng `service_blind_gate._approve_clip` đặt
+    # `board_status='green'` mà **không ghi một dòng nào** vào `shot_reviews`
+    # — nên clip nào do cửa 2 chốt thì board xanh, bộ đếm vẫn 0, và vì
+    # `board_status='green'` nên bucket `waiting_review` cũng không bao giờ
+    # giao shot đó cho ai duyệt lại. Shot kẹt vĩnh viễn: xanh trên board, 0 phiếu
+    # trong sổ, `complete` luôn False.
+    #
+    # Đo trên prod 2026-12-14: ISS 81/82 — shot#5 (clip seq 164, sha 3ab75803…)
+    # qua blind gate 92/92 với 2 judge pass, `shot_reviews` trống trơn. Đó là
+    # lý do duy nhất job không đóng được; 81 shot kia đều có phiếu thật.
+    #
+    # Cả hai cửa đều phải khớp `s.video_hash`, không phải chỉ khớp `shot_index`:
+    # phiếu cho bản cũ không được tính cho bản mới. Đo trên prod lúc sửa:
+    # 537/537 phiếu `pass` còn hiệu lực đều khớp hash hiện tại (0 lệch, 0 NULL),
+    # nên điều kiện này không đổi con số nào hôm nay — nó chỉ khoá lại để phiếu
+    # cũ không lọt vào sau này.
+    gate_branch = ""
+    if _has_table(store, "blind_gate_tasks"):
+        gate_branch = (
+            "    OR EXISTS ( "
+            "      SELECT 1 FROM blind_gate_tasks b "
+            "      WHERE b.item_id=s.item_id AND b.artifact_kind='clip' "
+            "        AND b.artifact_sha=s.video_hash AND b.status='passed' "
+            "    ) "
+        )
     green = store.query_one(
-        "SELECT COUNT(*) AS n FROM ("
-        "  SELECT shot_index FROM shot_reviews WHERE item_id=? AND stale=0 "
-        "  GROUP BY shot_index "
-        "  HAVING SUM(CASE WHEN verdict='pass' THEN 1 ELSE 0 END) >= ? "
-        "     AND SUM(CASE WHEN verdict='fail' THEN 1 ELSE 0 END) = 0"
-        ")", (item_id, APPROVALS_NEEDED))
+        "SELECT COUNT(*) AS n FROM shots s "
+        "WHERE s.item_id=? AND s.status != 'superseded' "
+        "  AND s.video_hash IS NOT NULL "
+        "  AND ( "
+        "    s.video_hash IN ( "
+        "      SELECT r.video_hash FROM shot_reviews r "
+        "      WHERE r.item_id=s.item_id AND r.shot_index=s.index_num AND r.stale=0 "
+        "      GROUP BY r.video_hash "
+        "      HAVING SUM(CASE WHEN r.verdict='pass' THEN 1 ELSE 0 END) >= ? "
+        "         AND SUM(CASE WHEN r.verdict='fail' THEN 1 ELSE 0 END) = 0 "
+        "    ) "
+        + gate_branch +
+        "  )", (item_id, APPROVALS_NEEDED))
     return {"total_shots": total, "shots_with_clip": with_clip,
             "shots_green": int((green or {}).get("n") or 0)}
 
