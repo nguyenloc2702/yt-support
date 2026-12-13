@@ -955,6 +955,10 @@ def split_script_text_into_shots(
 
     total_words_all = len(script_text.split())
     raw_items: list[tuple[str, str | None]] = []
+    # Song song với raw_items: shot này có phải phần TIẾP THEO của cùng một câu
+    # hay không. Dùng để chèn khoảng lặng ngắn hơn ở ranh giới giữa câu — cắt
+    # giữa câu mà vẫn ngắt 0,25s thì nghe như hết câu.
+    raw_cont: list[bool] = []
     # Check if user provided explicit lines with `||` or multiple distinct paragraphs
     for ln in raw_lines:
         # Strip leading numbering like "1. " or "Shot 1: "
@@ -964,20 +968,24 @@ def split_script_text_into_shots(
         if "||" in ln_clean:
             parts = ln_clean.split("||", 1)
             raw_items.append((parts[0].strip(), parts[1].strip() or None))
+            raw_cont.append(False)
         else:
             words = ln_clean.split()
             sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", ln_clean) if s.strip()]
             if len(raw_lines) > 1 and len(words) <= 50:
                 raw_items.append((ln_clean, None))
+                raw_cont.append(False)
             elif len(sentences) <= 1:
                 # Một câu duy nhất vẫn có thể dài hơn một shot — vẫn phải cắt ở
                 # mệnh đề, nếu không cả đoạn thành một hình đứng 12-18s.
                 single_w = 18 if total_words_all < 70 else max(8, max_w_target)
-                for piece in _split_sentence_at_clauses(ln_clean, single_w):
+                for pi, piece in enumerate(_split_sentence_at_clauses(ln_clean, single_w)):
                     raw_items.append((piece, None))
+                    raw_cont.append(pi > 0)
             else:
                 buf: list[str] = []
                 buf_words = 0
+                buf_cont = False
                 if len(raw_lines) == 1 and total_words_all < 70:
                     max_w = 18
                 else:
@@ -985,17 +993,20 @@ def split_script_text_into_shots(
                 for sent in sentences:
                     # Câu dài hơn một shot thì cắt tiếp ở ranh giới mệnh đề,
                     # không để một hình phải "gánh" cả câu 40 từ.
-                    for piece in _split_sentence_at_clauses(sent, max_w):
+                    for pi, piece in enumerate(_split_sentence_at_clauses(sent, max_w)):
                         pw = len(piece.split())
                         if buf and buf_words + pw > max_w:
                             raw_items.append((" ".join(buf), None))
-                            buf = [piece]
-                            buf_words = pw
+                            raw_cont.append(buf_cont)
+                            buf, buf_words, buf_cont = [piece], pw, pi > 0
                         else:
+                            if not buf:
+                                buf_cont = pi > 0
                             buf.append(piece)
                             buf_words += pw
                 if buf:
                     raw_items.append((" ".join(buf), None))
+                    raw_cont.append(buf_cont)
 
     total = len(raw_items)
     shots: list[dict[str, Any]] = []
@@ -1017,6 +1028,7 @@ def split_script_text_into_shots(
             "visual_brief": "",
             "mechanism": [],
             "key_numbers": [],
+            "continues_previous": bool(raw_cont[idx - 1]) if idx - 1 < len(raw_cont) else False,
         }
         prompt = vprompt or build_visual_prompt(shot, idx, total)
         shot["visual_prompt"] = prompt

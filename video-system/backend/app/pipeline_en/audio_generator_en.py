@@ -625,6 +625,41 @@ def _mix_bgm_bed(
             shutil.copy2(str(raw_voice_wav), str(out_wav))
 
 
+def _inter_shot_pauses(
+    n: int,
+    pause_sec: float,
+    chapter_pause_sec: float,
+    continuation_pause_sec: float,
+    shot_chapters: list[Any] | None = None,
+    shot_continues: list[bool] | None = None,
+) -> list[float]:
+    """Silence between shot i and shot i+1, one entry per boundary.
+
+    Priority: chapter change > mid-sentence continuation > plain shot break.
+    A chapter change is always the longest beat; a continuation is always the
+    shortest, because the sentence is still running.
+    """
+    pauses: list[float] = []
+    for i in range(max(0, n - 1)):
+        is_chapter_cut = (
+            shot_chapters is not None
+            and i + 1 < len(shot_chapters)
+            and shot_chapters[i + 1] != shot_chapters[i]
+        )
+        is_continuation = (
+            shot_continues is not None
+            and i + 1 < len(shot_continues)
+            and bool(shot_continues[i + 1])
+        )
+        if is_chapter_cut:
+            pauses.append(chapter_pause_sec)
+        elif is_continuation:
+            pauses.append(continuation_pause_sec)
+        else:
+            pauses.append(pause_sec)
+    return pauses
+
+
 def _concat_wav_segments(
     shot_wavs: list[Path],
     out_wav: Path,
@@ -632,6 +667,7 @@ def _concat_wav_segments(
     bgm_enabled: bool = True,
     rotation_seed: str = "",
     shot_chapters: list[Any] | None = None,
+    shot_continues: list[bool] | None = None,
 ) -> tuple[float, list[tuple[float, float]]]:
     """Concatenate per-shot WAV files into master WAV and return (total_dur, [(start, end), ...]).
 
@@ -640,6 +676,11 @@ def _concat_wav_segments(
 
     `shot_chapters` enables a longer beat at chapter/scene transitions (reference genre
     benchmark measures a ~0.79s max gap exactly at scene changes; within-scene breaks stay short).
+
+    `shot_continues[i]` marks a shot whose narration is the tail of the PREVIOUS
+    sentence (shots are cut at clause boundaries so one image never has to hold a
+    40-word sentence). Those boundaries get `continuation_pause_sec` — a full
+    0.25s there would make a mid-sentence clause break sound like a full stop.
     """
     tts_cfg = AUDIO_CONFIG.get("tts_en", {})
     pause_sec = (
@@ -648,18 +689,16 @@ def _concat_wav_segments(
         else float(inter_shot_pause_sec)
     )
     chapter_pause_sec = max(pause_sec, float(tts_cfg.get("inter_chapter_pause_sec", 0.80)))
+    continuation_pause_sec = min(
+        pause_sec, float(tts_cfg.get("continuation_pause_sec", 0.08))
+    )
     rate = 24000
 
     n = len(shot_wavs)
     # pauses[i] = silence inserted between shot i and shot i+1
-    pauses: list[float] = []
-    for i in range(max(0, n - 1)):
-        is_chapter_cut = (
-            shot_chapters is not None
-            and i + 1 < len(shot_chapters)
-            and shot_chapters[i + 1] != shot_chapters[i]
-        )
-        pauses.append(chapter_pause_sec if is_chapter_cut else pause_sec)
+    pauses = _inter_shot_pauses(
+        n, pause_sec, chapter_pause_sec, continuation_pause_sec, shot_chapters, shot_continues
+    )
 
     pcm_chunks: list[bytes] = []
     raw_durations: list[float] = []
@@ -896,6 +935,7 @@ def synthesize_en_todo_package(
             shot_wavs, audio_path, inter_shot_pause_sec=inter_pause, bgm_enabled=bgm_enabled,
             rotation_seed=str(out_dir.name),
             shot_chapters=[s.get("chapter") for s in shots],
+            shot_continues=[bool(s.get("continues_previous")) for s in shots],
         )
 
         timed_shots: list[dict[str, Any]] = []

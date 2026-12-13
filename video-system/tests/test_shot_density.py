@@ -99,3 +99,32 @@ def test_deterministic_path_attaches_motion_and_callout():
     for shot in shots:
         assert shot.get("motion_prompt")
         assert "callout_spec" in shot
+
+
+def test_mid_sentence_shots_are_marked_as_continuations():
+    """A shot that is the tail of a sentence must not be read as a new sentence."""
+    shots = gen.split_script_text_into_shots(_LONG)
+    assert shots[0]["continues_previous"] is False
+    assert any(s["continues_previous"] for s in shots[1:]), "clause splits not marked"
+
+
+def test_continuation_boundaries_get_the_shortest_pause():
+    """0.25s at a mid-sentence cut would sound like a full stop."""
+    from backend.app.pipeline_en.audio_generator_en import _inter_shot_pauses
+
+    pauses = _inter_shot_pauses(
+        n=4, pause_sec=0.25, chapter_pause_sec=0.80, continuation_pause_sec=0.08,
+        shot_chapters=[1, 1, 2, 2], shot_continues=[False, True, False, False],
+    )
+    assert pauses == [0.08, 0.80, 0.25]
+    # chapter change always wins, even if the shot continues a sentence
+    assert _inter_shot_pauses(
+        n=2, pause_sec=0.25, chapter_pause_sec=0.80, continuation_pause_sec=0.08,
+        shot_chapters=[1, 2], shot_continues=[False, True],
+    ) == [0.80]
+
+
+def test_pause_defaults_when_no_metadata_is_given():
+    from backend.app.pipeline_en.audio_generator_en import _inter_shot_pauses
+
+    assert _inter_shot_pauses(3, 0.25, 0.8, 0.08) == [0.25, 0.25]
