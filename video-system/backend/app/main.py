@@ -28,6 +28,7 @@ from . import service_flags
 from . import service_muse_identity
 from .service_muse_identity import MuseIdentityError
 from . import service_muse_presence as presence
+from . import service_muse_visit as muse_visit
 from . import service_muse_alert as muse_alert
 from . import service_auto_assemble as auto_assemble
 from . import service_cast as cast_svc
@@ -2394,6 +2395,101 @@ async def post_muse_heartbeat(request: Request):
     return out
 
 
+def _visit_with_preflight(snap: dict, caller: str, scope: str) -> dict:
+    """Gắn chặn preflight vào snapshot — visit không được hứa việc mà cửa chặn.
+
+    `work/next` trả `preflight_required` cho mọi scope ≠ admin khi chưa ack.
+    Nếu visit bỏ qua chuyện đó thì nó báo "có 177 việc, gọi work/next đi", muse
+    gọi, nhận `preflight_required`, và học được rằng visit nói sai. Nên visit
+    phải tự nói ra cái cửa đang đóng.
+    """
+    if scope == "admin":
+        return snap
+    st = preflight.status(store, caller)
+    snap["preflight"] = {
+        "ok": bool(st.get("ok")),
+        "missing": st.get("missing") or [],
+        "report_line": st.get("report_line"),
+        "ack_endpoint": st.get("ack_endpoint") or "/api/v1/muse/preflight",
+        "docs": st.get("docs") or [],
+    }
+    if not st.get("ok"):
+        snap["blockers"] = ["preflight_required"]
+        snap["next_action"] = {
+            "kind": "preflight",
+            "reason": "preflight_required",
+            "available": 1,
+            "take": "POST /api/v1/muse/preflight",
+            "how": (
+                "Đọc docs trong `preflight.docs` (SOP + contract + gate + rubric), "
+                "rồi POST đúng các version trong `preflight.missing`. Ack suông khi "
+                "chưa đọc là tự bịt mắt mình ở mọi shot sau."
+            ),
+            "report_line": st.get("report_line"),
+        }
+        snap["advice"] = (
+            "Cửa preflight đang đóng: " + (", ".join(snap["preflight"]["missing"]) or "-")
+            + ". Đọc tài liệu rồi ack, sau đó mới xin việc được."
+        )
+        snap["verdict"] = "blocked_by_preflight"
+    return snap
+
+
+@app.get("/api/v1/muse/visit")
+def get_muse_visit(request: Request = None):
+    """Đọc hàng đợi cho chính danh tính đang gọi — KHÔNG claim, KHÔNG heartbeat.
+
+    Dùng cho dashboard và cho agent muốn "xem trước" mà không giữ lease.
+    """
+    auth.require(request, "read")
+    caller, scope = auth.identity_for(request)
+    return _visit_with_preflight(muse_visit.snapshot(store, caller), caller, scope)
+
+
+@app.post("/api/v1/muse/visit")
+async def post_muse_visit(request: Request):
+    """Ghé thăm = báo còn sống + nhận về đúng việc nên làm tiếp, trong 1 request.
+
+    Không claim gì cả (claim là việc của `/work/next`) và **không nhả claim** —
+    nhả claim là quyết định của heartbeat `state=idle`, không phải của một lần
+    ghé xem. Trộn hai thứ đó thì muse đang làm dở mà gọi visit sẽ mất việc.
+
+    `state` suy ra khi không truyền: đang giữ việc → `working`, không giữ → `idle`.
+    Suy ngược lại (mặc định `idle`) sẽ biến một con đang ôm 3 signal thành
+    "rảnh" trên bảng, và owner lại đi tìm lỗi ở chỗ khác.
+    """
+    auth.require(request, "ingest")
+    caller, scope = auth.identity_for(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+
+    snap = muse_visit.snapshot(store, caller)
+    state = payload.get("state")
+    if state is None:
+        state = "working" if snap["holdings"]["total"] > 0 else "idle"
+
+    body = {
+        "state": state,
+        "item_id": payload.get("item_id"),
+        "shot_index": payload.get("shot_index"),
+        "note": payload.get("note"),
+    }
+    try:
+        snap["presence"] = presence.heartbeat(store, caller, body)
+    except presence.PresenceError as e:
+        # Danh tính lạ: vẫn trả snapshot (owner/legacy key vẫn xem được hàng đợi)
+        # nhưng nói rõ vì sao không có dòng presence — im lặng ở đây là để owner
+        # tưởng muse đã báo danh.
+        snap["presence"] = {"error": e.code, "message": e.message}
+
+    _rate_record(caller, "heartbeat")
+    return _visit_with_preflight(snap, caller, scope)
+
+
 @app.post("/api/v1/todos/{item_id}/production")
 async def post_production_switch(item_id: str, request: Request):
     """Bật/tắt sản xuất cho một job.
@@ -3259,6 +3355,43 @@ def get_maintenance_purge(request: Request = None):
     return janitor.purge_rejected_artefacts(store, dry_run=True)
 
 
+_WORK_REASONS = {
+    "blind_gate", "shadow_prompt_review", "needs_thumbnail",
+    "script_critique", "script_revision", "script_write", "script_research",
+    "long_proposal_review", "signal_pitch",
+}
+
+
+def _note_work_presence(caller: str, payload: dict) -> None:
+    """Ghi hiện diện từ chính hành động NHẬN VIỆC.
+
+    Chỉ áp cho identity muse (owner/legacy key không có dòng trong
+    `muse_identities` — ghi vào là rác). Lỗi ghi presence không bao giờ được làm
+    hỏng việc trả job: mất một dòng heartbeat rẻ hơn mất một lượt giao việc.
+    """
+    if not store.query_one("SELECT 1 FROM muse_identities WHERE name=?", (caller,)):
+        return
+    shot = payload.get("shot") or {}
+    has_work = bool(shot) or payload.get("reason") in _WORK_REASONS
+    try:
+        if has_work:
+            presence.heartbeat(store, caller, {
+                "state": "working",
+                "item_id": payload.get("item_id") or shot.get("item_id"),
+                "shot_index": shot.get("index"),
+                "note": f"nhận việc: {payload.get('reason') or 'shot'}",
+            })
+        else:
+            # Hết việc thật: nói thẳng để bảng không giữ một con "đang làm" đã
+            # ngồi không từ lâu. Ghi thẳng qua service, KHÔNG qua route heartbeat
+            # — route đó nhả claim, mà người đang giữ việc thì không được nhả.
+            presence.heartbeat(store, caller, {"state": "idle", "note": "hết việc"})
+    except presence.PresenceError:
+        pass  # identity vừa bị thu hồi giữa hai request — không phải lỗi của job
+    except Exception:  # noqa: BLE001
+        logger.warning("note work presence failed for %s", caller, exc_info=True)
+
+
 @app.get("/api/v1/work/next")
 def get_work_next(request: Request = None):
     """Muse xin việc ở BẤT KỲ job nào — không cần biết item_id.
@@ -3268,6 +3401,15 @@ def get_work_next(request: Request = None):
     """
     auth.require(request, "ingest")
     caller, scope = auth.identity_for(request)
+
+    def done(payload: dict) -> dict:
+        # Nhận việc = đang sống. Không ghi presence ở đây thì muse làm việc thật
+        # mà bảng vận hành vẫn trống: đo trên prod 2026-12-13, `work/next` được
+        # gọi 9 lần/10 phút từ ngoài (qua Caddy) trong khi `/muse/live` báo 0 con
+        # sống. Owner nhìn bảng rồi đi tìm lỗi ở chỗ không có lỗi.
+        _note_work_presence(caller, payload)
+        return payload
+
     # Server-side gate: khong co ack dung version thi khong tra viec.
     if scope != "admin":
         st = preflight.status(store, caller)
@@ -3283,7 +3425,7 @@ def get_work_next(request: Request = None):
     # ngay, không cần nhớ endpoint riêng. Không có task thì mới xin việc gen.
     judge = blind_gate.next_task(store, caller)
     if judge.get("task"):
-        return {
+        return done({
             "shot": None,
             "reason": "blind_gate",
             "item_id": None,
@@ -3298,20 +3440,20 @@ def get_work_next(request: Request = None):
                 ),
                 "docs": "docs/BLIND_GATE_API.md",
             },
-        }
+        })
     sp = shadow_prompt.next_task(store, caller)
     if sp:
-        return {
+        return done({
             "shot": None,
             "reason": sp["reason"],
             "item_id": sp["item_id"],
             "claim_lease_until": sp["claim_lease_until"],
             "shadow_prompt": sp["payload"],
-        }
+        })
     dispatched = work_dispatch.next_work(
         store, board, caller, privileged=_is_board_privileged(caller, scope))
     if dispatched.get("shot"):
-        return dispatched
+        return done(dispatched)
     # Hết việc gen/chấm mới phát việc thumbnail — điều kiện cứng để assemble/publish.
     # Dispatcher cũ không phát việc này, nên phát ở đây: vẫn work/next, vẫn qua preflight.
     active_item = prod_queue.active_item(store)
@@ -3321,7 +3463,7 @@ def get_work_next(request: Request = None):
             "SELECT narration FROM shots WHERE item_id=? ORDER BY index_num LIMIT 1",
             (active_item,)) or {}
         hook = (first_shot.get("narration") or "")[:140]
-        return {
+        return done({
             "shot": None,
             "reason": "needs_thumbnail",
             "item_id": active_item,
@@ -3339,12 +3481,12 @@ def get_work_next(request: Request = None):
                 "note": "Upload multipart: file, kind=thumbnail. Không phải keyframe; "
                         "không gắn shot_index. Thiếu ảnh này thì confirm-assemble trả 422.",
             },
-        }
+        })
     # Hết việc sản xuất chính -> kiểm tra Nhà Máy Kịch Bản (buffer-capped <= 2)
     factory_task = script_factory.next_factory_task(store, caller, proposals_svc=proposals)
     if factory_task:
-        return factory_task
-    return dispatched
+        return done(factory_task)
+    return done(dispatched)
 
 
 @app.get("/api/v1/muse/alerts")

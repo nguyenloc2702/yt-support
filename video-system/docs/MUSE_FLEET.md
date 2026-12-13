@@ -164,3 +164,102 @@ Hai process cùng identity sẽ:
 
 Cho tới khi có (1)(2)(3), cách A là cách rẻ nhất: agent người/LLM vẫn làm việc,
 nhưng đăng nhập bằng token chứ không bằng profile.
+
+> **Cập nhật 2026-12-13 (tối):** mục (1) đã có — `tools/muse_agent.py` viết lại
+> thành worker thật, và có thêm cửa `POST /api/v1/muse/visit`. Xem §9–§11.
+> (2) và (3) vẫn còn thiếu, nên **chấm mù vẫn chưa tự động được**.
+
+## 9. Hai cửa, đừng lẫn: `visit` và `work/next`
+
+Đo trên prod 2026-12-13 22:5x: **55 danh tính, 0 con gửi heartbeat trong 5
+phút.** Nhưng hàng đợi không trống — 177 signal `new` đang chờ viết đề xuất.
+Nghĩa là muse *không tới*, chứ không phải *không có việc*. Hai bệnh đó chữa
+khác nhau, và trước đây không có cửa nào phân biệt được.
+
+| | `POST /api/v1/muse/visit` | `GET /api/v1/work/next` |
+|---|---|---|
+| Mục đích | "tôi còn sống, có gì cho tôi?" | "đưa tôi một việc" |
+| Claim | **không** | **có** (lease 15 phút) |
+| Ghi DB | 1 dòng heartbeat | claim + attempts |
+| Ai gọi | mọi agent, mỗi 1–5 phút | chỉ khi sẵn sàng làm xong |
+
+Vì sao phải tách: `work/next` claim ngay khi trả. Một agent chỉ muốn *xem* mà
+gọi nó sẽ giữ một signal 15 phút rồi bỏ đi — đúng vết tích còn trên prod: 2
+signal bị `muse-01` / `muse-05` giữ rồi biến mất, và 53 con còn lại không thấy
+hai signal đó nữa.
+
+`visit` trả về, trong một request:
+
+```json
+{
+  "verdict": "work_available",
+  "advice": "Có 177 việc loại `signal_pitch` đang mở. Gọi GET /api/v1/work/next ...",
+  "next_action": {"kind": "signal_pitch", "available": 177,
+                  "take": "GET /api/v1/work/next", "how": "Viết đề xuất long_video ..."},
+  "available_total": 177,
+  "sources": [ {"kind": "blind_gate", "available": 0}, ... ],
+  "holdings": {"signals": 0, "shots_to_draw": 0, "total": 0},
+  "buffer_full": false
+}
+```
+
+Bốn `verdict` có thể gặp:
+
+| verdict | nghĩa | phải làm |
+|---|---|---|
+| `work_available` | có việc, `next_action` chỉ đúng loại | gọi `work/next` |
+| `you_are_holding` | đang giữ việc chưa nộp | nộp xong mới xin tiếp |
+| `queue_empty` | mọi nguồn đều 0 | báo `idle` rồi nghỉ, đừng quay vòng |
+| `blocked_by_preflight` | chưa ack SOP/contract/gate/rubric | đọc tài liệu rồi ack |
+
+`visit` **không nhả claim**. Nhả là quyết định của `heartbeat` với `state=idle`,
+không phải của một lần ghé xem — nếu không, con đang làm dở mà gọi visit sẽ mất
+việc giữa tay. Khi không truyền `state`, worker tự suy: đang giữ việc →
+`working`, không giữ → `idle`.
+
+## 10. Đội hình: số muse theo HÀNG ĐỢI, không theo số mã đã tạo
+
+Lỗi cũ là tạo 54 mã rồi đi tìm 54 việc. Đúng ra phải ngược lại.
+
+Số thật 2026-12-13 23:00:
+
+| Nguồn việc | Đang mở | Vai cần |
+|---|---:|---|
+| `signal_pitch` (signal `new`) | **177** | pitcher (viết đề xuất) |
+| `blind_gate` (task `open`) | 0 | judge — **không cần ai** |
+| shot cần vẽ (job đang bật) | 0 | generator — **không cần ai** |
+| `script_*` (factory) | 0 | writer — **không cần ai** |
+
+Nên đội hình hôm nay là **3 pitcher, 0 judge, 0 generator**. Con số 3 đến từ
+nhịp: một đề xuất `long_video` mất ~8–12 phút (paradox + ≥2 key_numbers có
+nguồn + ≥2 visual_scenes), nên 3 con giữ được ~1 đề xuất/3 phút, đủ nhanh hơn
+tốc độ owner duyệt.
+
+Khi bật một job sản xuất thì bảng đổi ngay: generator lên (1 con/job đang bật),
+judge lên (task `open` xuất hiện sau mỗi lần upload keyframe). Không cần đổi
+cấu hình — chỉ cần cho đúng số con gọi `visit` và nhìn `next_action`.
+
+**Đừng** bật 54 con: 54 heartbeat mỗi 20 giây là 2.7 request/giây vào một API
+đang chạy trên máy 4 core (load 4.6), và 51 con sẽ nhận `queue_empty` liên tục
+rồi bị phanh 429. Số con = số việc, không hơn.
+
+## 11. Chạy worker
+
+```bash
+# ghé thăm, in bảng, một vòng rồi thoát
+python3 tools/muse_agent.py --base https://vidfac.gacdero.vn --code <mã 6 số>
+
+# ghé thăm mỗi 60 giây (giữ presence sống)
+python3 tools/muse_agent.py --base https://vidfac.gacdero.vn --code <mã> --interval 60
+
+# nhận đúng MỘT việc rồi in JSON cho agent làm (claim + lease)
+python3 tools/muse_agent.py --base https://vidfac.gacdero.vn --code <mã> --take --json
+```
+
+`--take` **từ chối chạy** nếu preflight chưa ack (exit 3) và in ra cần đọc gì.
+Đây là cố ý: ack nghĩa là "tôi đã đọc SOP", tự ack hộ là dạy agent bỏ qua đúng
+thứ cổng đó canh.
+
+Token cache ở `~/.muse/tokens/code-<mã>.json` (mode 0600), sống 30 ngày — chạy
+lại không phải đăng nhập. Đổi server thì cache tự bỏ (`base` không khớp).
+
