@@ -28,6 +28,25 @@ from typing import Any
 
 logger = logging.getLogger("service_todos")
 
+
+def _callout_payload(shot: dict[str, Any]) -> tuple[str | None, str | None]:
+    """`(callout_spec_json, word_timings_json)` cho một shot ĐÃ có audio.
+
+    `callout_spec` được dựng lúc viết script — khi chưa có TTS — nên cửa sổ
+    hiển thị của nó chỉ là phỏng đoán 20%-85% độ dài shot. Sau khi TTS chạy ta
+    biết đúng từng từ được đọc ở giây nào, nên phải dựng LẠI spec và ghi đè.
+
+    Bỏ bước này thì `WordBoundary` vẫn được lưu nhưng bản render vẫn đọc spec
+    cũ trong DB: code chạy, output không đổi — đúng kiểu hỏng khó thấy nhất.
+    """
+    from .pipeline_en.word_timing import to_json
+    from .service_overlays import build_callout_spec
+
+    timings = shot.get("word_timings") or []
+    spec = build_callout_spec(shot, timings) if timings else shot.get("callout_spec")
+    spec_json = json.dumps(spec, ensure_ascii=False) if spec else None
+    return spec_json, to_json(timings)
+
 from . import domain
 from . import service_contract as contract
 from . import service_video_qc as video_qc
@@ -381,19 +400,19 @@ class TodoService:
                 ),
             )
             for s in timed_shots:
+                cs_json, wt_json = _callout_payload(s)
                 conn.execute(
                     "INSERT INTO shots (id,item_id,script_version,index_num,shot_type,"
                     "narration,audio_start_sec,audio_end_sec,visual_prompt,motion_prompt,"
-                    "on_screen_text,on_screen_type,callout_spec_json,beat_type,voice,"
-                    "generator,character_ids,status,created_at,updated_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "on_screen_text,on_screen_type,callout_spec_json,word_timings_json,"
+                    "beat_type,voice,generator,character_ids,status,created_at,updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         new_id("shot"), item_id, 1, s["index"], s["shot_type"],
                         s["narration"], s["audio_start_sec"], s["audio_end_sec"],
                         s["visual_prompt"], s.get("motion_prompt"),
                         s.get("on_screen_text"), s.get("on_screen_type"),
-                        (json.dumps(s["callout_spec"], ensure_ascii=False)
-                         if s.get("callout_spec") else None),
+                        cs_json, wt_json,
                         s.get("beat_type"), s.get("voice"), s.get("generator"),
                         json.dumps(s.get("character_ids") or []),
                         domain.ShotStatus.PENDING.value, t, t,
@@ -684,15 +703,17 @@ class TodoService:
                     # `character_ids` phải được lưu ngay từ lúc tạo job: cổng
                     # nhân vật chỉ áp cho shot có khai báo, nên nếu import bỏ
                     # trường này thì không job nào dùng được cổng.
+                    cs_json, wt_json = _callout_payload(s)
                     conn.execute(
                         "INSERT INTO shots (id,item_id,script_version,index_num,shot_type,"
                         "narration,audio_start_sec,audio_end_sec,visual_prompt,"
-                        "on_screen_text,on_screen_type,character_ids,status,"
-                        "created_at,updated_at) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "on_screen_text,on_screen_type,callout_spec_json,word_timings_json,"
+                        "character_ids,status,created_at,updated_at) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (new_id("shot"), item_id, 1, s["index"], s["shot_type"],
                          s["narration"], s["audio_start_sec"], s["audio_end_sec"],
                          s["visual_prompt"], s.get("on_screen_text"), s.get("on_screen_type"),
+                         cs_json, wt_json,
                          json.dumps(s.get("character_ids") or []),
                          domain.ShotStatus.PENDING.value, t, t),
                     )
