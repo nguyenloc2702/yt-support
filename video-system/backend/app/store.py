@@ -909,6 +909,13 @@ _SHOT_MIGRATION_COLS = [
     ("review_claim_lease_until", "REAL"),
     # 1 = shot red da duoc mo cho moi muse (chu cu da nha claim / het timeout / offline).
     ("red_open", "INTEGER DEFAULT 0"),
+    # Moc thoi gian TUNG TU do TTS tra ve (edge-tts WordBoundary), dang
+    # [{"w": "word", "s": 0.31, "e": 0.52}, ...] tinh theo giay TRONG SHOT.
+    # NULL = chua co ⇒ overlay phai doan cua so (20%-85%) nhu truoc.
+    ("word_timings_json", "TEXT"),
+    # 14 truong the shot (subject/action/mechanism/... ) do writer dien, tach
+    # khoi `visual_prompt` de gate doc duoc tung truong thay vi parse chuoi.
+    ("shot_card_json", "TEXT"),
 ]
 
 _SHORTS_MIGRATION_COLS = [
