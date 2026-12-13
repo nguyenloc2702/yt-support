@@ -115,6 +115,76 @@ def style_block(style_lock_version: str | None = None) -> str:
     return _norm(resolve_style_profile(style_lock_version).get("style_block") or "")
 
 
+# --------------------------------------------------------------------------- #
+# luật prompt dùng chung — KHÔNG phải nội dung của từng shot
+# --------------------------------------------------------------------------- #
+# Ba khối dưới đây được dán vào MỌI prompt sinh ra, nên chúng là hằng số chứ
+# không phải mô tả shot. Chúng nằm ở đây vì hai nơi phải đọc cùng một bản:
+# `script_generator_en` (dán vào prompt) và `service_board.derive_tier` (phân
+# loại rủi ro). Trước đây tier đọc cả prompt — kể cả các khối này — nên chữ
+# "16:9" trong style block, "20%" trong luật bố cục và "fingers"/"text" trong
+# khối negative khiến MỌI shot rơi vào tier A, và thứ tự chấm mất tác dụng.
+
+COMPOSITION_LAW = (
+    "Composition law: keep the bottom 20% of the frame clean and uncluttered for subtitles; "
+    "characters receive subtle ambient rim-lighting and cast soft grounded shadows so they feel "
+    "naturally inside the world, never flat pasted stickers."
+)
+
+# Bản không nhân vật: owner chốt "không đặt nặng yếu tố nhân vật". Một shot về
+# radiator không được nhắc tới người, kể cả trong luật bố cục.
+COMPOSITION_LAW_NO_FIGURE = (
+    "Composition law: keep the bottom 20% of the frame clean and uncluttered for subtitles; "
+    "every object sits in real light with grounded contact shadows, never flat pasted stickers."
+)
+
+TEXT_LAW = (
+    "TEXT LAW: the frame contains NO text, NO letters, NO numerals, NO labels, "
+    "NO signage and NO watermarks — all wording and numbers are added later by the overlay layer."
+)
+
+NEGATIVE = (
+    "Negative: flat empty white-void background, childish crayon doodle texture, distorted hands with "
+    "fingers, broken human anatomy, ANY text, letters, numerals, labels, "
+    "signage, subtitles or watermark anywhere in the frame, cluttered HUD chaos, crowded bottom subtitle "
+    "zone, fast shaky camera, morphing faces, extra limbs."
+)
+
+
+def composition_law(needs_character: bool = True) -> str:
+    return COMPOSITION_LAW if needs_character else COMPOSITION_LAW_NO_FIGURE
+
+
+# --------------------------------------------------------------------------- #
+# palette — màu chủ đạo của PHONG CÁCH, không phải của từng shot
+# --------------------------------------------------------------------------- #
+# Prompt không được tự phát minh màu: bốn style trong một video là hậu quả của
+# việc mỗi prompt chọn bảng màu riêng. Bảng dưới khoá theo id profile nên mọi
+# shot của một video dùng chung một bảng màu; profile khai báo `palette:` trong
+# YAML thì giá trị đó thắng.
+_PROFILE_PALETTES: dict[str, str] = {
+    "3d_exploded": (
+        "matte graphite and steel grey, warm amber key light, deep teal shadow, "
+        "one saturated crimson accent"
+    ),
+    "stick_hero": (
+        "peach and warm cream skin tones, cool blue-grey 3D environment, "
+        "warm amber key light, one saturated crimson accent"
+    ),
+}
+_PALETTE_FALLBACK = (
+    "cool graphite and steel grey, warm amber key light, one saturated crimson accent"
+)
+
+
+def style_palette(style_lock_version: str | None = None) -> str:
+    profile = resolve_style_profile(style_lock_version)
+    explicit = _norm(profile.get("palette") or "")
+    if explicit:
+        return explicit
+    return _PROFILE_PALETTES.get(str(profile.get("id") or ""), _PALETTE_FALLBACK)
+
+
 def _item_style_lock_version(store, item_id: str) -> str | None:
     row = store.query_one("SELECT style_lock_version FROM items WHERE id=?", (item_id,))
     return row.get("style_lock_version") if row else None
@@ -137,6 +207,28 @@ def _tail_after_style(command: str, style_lock_version: str | None = None) -> st
     if 0 <= idx <= 800:
         return command[idx + len(marker):]
     return command
+
+
+def shot_body(command: str, style_lock_version: str | None = None) -> str:
+    """Phần prompt RIÊNG của shot — bỏ mọi khối dùng chung.
+
+    `_tail_after_style` mới chỉ cắt style block. Nhưng mỗi prompt còn được dán
+    thêm luật bố cục ("bottom 20%"), luật chữ ("NO text, NO numerals…") và khối
+    negative ("distorted hands with fingers, broken human anatomy, ANY text…").
+    Đọc nguyên cả tail thì shot nào cũng "có số", "có người", "có chữ" — đúng
+    chuỗi ký tự của ba khối đó — nên tier A cho tất cả.
+
+    Trả về phần thân thật: subject / action / setting / camera / mechanism.
+    Lệnh cũ không có các khối này thì trả về nguyên phần sau style block.
+    """
+    body = _tail_after_style(command, style_lock_version)
+    for law in (COMPOSITION_LAW, COMPOSITION_LAW_NO_FIGURE):
+        body = body.replace(law, " ")
+    for marker in ("TEXT LAW:", "Negative:"):
+        cut = body.find(marker)
+        if cut >= 0:
+            body = body[:cut]
+    return _norm(body)
 
 
 # --------------------------------------------------------------------------- #
