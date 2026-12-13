@@ -107,6 +107,98 @@ def test_tier_defaults_to_b_when_camera_move_unknown():
     assert derive_tier({"visual_prompt": None, "index_num": None}) == "B"
 
 
+# -- hồi quy: tier KHÔNG được phụ thuộc vào các khối dùng chung ---------------
+#
+# Su co đo trên job ISS thật: 385/385 shot rơi vào tier A. Nguyên nhân không
+# phải shot nào cũng rủi ro, mà là `derive_tier` đọc cả prompt — trong đó có
+# style block ("16:9"), luật bố cục ("20%") và khối negative ("fingers", "text",
+# "human anatomy"). Ba khối đó giống nhau ở MỌI shot, nên phép kiểm
+# person/glass/text/digit luôn khớp và thứ tự chấm chỉ còn là thứ tự index.
+
+
+def _shared_prompt(body: str) -> str:
+    """Prompt đúng hình dạng prompt thật: khối dùng chung + phần thân shot."""
+    from backend.app.service_contract import (
+        COMPOSITION_LAW,
+        NEGATIVE,
+        TEXT_LAW,
+        style_block,
+    )
+
+    return f"{style_block()} {COMPOSITION_LAW} {body} {TEXT_LAW}\n{NEGATIVE}"
+
+
+def test_same_style_block_different_bodies_get_different_tiers():
+    from backend.app.service_board import derive_tier
+
+    person = _shared_prompt("Static shot of a cosmonaut floating in the hatch.")
+    radiator = _shared_prompt("Static shot of a radiator panel over the cloud deck.")
+    cup = _shared_prompt("Static shot of a lone cup on the sill.")
+
+    a = derive_tier(_shot(index_num=2, visual_prompt=person))
+    b = derive_tier(_shot(index_num=2, visual_prompt=radiator))
+    c = derive_tier(
+        _shot(index_num=2, visual_prompt=cup, audio_start_sec=10.0, audio_end_sec=11.5)
+    )
+
+    assert a == "A", "shot có người phải là A"
+    assert b == "B", "shot máy móc, không người/chữ/số phải là B"
+    assert c == "C", "shot vật thể đơn < 3s phải là C"
+    assert len({a, b, c}) == 3
+
+    # cả ba prompt đều mang cùng một style block — nếu tier đọc nó thì đã
+    # không thể khác nhau
+    assert "16:9" in person and "16:9" in radiator and "16:9" in cup
+    assert "20%" in radiator
+
+
+def test_boilerplate_digits_do_not_promote_a_shot_to_tier_a():
+    """'16:9' trong style block và '20%' trong luật bố cục không phải nội dung."""
+    from backend.app.service_board import derive_tier
+
+    prompt = _shared_prompt("Static shot of a lone cup on the sill.")
+    assert derive_tier(
+        _shot(index_num=2, visual_prompt=prompt, audio_start_sec=0.0, audio_end_sec=1.5)
+    ) == "C"
+
+
+def test_negative_block_words_do_not_promote_a_shot_to_tier_a():
+    """Khối negative nhắc 'fingers', 'text', 'human anatomy' — không phải shot."""
+    from backend.app.service_board import derive_tier
+
+    prompt = _shared_prompt("Static shot of a radiator panel.")
+    assert "fingers" in prompt.lower() and "text" in prompt.lower()
+    assert derive_tier(_shot(index_num=2, visual_prompt=prompt)) == "B"
+
+
+def test_shot_body_strips_the_shared_blocks():
+    from backend.app.service_contract import shot_body
+
+    body = shot_body(_shared_prompt("Static shot of a radiator panel."))
+    assert body == "Static shot of a radiator panel."
+    # lệnh cũ không có các khối này vẫn đọc được
+    assert shot_body("slow push-in on a docking port") == "slow push-in on a docking port"
+
+
+def test_a_prompt_that_forbids_people_is_not_tier_a_for_saying_so():
+    """Prompt đúng phải nói "no person in frame" — câu đó không phải rủi ro."""
+    from backend.app.pipeline_en import script_generator_en as gen
+    from backend.app.service_board import derive_tier
+
+    shot = {
+        "shot_type": "scene",
+        "beat_type": "story",
+        "needs_character": False,
+        "narration": "The radiators were built for fifteen years.",
+        "visual_brief": "a grey radiator panel over the cloud deck",
+        "shot_card": {"camera": "static"},
+    }
+    prompt = gen.build_visual_prompt(shot, 4, 20)
+    assert "NO person" in prompt and "NO hands" in prompt
+    # static + không người/chữ/số thật + chi tiết máy móc -> B, không phải A
+    assert derive_tier(_shot(index_num=4, visual_prompt=prompt)) == "B"
+
+
 def test_review_order_puts_one_pass_first_then_tier():
     from backend.app.service_board import review_sort_key
 

@@ -93,6 +93,22 @@ _MECHANICAL_RE = re.compile(
     re.I,
 )
 _DIGIT_RE = re.compile(r"\d")
+# "no person in frame", "without a face", "no readable label": prompt nói KHÔNG
+# có thứ đó thì không phải là rủi ro có thứ đó. Bản cũ khớp chuỗi con nên một
+# prompt đúng ("object-only, no hands") vẫn bị xếp tier A vì chữ "hands".
+_NEGATED_RE = re.compile(
+    r"\b(?:no|not|none|without|never|zero|free of|absent)\b[^.;:]{0,22}$", re.I
+)
+
+
+def _mentions(text: str, pattern: re.Pattern) -> bool:
+    """Có nhắc tới mẫu này mà không bị phủ định ngay trước không."""
+    for m in pattern.finditer(text):
+        before = text[max(0, m.start() - 28):m.start()]
+        if _NEGATED_RE.search(before):
+            continue
+        return True
+    return False
 
 
 def camera_move_for(shot: dict) -> str | None:
@@ -100,8 +116,11 @@ def camera_move_for(shot: dict) -> str | None:
 
     Trả `"STATIC"`, một nhãn chuyển động (vd `"push-in"`, `"drift"`), hoặc
     `None` khi không suy được gì (thiếu cả prompt lẫn index).
+
+    Đọc phần THÂN prompt (`contract.shot_body`), không đọc style block: style
+    block là hằng số của cả video, nó không nói gì về máy quay của shot này.
     """
-    prompt = str(shot.get("visual_prompt") or "")
+    prompt = contract.shot_body(str(shot.get("visual_prompt") or ""))
     if _STATIC_RE.search(prompt):
         return "STATIC"
     moving = _MOVING_RE.search(prompt)
@@ -128,17 +147,23 @@ def derive_tier(shot: dict) -> str:
     Lý do xếp A trước: theo bảng 4.2, lỗi nặng (mặt phản chiếu, sai hướng camera,
     subject ra khung) tập trung ở tier A. 385 shot không chấm cùng lúc, nên chấm
     A trước là cách duy nhất để rủi ro giảm sớm.
+
+    Phân loại trên phần THÂN prompt (`contract.shot_body`), tuyệt đối không trên
+    các khối dùng chung. Su co đo được: style block có "16:9", luật bố cục có
+    "20%", khối negative có "fingers"/"text" — nên `_DIGIT_RE`/`_PERSON_RE`/
+    `_TEXT_RE` khớp MỌI prompt và shot nào cũng thành tier A. Thứ tự chấm khi đó
+    chỉ còn là thứ tự index, tức là mất hẳn tác dụng.
     """
-    prompt = str(shot.get("visual_prompt") or "")
+    prompt = contract.shot_body(str(shot.get("visual_prompt") or ""))
     move = camera_move_for(shot)
     if move is None:
         return "B"  # không suy được thì mặc định B — không đoán A
     if move != "STATIC":
         return "A"
     if (
-        _PERSON_RE.search(prompt)
-        or _GLASS_RE.search(prompt)
-        or _TEXT_RE.search(prompt)
+        _mentions(prompt, _PERSON_RE)
+        or _mentions(prompt, _GLASS_RE)
+        or _mentions(prompt, _TEXT_RE)
         or _DIGIT_RE.search(prompt)
     ):
         return "A"

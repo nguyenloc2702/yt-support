@@ -27,6 +27,13 @@ import re
 import urllib.request
 from typing import Any
 
+from ..service_contract import (
+    COMPOSITION_LAW,
+    COMPOSITION_LAW_NO_FIGURE,
+    NEGATIVE,
+    TEXT_LAW,
+    style_palette,
+)
 from .youtube_ingest import clean_rolling_stutter
 
 logger = logging.getLogger(__name__)
@@ -138,11 +145,18 @@ _DATE_RE = re.compile(
 # stick figure" — hai luật ngược nhau, và prompt sinh ra bị muse từ chối
 # (`style_block_missing`) nên buộc phải viết lại đầu prompt. Đó là nguồn của
 # "4 visual style trong một video".
-_COMPOSITION_LAW = (
-    "Composition law: keep the bottom 20% of the frame clean and uncluttered for subtitles; "
-    "characters receive subtle ambient rim-lighting and cast soft grounded shadows so they feel "
-    "naturally inside the world, never flat pasted stickers."
-)
+#
+# Ba khối dùng chung (bố cục / luật chữ / negative) sống trong `service_contract`
+# để `service_board.derive_tier` cắt được chúng ra khỏi prompt khi phân loại
+# rủi ro — tier không được phụ thuộc vào chữ của khối dùng chung.
+_COMPOSITION_LAW = COMPOSITION_LAW
+_COMPOSITION_LAW_NO_FIGURE = COMPOSITION_LAW_NO_FIGURE
+_NEGATIVE = NEGATIVE
+_TEXT_LAW = TEXT_LAW
+
+
+def _composition_law(needs_character: bool = True) -> str:
+    return COMPOSITION_LAW if needs_character else COMPOSITION_LAW_NO_FIGURE
 
 
 def _canonical_style_block(style_lock_version: str | None = None) -> str:
@@ -157,12 +171,6 @@ def _canonical_style_block(style_lock_version: str | None = None) -> str:
         "Stylized 3D animated film still, feature-quality render, cinematic wide 16:9, "
         "no text, no letters, no numbers, no watermark."
     )
-_NEGATIVE = (
-    "Negative: flat empty white-void background, childish crayon doodle texture, distorted hands with "
-    "fingers, broken human anatomy, ANY text, letters, numerals, labels, "
-    "signage, subtitles or watermark anywhere in the frame, cluttered HUD chaos, crowded bottom subtitle "
-    "zone, fast shaky camera, morphing faces, extra limbs."
-)
 _ACCENTS = ("crimson red", "glowing amber", "electric cyan")
 _SCENE_CAMERAS = ("slow continuous push-in", "gentle orbital pan", "slow tilt down")
 
@@ -400,14 +408,17 @@ Retention laws — ALL mandatory, violating any one ruins the video:
 8. on_screen_text is REQUIRED for beat_type number, quote and reveal: the exact big number, date or verdict to burn into the frame (max 4 words, like "$80 BILLION", "FEBRUARY 20", "NO"). Pick on_screen_type: big_number for numbers, handwritten_label for dates/labels, stamp for verdicts, speech_bubble for dialogue lines, none otherwise.
 9. beat_type must be one of: hook, dialog, explain, number, story, reveal, callback, cta.
 10. shot_type must be one of: scene (places & action), quote (someone speaks / a line lands), crowd (meetings, many people), diagram (numbers, charts, comparisons). Map: number->diagram, dialog->quote or crowd, reveal/callback->scene.
-11. visual_brief: one concrete sentence — WHERE the scene happens, WHO does WHAT, WHICH PROPS are visible (calendar, sign, stamp, screen, machine). Be literal: the keyframe is generated from this sentence.
+11. visual_brief: one concrete sentence — WHERE the scene happens, WHAT does WHAT, WHICH PROPS are visible (calendar, sign, stamp, screen, machine). Be literal: the keyframe is generated from this sentence.
 12. The last shot of the final chapter: answer the hook question, then end with a direct question aimed at the viewer (beat_type "cta").
 13. NUMBER DENSITY: aim for 3-6 spoken numerals per minute (roughly 1 per shot). Every spoken number must ALSO be listed in that shot's `key_numbers` array — {{"value": "13", "unit": "YEARS", "source": "<where the fact came from>", "anchor_word": "thirteen"}} — so the overlay layer renders it and the image itself stays text-free.
 14. MECHANISM: for every scene and diagram shot, give `mechanism` = exactly 3 short causal steps describing what PHYSICALLY happens and what it causes, naming the real parts. The image model animates these steps in order, so vague mood words are useless. Good: ["solar wings unfold out of the truss", "the panels rotate until they face the sun", "the radiators slide out and glow orange"]. Bad: ["a beautiful space station in orbit"].
 15. The frame NEVER contains text, letters, numbers or labels — every number and word is drawn later by the overlay layer. Never describe writing, readouts or signage in `visual_brief` or `mechanism`.
+16. SHOT CARD — every shot also carries these fields, one line each: `subject` (the ONE thing the frame is about), `action` (what physically happens), `setting` (where), `scale` (how big the subject reads in frame, e.g. "medium shot, the radiator fills a third"), `camera` (the move), `light` (lighting state), `continuity` (what must match the previous shot: same room, same prop, same time of day). Palette comes from the style profile and `duration_target_sec` from the word count — never invent either.
+17. CHARACTERS — most shots are about objects and machines. Put a person in a shot ONLY when the narration names or refers to one ("the engineer who built it", "Musk said", a quoted line). A shot about a radiator with "the main character stands in front of it" is a DEFECT. When no person is needed, leave `character_ids` empty and describe only the object. The first 3 shots (the hook) carry no person unless the narration is literally about a person doing something.
+18. BEATS — `beat_id` is the 1-based number of the narration beat the shot covers. Shots covering the same beat share the same number; every number from 1 to N must be used by at least one shot.
 
 Return ONLY valid JSON:
-{{"shots": [{{"index": 1, "chapter": 1, "beat_type": "hook", "voice": "narrator", "narration": "...", "on_screen_text": "$80 BILLION", "on_screen_type": "big_number", "shot_type": "diagram", "visual_brief": "...", "mechanism": ["step 1", "step 2", "step 3"], "key_numbers": [{{"value": "80", "unit": "BILLION DOLLARS", "source": "source material", "anchor_word": "eighty billion"}}]}}, ...]}}"""
+{{"shots": [{{"index": 1, "chapter": 1, "beat_type": "hook", "voice": "narrator", "narration": "...", "on_screen_text": "$80 BILLION", "on_screen_type": "big_number", "shot_type": "diagram", "visual_brief": "...", "mechanism": ["step 1", "step 2", "step 3"], "key_numbers": [{{"value": "80", "unit": "BILLION DOLLARS", "source": "source material", "anchor_word": "eighty billion"}}], "subject": "the solar wing joint", "action": "the wing unfolds and locks", "setting": "open space above the cloud deck", "scale": "wide, the wing spans the frame", "camera": "slow push-in", "light": "hard sunlight from the right, cold shadow", "continuity": "same truss, same orbit as the previous shot", "character_ids": [], "beat_id": 1}}, ...]}}"""
 
 
 def _chapter_batches(plan: dict[str, Any], target_shots: int) -> list[list[dict[str, Any]]] | None:
@@ -486,6 +497,12 @@ def write_script_shots(
             break
         if batch_raw is None:
             return None
+        # beat_id writer đánh số trong PHẠM VI MỘT BATCH ("1", "2"…). Prefix
+        # theo batch để beat của batch sau không bị hiểu là beat của batch
+        # trước khi ghép các batch lại thành một script.
+        for raw in batch_raw:
+            if isinstance(raw, dict) and str(raw.get("beat_id") or "").strip():
+                raw["beat_id"] = f"{len(all_raw)}:{str(raw['beat_id']).strip()}"
         all_raw.extend(batch_raw)
     return all_raw or None
 
@@ -584,6 +601,393 @@ def _attach_callout(shot: dict[str, Any]) -> dict[str, Any]:
     return shot
 
 
+# ---------------------------------------------------------------------------
+# Shot card — 14 trường, nguồn duy nhất của prompt
+# ---------------------------------------------------------------------------
+# Trước đây prompt được dựng từ `shot.get(...)` rải rác: `build_visual_prompt`
+# đọc visual_brief + mechanism, `build_motion_prompt` đọc lại lần nữa, và không
+# chỗ nào giữ được "shot này gồm những gì" để review hay để so với lời bình.
+# Hệ quả đo được trên job ISS thật: 22 shot có số nhưng chỉ 2 prompt nhắc tới
+# con số — hình không đỡ lời. Từ đây prompt CHỈ đọc từ card.
+SHOT_CARD_FIELDS = (
+    "subject", "action", "mechanism", "setting", "scale", "camera", "light",
+    "palette", "key_numbers", "on_screen_text", "shot_type", "beat_id",
+    "continuity", "duration_target_sec",
+)
+
+_SCALE_BY_SHOT_TYPE = {
+    "scene": "medium shot — the subject fills about a third of the frame",
+    "quote": "medium close-up, the face and shoulders fill the frame",
+    "crowd": "wide shot, the rows recede to the frame edge",
+    "diagram": "flat full-frame graphic, the focal object reads at a glance",
+}
+
+# Máy quay mặc định theo loại shot. `scene` xoay vòng theo index để hai shot
+# liền nhau không bao giờ cùng một cú máy (fingerprint của ref: cấm 2 cut liền
+# nhau cùng cỡ cảnh + cùng hướng motion).
+_CAMERA_BY_SHOT_TYPE = {
+    "diagram": "slow continuous push-in",
+    "quote": "slow gentle orbital drift, settling at the end",
+    "crowd": "slow lateral truck from left to right",
+}
+
+_LIGHT_DEFAULT = (
+    "soft volumetric key from the upper left, cool ambient fill, "
+    "warm rim light on the focal object"
+)
+
+
+def _duration_target(narration: str, raw: Any = None) -> float:
+    """Số giây dự kiến của shot — suy từ số từ, không lấy model đoán.
+
+    2,65 từ/giây là nhịp đọc documentary đã đo (`WORDS_PER_SEC`). Có lời bình
+    thì luôn tính lại từ lời bình; không có chữ nào mới dùng giá trị thô.
+    """
+    words = len(str(narration or "").split())
+    if words:
+        return round(words / WORDS_PER_SEC, 1)
+    try:
+        return round(max(0.0, float(raw)), 1)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _default_camera(shot_type: str, index: int = 1) -> str:
+    fixed = _CAMERA_BY_SHOT_TYPE.get(shot_type)
+    if fixed:
+        return fixed
+    try:
+        i = max(1, int(index))
+    except (TypeError, ValueError):
+        i = 1
+    return _SCENE_CAMERAS[(i - 1) % len(_SCENE_CAMERAS)]
+
+
+def _default_palette() -> str:
+    """Bảng màu của profile — prompt không được tự phát minh màu."""
+    try:
+        return style_palette()
+    except Exception:  # noqa: BLE001 — lỗi cấu hình không được làm chết script
+        return "cool graphite and steel grey, warm amber key light, one saturated crimson accent"
+
+
+def _normalize_shot_card(
+    raw: Any,
+    shot: dict[str, Any] | None = None,
+    index: int = 1,
+) -> dict[str, Any]:
+    """Chuẩn hoá shot card về đúng 14 trường. KHÔNG bao giờ raise.
+
+    `raw` là thứ model trả về — dict, chuỗi, list hay None đều được. `shot` là
+    shot đã chuẩn hoá, dùng làm nguồn dự phòng cho những trường đã có ở đó
+    (narration, mechanism, key_numbers, on_screen_text, shot_type, visual_brief)
+    để một script cũ chưa có card vẫn dựng được prompt đúng.
+    """
+    src = raw if isinstance(raw, dict) else {}
+    sh = shot if isinstance(shot, dict) else {}
+
+    def pick(key: str) -> Any:
+        val = src.get(key)
+        if val in (None, "", [], {}):
+            return sh.get(key)
+        return val
+
+    def text(key: str, limit: int = 220) -> str:
+        val = pick(key)
+        if isinstance(val, (list, tuple)):
+            val = "; ".join(str(v) for v in val if str(v).strip())
+        return " ".join(str(val or "").split())[:limit]
+
+    narration = str(sh.get("narration") or src.get("narration") or "")
+
+    shot_type = text("shot_type", 20).lower()
+    if shot_type not in SHOT_TYPES:
+        shot_type = str(sh.get("shot_type") or "scene").strip().lower()
+    if shot_type not in SHOT_TYPES:
+        shot_type = "scene"
+
+    subject = text("subject") or text("visual_brief") or _brief_from_narration(narration)
+    card = {
+        "subject": subject,
+        "action": text("action"),
+        "mechanism": _normalize_mechanism(pick("mechanism")),
+        "setting": text("setting"),
+        "scale": text("scale", 140) or _SCALE_BY_SHOT_TYPE[shot_type],
+        "camera": text("camera", 120) or _default_camera(shot_type, index),
+        "light": text("light", 160) or _LIGHT_DEFAULT,
+        "palette": text("palette", 160) or _default_palette(),
+        "key_numbers": _normalize_key_numbers(pick("key_numbers")),
+        "on_screen_text": _sanitize_on_screen_text(pick("on_screen_text")),
+        "shot_type": shot_type,
+        "beat_id": text("beat_id", 24),
+        "continuity": text("continuity"),
+        "duration_target_sec": _duration_target(narration, src.get("duration_target_sec")),
+    }
+    return {k: card[k] for k in SHOT_CARD_FIELDS}
+
+
+def _card_for(shot: dict[str, Any], index: int = 1) -> dict[str, Any]:
+    """Card của shot; shot cũ chưa có card thì dựng tại chỗ từ chính nó."""
+    card = shot.get("shot_card")
+    if isinstance(card, dict) and card:
+        return _normalize_shot_card(card, shot, index)
+    return _normalize_shot_card(shot, shot, index)
+
+
+# ---------------------------------------------------------------------------
+# Character policy — owner chốt: kịch bản gánh video, không phải nhân vật
+# ---------------------------------------------------------------------------
+# Đo được trên job ISS thật: shot 1-3 là những shot nhân vật DUY NHẤT và chúng
+# phủ 32 giây đầu — hook là một người đứng im thay vì chủ thể. Luật từ đây:
+# chỉ có nhân vật khi LỜI BÌNH nhắc tới người. "Là về một người" không đủ.
+#
+# Chỉ danh từ chỉ MỘT người cụ thể mới tính. "people", "crew", "family" là
+# cách nói tập thể trừu tượng ("the largest thing humans ever built") — chúng
+# không biến shot thành shot nhân vật, nếu không thì mọi câu về nhân loại đều
+# bị chèn một người vào khung.
+_PERSON_SINGULAR = (
+    "man", "woman", "person", "astronaut", "cosmonaut", "engineer",
+    "scientist", "technician", "commander", "pilot", "worker", "employee",
+    "investor", "reporter", "journalist", "president", "ceo", "founder", "owner",
+    "boss", "manager", "director", "chef", "doctor", "nurse", "teacher",
+    "student", "child", "kid", "boy", "girl", "soldier", "mother", "father",
+    "son", "daughter", "wife", "husband", "he", "she", "him", "her", "his", "hers",
+)
+_PERSON_PLURAL = (
+    "men", "women", "astronauts", "cosmonauts", "engineers",
+    "scientists", "technicians", "pilots", "workers", "employees", "investors",
+    "reporters", "journalists", "children", "kids", "students", "soldiers",
+)
+_PERSON_NOUN_RE = re.compile(
+    r"\b(" + "|".join(sorted(_PERSON_SINGULAR + _PERSON_PLURAL, key=len, reverse=True)) + r")\b",
+    re.I,
+)
+_PERSON_PLURAL_SET = frozenset(_PERSON_PLURAL)
+
+# "Nobody left. Not one person." — phủ định thì KHÔNG có người trong khung.
+_PERSON_NEGATED_RE = re.compile(
+    r"\b(?:no|not|none|nobody|without|zero|never)\b[^.;:]{0,18}$", re.I
+)
+
+# "Musk said", "the engineer who built it": một cái tên + động từ nói.
+_NAMED_SPEAKER_RE = re.compile(
+    r"\b[A-Z][a-z]{2,}\s+(?:said|says|told|asked|warned|argued|wrote|announced|"
+    r"admitted|insisted|claimed|explained)\b"
+)
+
+
+def _person_reference(narration: str) -> dict[str, Any] | None:
+    """Cụm nhắc tới người trong lời bình, kèm nó là một người hay một tập thể.
+
+    Câu thoại trích dẫn ("…") cũng tính: có lời nói thì có người nói.
+    """
+    text = " ".join(str(narration or "").split())
+    if not text:
+        return None
+    if _looks_like_spoken_line(text):
+        return {"text": "lời bình là câu thoại trích dẫn", "singular": True}
+    named = _NAMED_SPEAKER_RE.search(text)
+    if named:
+        return {"text": named.group(0), "singular": True}
+    for m in _PERSON_NOUN_RE.finditer(text):
+        before = text[max(0, m.start() - 26):m.start()]
+        if _PERSON_NEGATED_RE.search(before):
+            continue
+        word = m.group(0).lower()
+        return {"text": m.group(0), "singular": word not in _PERSON_PLURAL_SET}
+    return None
+
+
+def _character_policy(
+    narration: str,
+    shot_type: str = "scene",
+    index: int = 0,
+) -> dict[str, Any]:
+    """Shot này có cần người trong khung không — và vì sao.
+
+    Mặc định KHÔNG. Chỉ ba đường dẫn tới "có nhân vật":
+    - lời bình nhắc tới MỘT người cụ thể (tên, danh từ số ít, câu thoại);
+    - shot thoại (`quote`) — phải có người nói;
+    - shot đám đông (`crowd`) — người là chủ thể của khung.
+
+    Ba shot đầu (hook) là ngoại lệ của hai đường sau: chúng mặc định KHÔNG có
+    nhân vật, và một cụm tập thể ("five astronauts", "people") cũng không đủ —
+    hook phải mở bằng chủ thể, không bằng một nhóm người đứng đó.
+    """
+    text = " ".join(str(narration or "").split())
+    st = str(shot_type or "scene").strip().lower()
+    try:
+        pos = int(index or 0)
+    except (TypeError, ValueError):
+        pos = 0
+
+    person = _person_reference(text)
+    if pos and pos <= 3:
+        if person and person["singular"]:
+            return {
+                "needs_character": True,
+                "reason": f'lời bình nói về một người cụ thể ("{person["text"]}")',
+            }
+        return {
+            "needs_character": False,
+            "reason": "hook: lời bình không nói về một người cụ thể — mở bằng chủ thể, không bằng nhân vật",
+        }
+    if person:
+        return {"needs_character": True, "reason": f'lời bình nhắc tới người ("{person["text"]}")'}
+    if st == "quote":
+        return {"needs_character": True, "reason": "shot thoại: phải có người nói"}
+    if st == "crowd":
+        return {"needs_character": True, "reason": "shot đám đông: người là chủ thể của khung"}
+    return {"needs_character": False, "reason": "lời bình không nhắc tới người — khung chỉ cần chủ thể"}
+
+
+def _needs_character(shot: dict[str, Any]) -> bool:
+    """Quyết định của policy, không phải danh sách nhân vật của tầng cast.
+
+    `script_generator_en` luôn đặt `needs_character`, nên đường sinh script đi
+    qua policy. Caller ngoài (import shot có sẵn prompt, tool) không nói gì về
+    nhân vật: giữ nguyên hành vi cũ — cho phép có người — thay vì tự ý cấm,
+    kẻo một shot khai báo `character_ids` lại nhận prompt "no person".
+    """
+    flag = shot.get("needs_character")
+    if isinstance(flag, bool):
+        return flag
+    if "character_ids" in shot:
+        return bool(shot.get("character_ids"))
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Beat ledger — hợp đồng với cổng beat (mỗi beat phải có >= 1 shot)
+# ---------------------------------------------------------------------------
+# Một beat là một đơn vị lời bình, có thể trải trên vài cut (spec ref: 1 beat
+# ≈ 5 cut). Ở nhịp 20 từ/shot của ta, một beat thường là 1-3 shot. Beat KHÔNG
+# được trùng với shot: nếu 1 beat = 1 shot thì cổng "mọi beat đều có shot" chỉ
+# là phép đếm lại chính nó, không bắt được beat bị mất khi review xoá shot.
+_MAX_BEAT_SHOTS = 3
+_MAX_BEAT_WORDS = 45
+
+
+def _hint_groups(shots: list[dict[str, Any]]) -> list[list[int]] | None:
+    """Nhóm shot theo `beat_id` writer đánh dấu (đã prefix theo batch).
+
+    Trả None nếu có shot không đánh dấu — lúc đó dùng cách chia tất định.
+    Nhóm phải liền mạch: cùng một số xuất hiện lại sau một số khác thì mở nhóm
+    mới, để thứ tự beat luôn khớp thứ tự shot.
+    """
+    groups: list[list[int]] = []
+    current: list[int] = []
+    hint: str | None = None
+    for i, s in enumerate(shots):
+        h = str(s.get("beat_id") or "").strip()
+        if not h:
+            return None
+        if current and h != hint:
+            groups.append(current)
+            current = []
+        current.append(i)
+        hint = h
+    if current:
+        groups.append(current)
+    return groups or None
+
+
+def _deterministic_groups(shots: list[dict[str, Any]]) -> list[list[int]]:
+    """Chia beat khi không có gợi ý của writer — hoàn toàn theo dữ liệu shot."""
+    groups: list[list[int]] = []
+    current: list[int] = []
+    words = 0
+    for i, s in enumerate(shots):
+        n_words = len(str(s.get("narration") or "").split())
+        starts_new = (
+            not current
+            or not s.get("continues_previous")
+            or shots[current[-1]].get("beat_type") != s.get("beat_type")
+            or len(current) >= _MAX_BEAT_SHOTS
+            or words + n_words > _MAX_BEAT_WORDS
+        )
+        if starts_new and current:
+            groups.append(current)
+            current, words = [], 0
+        current.append(i)
+        words += n_words
+    if current:
+        groups.append(current)
+    return groups
+
+
+def _beat_groups(shots: list[dict[str, Any]]) -> list[list[int]]:
+    hinted = _hint_groups(shots)
+    if hinted:
+        groups: list[list[int]] = []
+        for g in hinted:
+            for k in range(0, len(g), _MAX_BEAT_SHOTS):
+                groups.append(g[k:k + _MAX_BEAT_SHOTS])
+        return groups
+    return _deterministic_groups(shots)
+
+
+def _beats_from_groups(
+    groups: list[list[int]], shots: list[dict[str, Any]]
+) -> list[dict[str, str]]:
+    return [
+        {
+            "id": f"b{n}",
+            "text": " ".join(
+                str(shots[i].get("narration") or "").strip() for i in group
+            ).strip(),
+        }
+        for n, group in enumerate(groups, start=1)
+    ]
+
+
+def _positional_beat_ids(n_shots: int, beats: list[dict[str, str]]) -> list[str]:
+    """Gán beat theo vị trí, phủ ĐỦ mọi beat khi số beat <= số shot.
+
+    Dùng khi một shot không nằm trong nhóm nào (script ghép từ nhiều nguồn):
+    shot thứ i nhận beat thứ `i * n_beats // n_shots`, nên mỗi beat có ít nhất
+    một shot và không beat nào bị bỏ rơi.
+    """
+    if n_shots <= 0 or not beats:
+        return []
+    ids = [b["id"] for b in beats]
+    if len(ids) > n_shots:
+        return [ids[min(i, len(ids) - 1)] for i in range(n_shots)]
+    return [ids[i * len(ids) // n_shots] for i in range(n_shots)]
+
+
+def enumerate_beats(shots: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Sổ beat của script: `[{"id": "b1", "text": "..."}]`, TẤT ĐỊNH từ shot.
+
+    Đây là danh sách mà cổng beat của agent khác đối chiếu: mọi id ở đây phải
+    xuất hiện ở `shot["beat_id"]` của ít nhất một shot, và mọi `beat_id` của
+    shot phải nằm trong danh sách này.
+    """
+    if not shots:
+        return []
+    return _beats_from_groups(_beat_groups(shots), shots)
+
+
+def assign_beat_ids(shots: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Gán đúng MỘT beat_id hợp lệ cho mỗi shot; trả về sổ beat.
+
+    Không bao giờ phát ra id nằm ngoài sổ beat. Shot không có gợi ý thì nhận
+    beat theo vị trí, nên mọi beat đều có ít nhất một shot.
+    """
+    if not shots:
+        return []
+    groups = _beat_groups(shots)
+    beats = _beats_from_groups(groups, shots)
+    by_index = {i: b["id"] for b, g in zip(beats, groups) for i in g}
+    fallback = _positional_beat_ids(len(shots), beats)
+    for i, s in enumerate(shots):
+        s["beat_id"] = by_index.get(i) or fallback[i]
+        card = s.get("shot_card")
+        if isinstance(card, dict):
+            card["beat_id"] = s["beat_id"]
+    return beats
+
+
 def _normalize_llm_shot(s: dict[str, Any], pos: int, total: int) -> dict[str, Any] | None:
     narr = normalize_english_text(str(s.get("narration") or s.get("text") or ""))
     if not narr:
@@ -629,7 +1033,18 @@ def _normalize_llm_shot(s: dict[str, Any], pos: int, total: int) -> dict[str, An
         "visual_brief": brief,
         "mechanism": _normalize_mechanism(s.get("mechanism")),
         "key_numbers": _normalize_key_numbers(s.get("key_numbers")),
+        # Gợi ý beat của writer (đã prefix theo batch) — `assign_beat_ids`
+        # kiểm lại và thay bằng id hợp lệ.
+        "beat_id": str(s.get("beat_id") or "").strip(),
+        "continues_previous": False,
     }
+    policy = _character_policy(narr, shot_type, pos)
+    shot["needs_character"] = policy["needs_character"]
+    shot["character_reason"] = policy["reason"]
+    # Generator không bịa nhân vật: danh sách do tầng cast điền, và chỉ khi
+    # policy đã nói shot này cần người.
+    shot["character_ids"] = list(s.get("character_ids") or []) if policy["needs_character"] else []
+    shot["shot_card"] = _normalize_shot_card(s, shot, pos)
     shot["motion_prompt"] = build_motion_prompt(shot, pos)
     return _attach_callout(shot)
 
@@ -645,6 +1060,11 @@ def normalize_llm_shots(raw_shots: list[Any]) -> list[dict[str, Any]]:
     out = merge_undersized_shots(out)
     for i, s in enumerate(out, start=1):
         s["index"] = i
+        # Card và motion phải dựng lại SAU khi gộp shot: lời bình đã đổi nên
+        # duration_target_sec cũ sai.
+        s["shot_card"] = _normalize_shot_card(s.get("shot_card"), s, i)
+        s["motion_prompt"] = build_motion_prompt(s, i)
+    assign_beat_ids(out)
     return out
 
 
@@ -769,6 +1189,10 @@ def _bubble_text(shot: dict[str, Any]) -> str:
 # Chuyển động theo loại shot. Phải là chuyển động của CHỦ THỂ, không chỉ máy
 # quay: `submit_prompt_draft` từ chối motion_prompt chỉ có pan/zoom (Ken Burns)
 # và đó đúng là hard-fail STATIC_PAN_ONLY nhiều nhất của job thật.
+#
+# Hai bảng: có nhân vật / không nhân vật. Bản cũ luôn viết "the main character
+# steps into frame", nên một shot về radiator cũng bị chèn người — đúng lỗi
+# owner chỉ ra ("không nên đặt nặng quá vào yếu tố nhân vật").
 _MOTION_BY_SHOT_TYPE: dict[str, str] = {
     "scene": (
         "the main character steps into frame and reaches for the focal object, "
@@ -792,6 +1216,26 @@ _MOTION_BY_SHOT_TYPE: dict[str, str] = {
     ),
 }
 
+# Cùng nhịp 30/40/30 nhưng không có người trong khung.
+_MOTION_NO_FIGURE: dict[str, str] = {
+    "scene": (
+        "the focal object lifts and turns in place, dust and steam drift off it, "
+        "the surface catches the light as it rotates; "
+        "in the last third the object settles while the steam keeps rising"
+    ),
+    "diagram": _MOTION_BY_SHOT_TYPE["diagram"],
+    "quote": (
+        "the empty bubble space brightens, the light shifts across it, the background "
+        "objects soften and drift back; "
+        "the last third holds while the light keeps shifting"
+    ),
+    "crowd": (
+        "the rows of seats and repeated objects compress and shift, the far rows turn "
+        "and settle, the focal object rises above them; "
+        "the last third holds while the rows keep shifting"
+    ),
+}
+
 
 def build_motion_prompt(shot: dict[str, Any], index: int = 1) -> str:
     """Animation instruction for the video model — chuyển động chủ thể, 30/40/30.
@@ -799,28 +1243,56 @@ def build_motion_prompt(shot: dict[str, Any], index: int = 1) -> str:
     Sinh tại thời điểm viết script để `motion_prompt` không còn rỗng: trước đây
     cột này chỉ được muse điền tay, nên 100% shot ra video với một ảnh tĩnh và
     chỉ có lia máy — đúng lỗi STATIC_PAN_ONLY.
+
+    Đọc từ shot card: subject, mechanism, camera. Nhờ vậy motion không thể lệch
+    khỏi hình (`visual_prompt`) — hai prompt cùng một nguồn.
     """
-    st = str(shot.get("shot_type") or "scene").lower()
-    brief = str(shot.get("visual_brief") or "").strip() or _brief_from_narration(
-        str(shot.get("narration") or "")
-    )
-    camera = _SCENE_CAMERAS[(index - 1) % len(_SCENE_CAMERAS)]
-    mech = [str(m).strip() for m in (shot.get("mechanism") or []) if str(m).strip()]
+    card = _card_for(shot, index)
+    st = card["shot_type"]
+    subject = card["subject"].rstrip(".")
+    camera = card["camera"]
+    figure = _needs_character(shot)
+    mech = card["mechanism"]
     if mech:
         # Cơ chế đã có thì dùng chính nó làm nhịp 30/40/30 thay vì mẫu chung.
         steps = " then ".join(f"({i}) {m}" for i, m in enumerate(mech, 1))
         return (
-            f"Subject: {brief}. "
+            f"Subject: {subject}. "
             f"Motion: the subject shifts through three states in order — {steps} — "
             "and keeps shifting underneath through the final third, never freezing. "
             f"Camera: {camera}, never a freeze frame."
         )
-    body = _MOTION_BY_SHOT_TYPE.get(st, _MOTION_BY_SHOT_TYPE["scene"])
+    table = _MOTION_BY_SHOT_TYPE if figure else _MOTION_NO_FIGURE
+    body = table.get(st, table["scene"])
     return (
-        f"Subject: {brief}. "
+        f"Subject: {subject}. "
         f"Motion: {body}. "
         f"Camera: {camera}, never a freeze frame."
     )
+
+
+def _card_frame(card: dict[str, Any]) -> str:
+    """Phần mô tả khung hình, đọc thẳng từ card."""
+    parts = [f"Subject: {card['subject'].rstrip('.')}"]
+    if card["action"]:
+        parts.append(f"Action: {card['action'].rstrip('.')}")
+    if card["setting"]:
+        parts.append(f"Setting: {card['setting'].rstrip('.')}")
+    if card["scale"]:
+        parts.append(f"Scale: {card['scale'].rstrip('.')}")
+    return ". ".join(parts) + "."
+
+
+def _card_look(card: dict[str, Any]) -> str:
+    """Ánh sáng / bảng màu / continuity — đọc thẳng từ card."""
+    parts = []
+    if card["light"]:
+        parts.append(f"Light: {card['light'].rstrip('.')}")
+    if card["palette"]:
+        parts.append(f"Palette: {card['palette'].rstrip('.')}")
+    if card["continuity"]:
+        parts.append(f"Continuity: {card['continuity'].rstrip('.')}")
+    return (". ".join(parts) + ".") if parts else ""
 
 
 def build_visual_prompt(shot: dict[str, Any], index: int, total: int) -> str:
@@ -828,59 +1300,70 @@ def build_visual_prompt(shot: dict[str, Any], index: int, total: int) -> str:
 
     Every shot type gets its own composition law, camera behaviour and accent
     handling — this variety is what keeps the video visually alive.
+
+    Toàn bộ nội dung đọc từ `shot_card`: đổi `camera` trong card là prompt đổi
+    theo, nên prompt không thể trôi khỏi card. Không có nhân vật thì prompt
+    không được nhắc tới người — kể cả trong luật bố cục.
     """
-    st = str(shot.get("shot_type") or "scene").lower()
+    card = _card_for(shot, index)
+    st = card["shot_type"]
     beat = str(shot.get("beat_type") or "story").lower()
-    brief = str(shot.get("visual_brief") or "").strip() or _brief_from_narration(str(shot.get("narration") or ""))
-    accent = _ACCENTS[(index - 1) % len(_ACCENTS)]
-    camera = _SCENE_CAMERAS[(index - 1) % len(_SCENE_CAMERAS)]
+    figure = _needs_character(shot)
+    accent = _ACCENTS[(max(1, int(index or 1)) - 1) % len(_ACCENTS)]
     # Chữ/số KHÔNG bao giờ vào ảnh: mọi con số do overlay vẽ sau (`callout_spec`).
     # Prompt chỉ tả CƠ CHẾ nhìn thấy được, không tả con số.
-    no_text = (
-        "TEXT LAW: the frame contains NO text, NO letters, NO numerals, NO labels, "
-        "NO signage and NO watermarks — all wording and numbers are added later by the overlay layer."
-    )
+    no_text = _TEXT_LAW
     # Ba bước nhân quả là thứ image model thật sự vẽ được; mô tả cảm xúc chung
     # chung ("a beautiful station") chỉ cho ra một hình đẹp mà không kể gì.
-    mechanism = [str(m).strip() for m in (shot.get("mechanism") or []) if str(m).strip()]
+    mechanism = card["mechanism"]
     mech_line = (
         "Causal mechanism — draw these three states as one continuous cause -> effect, "
         "in this order: " + " THEN ".join(f"({i}) {m}" for i, m in enumerate(mechanism, 1)) + ". "
         if mechanism else ""
     )
 
-    blocks = [f"{_canonical_style_block()} {_COMPOSITION_LAW}"]
+    blocks = [f"{_canonical_style_block()} {_composition_law(figure)}", _card_frame(card)]
 
     if st == "diagram":
         blocks.append(
-            f"Diagram shot: {brief}. "
-            "Layout: two flat bands split by a thick black horizontal line, reading left to right; "
+            "Diagram shot: two flat bands split by a thick black horizontal line, reading left to right; "
             "oversized objects drawn with silhouette-first, only 3-4 details inside; "
             f"one {accent} focal object carries the meaning through SHAPE and POSITION, not through writing. "
-            "Camera: slow continuous push-in; the focal object physically performs the change — "
-            "bars rise, a needle sweeps, a stamp descends — and the last third settles while the motion "
-            "continues underneath. "
+            "The focal object physically performs the change — bars rise, a needle sweeps, a stamp "
+            "descends — and the last third settles while the motion continues underneath. "
+            f"Camera: {card['camera']}, never a freeze frame. "
             f"{mech_line}"
             f"{no_text}"
         )
     elif st == "quote":
+        speaker = (
+            "The line is carried by the speaker's EXPRESSION and body language — the face and posture are "
+            "the first focal point, the environment the second. Any crowd keeps flat unchanged expressions. "
+            if figure else
+            "No person is in frame: the line will be carried by the blank bubble space and the object it "
+            "hangs over. "
+        )
         blocks.append(
-            f"Quote/dialogue shot: {brief}. "
-            "The line is carried by the speaker's EXPRESSION and body language — the face and posture are the "
-            "first focal point, the environment the second. A clean empty speech or thought bubble shape may "
-            "outline the space where the words will later be drawn, but it stays completely blank inside. "
-            "Any crowd keeps flat unchanged expressions. "
-            "Camera: slow gentle orbital drift around the speaker, settling at the end. "
+            f"Quote/dialogue shot: {speaker}"
+            "A clean empty speech or thought bubble shape may outline the space where the words will later "
+            "be drawn, but it stays completely blank inside. "
+            f"Camera: {card['camera']}, settling at the end. "
             f"{no_text}"
         )
     elif st == "crowd":
+        composition = (
+            "Composition: 3 layers — foreground elements cut off by the frame edge, one figure midground "
+            "as the ONLY detailed figure, a repeating array of plainer background figures fading into the "
+            "background. "
+            if figure else
+            "Composition: the room reads through rows of empty seats, tables and repeated objects — "
+            "foreground elements cut off by the frame edge, the focal object midground, the rows receding "
+            "behind it; no individual person is the subject. "
+        )
         blocks.append(
-            f"Crowd/meeting shot: {brief}. "
-            "Composition: 3 layers — foreground elements cut off by the frame edge, the main "
-            "character midground as the ONLY detailed figure, a repeating array of plainer background "
-            f"characters fading into the background. Accent colour {accent} reserved for one focal object. "
-            "Camera: slow lateral truck from left to right; the main character turns and changes expression "
-            "while the crowd sways slightly. "
+            f"Crowd/meeting shot: {composition}"
+            f"Accent colour {accent} reserved for one focal object. "
+            f"Camera: {card['camera']}, one continuous smooth movement. "
             f"{no_text}"
         )
     else:
@@ -888,19 +1371,32 @@ def build_visual_prompt(shot: dict[str, Any], index: int, total: int) -> str:
             "hook": "shocking, high-stakes mood",
             "reveal": "dark ominous mood, everything dim except one glowing focal object",
             "callback": "echoing composition of the opening scene, resolution mood",
-            "cta": "direct-address mood, main character looks toward the viewer",
+            "cta": (
+                "direct-address mood, the figure looks toward the viewer"
+                if figure else
+                "direct-address mood, the focal object faces the viewer"
+            ),
         }.get(beat, "immersive cinematic mood")
+        composition = (
+            "Composition: 3 layers — a large foreground element cut off by the frame edge, one figure "
+            "midground performing the action, a repeating array of objects fading in the background. "
+            if figure else
+            "Composition: the subject alone carries the frame — a large foreground element cut off by the "
+            "frame edge, the focal object midground performing the action, a repeating array of objects "
+            "fading in the background; NO person, NO figure, NO hands anywhere in the frame. "
+        )
         blocks.append(
-            f"Scene shot: {brief}. "
-            "Composition: 3 layers — a large foreground element cut off by the frame edge, the main "
-            "character midground performing the action, a repeating array of objects fading in the background. "
+            f"Scene shot: {composition}"
             f"Accent colour {accent} reserved only for the focal object. "
             f"Mood: {mood}. "
-            f"Camera: {camera}, one continuous smooth movement, one clear focal point first, second point second. "
+            f"Camera: {card['camera']}, one continuous smooth movement, one clear focal point first, second point second. "
             f"{mech_line}"
             f"{no_text}"
         )
 
+    look = _card_look(card)
+    if look:
+        blocks.append(look)
     blocks.append(_NEGATIVE)
     return "\n".join(blocks)
 
@@ -1025,6 +1521,7 @@ def split_script_text_into_shots(
 
     total = len(raw_items)
     shots: list[dict[str, Any]] = []
+    provided: list[str | None] = []
     for idx, (narr, vprompt) in enumerate(raw_items, start=1):
         norm_narr = normalize_english_text(narr)
         beat = _infer_beat(norm_narr, idx, total)
@@ -1045,11 +1542,19 @@ def split_script_text_into_shots(
             "key_numbers": [],
             "continues_previous": bool(raw_cont[idx - 1]) if idx - 1 < len(raw_cont) else False,
         }
-        prompt = vprompt or build_visual_prompt(shot, idx, total)
-        shot["visual_prompt"] = prompt
+        policy = _character_policy(norm_narr, shot_type, idx)
+        shot["needs_character"] = policy["needs_character"]
+        shot["character_reason"] = policy["reason"]
+        shot["character_ids"] = []
+        shot["shot_card"] = _normalize_shot_card({}, shot, idx)
+        shots.append(shot)
+        provided.append(vprompt)
+    # Beat phải gán trên TOÀN dãy shot, không phải từng shot lẻ.
+    assign_beat_ids(shots)
+    for idx, shot in enumerate(shots, start=1):
+        shot["visual_prompt"] = provided[idx - 1] or build_visual_prompt(shot, idx, total)
         shot["motion_prompt"] = build_motion_prompt(shot, idx)
         _attach_callout(shot)
-        shots.append(shot)
     return shots
 
 
@@ -1112,7 +1617,11 @@ def build_en_shots_from_transcript_segments(
                         shots = _expand_shots(full_text, plan, shots, words_target)
                         total = len(shots)
                         for i, s in enumerate(shots, start=1):
+                            # Card dựng lại sau khi giãn lời bình: độ dài đổi
+                            # thì duration_target_sec đổi theo.
+                            s["shot_card"] = _normalize_shot_card(s.get("shot_card"), s, i)
                             s["visual_prompt"] = build_visual_prompt(s, i, total)
+                        assign_beat_ids(shots)
                         return shots
         except Exception:
             # Fall through to deterministic segmentation if the LLM gateway fails
