@@ -15,10 +15,12 @@ import json
 
 import pytest
 
-from backend import mcp_server
-from script_helpers import agents  # noqa: F401 — fixture dùng chung
-from script_helpers import make_shots
-from test_mcp_server import _SyncASGITransport
+pytest.importorskip("mcp", reason="cầu MCP chưa cài (mcp>=1.2)")
+
+from backend import mcp_server  # noqa: E402
+from script_helpers import agents  # noqa: E402,F401 — fixture dùng chung
+from script_helpers import make_shots  # noqa: E402
+from test_mcp_server import _SyncASGITransport  # noqa: E402
 
 
 @pytest.fixture()

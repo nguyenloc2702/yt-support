@@ -10,10 +10,15 @@ import asyncio
 import httpx
 import pytest
 
-from backend import mcp_server
-from backend.app.config import web_pin
-from script_helpers import agents  # noqa: F401 — fixture dùng chung
-from script_helpers import make_shots
+# `mcp` là dependency tuỳ chọn (cầu MCP). Thiếu gói mà import thẳng thì pytest
+# báo COLLECTION ERROR và ABORT toàn bộ suite — đúng chuyện xảy ra trên CI
+# 2026-12-13: một gói thiếu làm sập 894 test không liên quan. Skip mới đúng.
+pytest.importorskip("mcp", reason="cầu MCP chưa cài (mcp>=1.2)")
+
+from backend import mcp_server  # noqa: E402
+from backend.app.config import web_pin  # noqa: E402
+from script_helpers import agents  # noqa: E402,F401 — fixture dùng chung
+from script_helpers import make_shots  # noqa: E402
 
 TOOL_NAMES = {
     "knowledge_search",
