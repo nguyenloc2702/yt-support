@@ -115,3 +115,48 @@ def test_number_label_reads_digits_as_well_as_words():
     assert _number_label("it moves at 27,600 km/h")[0] == "27,600 KM/H"
     # no number -> no label, never a stray empty string with a unit
     assert _number_label("nothing numeric here") == ("", "")
+
+
+def _mech_shot():
+    return {
+        "shot_type": "diagram",
+        "beat_type": "number",
+        "narration": "The wings unfold.",
+        "visual_brief": "a solar array over Earth",
+        "mechanism": [
+            "solar wings unfold out of the truss",
+            "the panels rotate until they face the sun",
+            "radiators slide out and glow orange",
+        ],
+    }
+
+
+def test_mechanism_reaches_the_image_prompt_in_order():
+    prompt = gen.build_visual_prompt(_mech_shot(), 1, 10)
+    assert "Causal mechanism" in prompt
+    for step in _mech_shot()["mechanism"]:
+        assert step in prompt
+    # order preserved: cause before effect
+    assert prompt.index("wings unfold") < prompt.index("panels rotate") < prompt.index("radiators slide")
+
+
+def test_mechanism_drives_the_motion_prompt():
+    motion = gen.build_motion_prompt(_mech_shot(), 1)
+    assert "wings unfold" in motion and "radiators slide" in motion
+    from backend.app.service_prompt_authoring import _has_motion_verb
+
+    assert _has_motion_verb(motion)
+
+
+def test_mechanism_accepts_arrow_strings_and_drops_thin_steps():
+    steps = gen._normalize_mechanism(
+        "wings unfold from the truss -> panels rotate to face the sun -> it moves"
+    )
+    assert len(steps) == 2, steps  # "it moves" is too thin to draw
+    assert gen._normalize_mechanism(None) == []
+    assert gen._normalize_mechanism(["x"]) == []
+
+
+def test_mechanism_is_capped_at_three_steps():
+    steps = gen._normalize_mechanism([f"step number {i} happens here" for i in range(6)])
+    assert len(steps) == 3

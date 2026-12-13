@@ -375,7 +375,7 @@ SOURCE MATERIAL (the only source of facts; compress freely, never invent big num
 \"\"\"{full_text}\"\"\"
 
 Retention laws — ALL mandatory, violating any one ruins the video:
-1. LENGTH LAW (the one writers break most — obey): write EXACTLY ~{chapter_shots_target} shots in this batch. Every single shot narration MUST be 30-45 words (3-5 short sentences = 12-18 seconds of speech). Punchy is good, but a shot under 30 words FAILS. Example of a passing shot: "Anthropic lost eighty billion dollars in six months. That is about eighteen million dollars an hour, nights included. Wall Street looked at the burn and the growth, and answered anyway. We want in."
+1. LENGTH LAW (the one writers break most — obey): write EXACTLY ~{chapter_shots_target} shots in this batch. Every single shot narration MUST be 12-20 words (1-2 short sentences = 5-8 seconds of speech). One shot = ONE visual beat, because the picture changes every ~5 seconds; a 30-word paragraph would sit on a single image for 12 seconds and lose the viewer. A shot over 22 words FAILS. Example of a passing shot: "The radiators were built for fifteen years. They have been up there for twenty-seven."
 2. The very first shot of chapter "hook" is the HOOK: shocking number + converted human rate + paradox reaction. NEVER open with "Today we...", "In this video...", or by introducing the topic.
 3. Numbers: NEVER leave a big number alone. Every large number must be converted to a human scale within the same shot ("$80 billion — about 18 million dollars an hour, nights included").
 4. Sentences: at least 50% of sentences must be 6 words or fewer. Fragments allowed. One idea per sentence. No filler.
@@ -387,10 +387,12 @@ Retention laws — ALL mandatory, violating any one ruins the video:
 10. shot_type must be one of: scene (places & action), quote (someone speaks / a line lands), crowd (meetings, many people), diagram (numbers, charts, comparisons). Map: number->diagram, dialog->quote or crowd, reveal/callback->scene.
 11. visual_brief: one concrete sentence — WHERE the scene happens, WHO does WHAT, WHICH PROPS are visible (calendar, sign, stamp, screen, machine). Be literal: the keyframe is generated from this sentence.
 12. The last shot of the final chapter: answer the hook question, then end with a direct question aimed at the viewer (beat_type "cta").
-13. NUMBER DENSITY: aim for 3-6 spoken numerals per minute (roughly 1-2 per 12-18s shot). Every spoken number must ALSO be listed in that shot's `key_numbers` array — {"value": "13", "unit": "YEARS", "source": "<where the fact came from>", "anchor_word": "thirteen"} — so the overlay layer renders it and the image itself stays text-free.
+13. NUMBER DENSITY: aim for 3-6 spoken numerals per minute (roughly 1 per shot). Every spoken number must ALSO be listed in that shot's `key_numbers` array — {{"value": "13", "unit": "YEARS", "source": "<where the fact came from>", "anchor_word": "thirteen"}} — so the overlay layer renders it and the image itself stays text-free.
+14. MECHANISM: for every scene and diagram shot, give `mechanism` = exactly 3 short causal steps describing what PHYSICALLY happens and what it causes, naming the real parts. The image model animates these steps in order, so vague mood words are useless. Good: ["solar wings unfold out of the truss", "the panels rotate until they face the sun", "the radiators slide out and glow orange"]. Bad: ["a beautiful space station in orbit"].
+15. The frame NEVER contains text, letters, numbers or labels — every number and word is drawn later by the overlay layer. Never describe writing, readouts or signage in `visual_brief` or `mechanism`.
 
 Return ONLY valid JSON:
-{{"shots": [{{"index": 1, "chapter": 1, "beat_type": "hook", "voice": "narrator", "narration": "...", "on_screen_text": "$80 BILLION", "on_screen_type": "big_number", "shot_type": "diagram", "visual_brief": "...", "key_numbers": [{{"value": "80", "unit": "BILLION DOLLARS", "source": "source material", "anchor_word": "eighty billion"}}]}}, ...]}}"""
+{{"shots": [{{"index": 1, "chapter": 1, "beat_type": "hook", "voice": "narrator", "narration": "...", "on_screen_text": "$80 BILLION", "on_screen_type": "big_number", "shot_type": "diagram", "visual_brief": "...", "mechanism": ["step 1", "step 2", "step 3"], "key_numbers": [{{"value": "80", "unit": "BILLION DOLLARS", "source": "source material", "anchor_word": "eighty billion"}}]}}, ...]}}"""
 
 
 def _chapter_batches(plan: dict[str, Any], target_shots: int) -> list[list[dict[str, Any]]] | None:
@@ -538,6 +540,28 @@ def _normalize_key_numbers(raw: Any) -> list[dict[str, Any]]:
     return out
 
 
+def _normalize_mechanism(raw: Any) -> list[str]:
+    """Three causal steps: what happens, what that causes, what it ends in.
+
+    Optional — the writer may omit it, and an old script has none. Steps that
+    are too short to draw ("it moves") are dropped rather than passed to the
+    image model as noise.
+    """
+    if isinstance(raw, str):
+        raw = [p for p in re.split(r"\s*(?:;|->|→|\d\.)\s*", raw) if p]
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for step in raw:
+        text = " ".join(str(step or "").split())
+        if len(text.split()) < 3:
+            continue
+        out.append(text[:160])
+        if len(out) == 3:
+            break
+    return out
+
+
 def _attach_callout(shot: dict[str, Any]) -> dict[str, Any]:
     """Attach the deterministic overlay spec so text never enters the image."""
     from ..service_overlays import build_callout_spec
@@ -588,6 +612,7 @@ def _normalize_llm_shot(s: dict[str, Any], pos: int, total: int) -> dict[str, An
         "on_screen_text": ost,
         "on_screen_type": ost_type,
         "visual_brief": brief,
+        "mechanism": _normalize_mechanism(s.get("mechanism")),
         "key_numbers": _normalize_key_numbers(s.get("key_numbers")),
     }
     shot["motion_prompt"] = build_motion_prompt(shot, pos)
@@ -765,6 +790,16 @@ def build_motion_prompt(shot: dict[str, Any], index: int = 1) -> str:
         str(shot.get("narration") or "")
     )
     camera = _SCENE_CAMERAS[(index - 1) % len(_SCENE_CAMERAS)]
+    mech = [str(m).strip() for m in (shot.get("mechanism") or []) if str(m).strip()]
+    if mech:
+        # Cơ chế đã có thì dùng chính nó làm nhịp 30/40/30 thay vì mẫu chung.
+        steps = " then ".join(f"({i}) {m}" for i, m in enumerate(mech, 1))
+        return (
+            f"Subject: {brief}. "
+            f"Motion: the subject shifts through three states in order — {steps} — "
+            "and keeps shifting underneath through the final third, never freezing. "
+            f"Camera: {camera}, never a freeze frame."
+        )
     body = _MOTION_BY_SHOT_TYPE.get(st, _MOTION_BY_SHOT_TYPE["scene"])
     return (
         f"Subject: {brief}. "
@@ -790,6 +825,14 @@ def build_visual_prompt(shot: dict[str, Any], index: int, total: int) -> str:
         "TEXT LAW: the frame contains NO text, NO letters, NO numerals, NO labels, "
         "NO signage and NO watermarks — all wording and numbers are added later by the overlay layer."
     )
+    # Ba bước nhân quả là thứ image model thật sự vẽ được; mô tả cảm xúc chung
+    # chung ("a beautiful station") chỉ cho ra một hình đẹp mà không kể gì.
+    mechanism = [str(m).strip() for m in (shot.get("mechanism") or []) if str(m).strip()]
+    mech_line = (
+        "Causal mechanism — draw these three states as one continuous cause -> effect, "
+        "in this order: " + " THEN ".join(f"({i}) {m}" for i, m in enumerate(mechanism, 1)) + ". "
+        if mechanism else ""
+    )
 
     blocks = [_STYLE_LOCK]
 
@@ -802,6 +845,7 @@ def build_visual_prompt(shot: dict[str, Any], index: int, total: int) -> str:
             "Camera: slow continuous push-in; the focal object physically performs the change — "
             "bars rise, a needle sweeps, a stamp descends — and the last third settles while the motion "
             "continues underneath. "
+            f"{mech_line}"
             f"{no_text}"
         )
     elif st == "quote":
@@ -838,6 +882,7 @@ def build_visual_prompt(shot: dict[str, Any], index: int, total: int) -> str:
             f"Accent colour {accent} reserved only for the focal object. "
             f"Mood: {mood}. "
             f"Camera: {camera}, one continuous smooth movement, one clear focal point first, second point second. "
+            f"{mech_line}"
             f"{no_text}"
         )
 
@@ -970,6 +1015,7 @@ def split_script_text_into_shots(
             "on_screen_text": ost,
             "on_screen_type": ost_type or ("none" if ost is None else ost_type),
             "visual_brief": "",
+            "mechanism": [],
             "key_numbers": [],
         }
         prompt = vprompt or build_visual_prompt(shot, idx, total)
