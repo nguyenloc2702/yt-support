@@ -31,6 +31,7 @@ import yaml
 logger = logging.getLogger("video_system.script_factory")
 
 from . import service_overlays as overlays
+from . import service_lease
 from . import service_prompt_authoring as prompt_authoring
 from . import service_show_bible as show_bible
 from .config import CONFIG_DIR, resolve_style_profile
@@ -965,6 +966,13 @@ def _ready_buffer_count(store: Store) -> int:
 
 def _try_claim_job(store: Store, job_id: str, caller: str, lease_sec: int = DEFAULT_LEASE_SEC) -> float | None:
     t_now = time.time()
+    # Đang giữ lease sống thì trả lại hạn cũ, không gia hạn: lease cấp một lần,
+    # poll lại không đẩy hạn ra (xem service_lease).
+    held = service_lease.held_lease(
+        store, "script_factory_jobs", job_id,
+        "claimed_by", "claim_lease_until", caller, t_now)
+    if held is not None:
+        return held
     lease = t_now + lease_sec
     ok = store.cas_update(
         "UPDATE script_factory_jobs SET claimed_by=?, claim_lease_until=? "
@@ -1082,24 +1090,35 @@ def next_factory_task(store: Store, caller: str, proposals_svc: Any = None) -> d
         lu = sig.get("claim_lease_until")
         if lu and float(lu) > t_now and sig.get("claimed_by") != caller:
             continue
-        lease = t_now + DEFAULT_LEASE_SEC
-        ok = store.cas_update(
-            "UPDATE topic_signals SET claimed_by=?, claim_lease_until=? "
-            "WHERE id=? AND status='new' AND (claim_lease_until IS NULL OR claim_lease_until < ? OR claimed_by=?)",
-            (caller, lease, sig["id"], t_now, caller),
-        )
-        if ok:
-            return {
-                "shot": None,
-                "reason": "signal_pitch",
-                "item_id": None,
-                "claim_lease_until": lease,
-                "script_factory": {
-                    "signal": sig,
-                    "submit_endpoint": "/api/v1/muse-proposals",
-                    "required_mode": "long_video",
-                },
-            }
+        # Đang giữ lease sống: trả lại đúng hạn cũ, KHÔNG gia hạn. Trước đây nhánh
+        # này đi qua CAS `OR claimed_by=?` nên mỗi vòng poll lại +30 phút, ghim
+        # signal vĩnh viễn (xem service_lease). Dùng chung `held_lease` thay vì
+        # tự viết lại luật: hai chỗ cài cùng một luật thì kiểm một chỗ không đủ.
+        held = service_lease.held_lease(
+            store, "topic_signals", sig["id"],
+            "claimed_by", "claim_lease_until", caller, t_now)
+        if held is not None:
+            lease = held
+        else:
+            lease = t_now + DEFAULT_LEASE_SEC
+            ok = store.cas_update(
+                "UPDATE topic_signals SET claimed_by=?, claim_lease_until=? "
+                "WHERE id=? AND status='new' AND (claim_lease_until IS NULL OR claim_lease_until < ? OR claimed_by=?)",
+                (caller, lease, sig["id"], t_now, caller),
+            )
+            if not ok:
+                continue
+        return {
+            "shot": None,
+            "reason": "signal_pitch",
+            "item_id": None,
+            "claim_lease_until": lease,
+            "script_factory": {
+                "signal": sig,
+                "submit_endpoint": "/api/v1/muse-proposals",
+                "required_mode": "long_video",
+            },
+        }
 
     return None
 
