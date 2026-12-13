@@ -29,6 +29,7 @@ from typing import Any
 logger = logging.getLogger("service_todos")
 
 from . import domain
+from . import service_contract as contract
 from . import service_video_qc as video_qc
 from .config import RENDER_SPEC, data_dir
 from .pipeline_en.audio_generator_en import (
@@ -367,7 +368,7 @@ class TodoService:
                 (
                     new_id("scr"), item_id, 1, "en",
                     "\n".join(s["narration"] for s in timed_shots),
-                    json.dumps(timed_shots, ensure_ascii=False),
+                    contract.script_scenes_payload(timed_shots),
                     script_sha, shots_hash, "active", t,
                 ),
             )
@@ -670,7 +671,7 @@ class TodoService:
                     "hash,shots_hash,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (new_id("scr"), item_id, 1, "en",
                      "\n".join(s["narration"] for s in timed_shots),
-                     json.dumps(timed_shots, ensure_ascii=False),
+                     contract.script_scenes_payload(timed_shots),
                      script_sha, shots_hash, "active", t),
                 )
                 conn.execute(
@@ -3107,7 +3108,7 @@ class TodoService:
             )
             conn.execute(
                 "UPDATE scripts SET scenes_json=?, hash=?, shots_hash=? WHERE item_id=?",
-                (json.dumps(new_shots, ensure_ascii=False), new_script_sha, new_shots_hash, item_id),
+                (contract.script_scenes_payload(new_shots), new_script_sha, new_shots_hash, item_id),
             )
 
         self.items.event(

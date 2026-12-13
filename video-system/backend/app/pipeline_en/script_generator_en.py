@@ -893,16 +893,26 @@ def _hint_groups(shots: list[dict[str, Any]]) -> list[list[int]] | None:
 
 
 def _deterministic_groups(shots: list[dict[str, Any]]) -> list[list[int]]:
-    """Chia beat khi không có gợi ý của writer — hoàn toàn theo dữ liệu shot."""
+    """Chia beat khi không có gợi ý của writer — hoàn toàn theo dữ liệu shot.
+
+    KHÔNG cắt beat ở ranh giới câu: `continues_previous` là dấu vết của phép
+    cắt mệnh đề (một câu bị chia làm nhiều cut), không phải ranh giới kể
+    chuyện. Cắt theo nó thì mỗi câu thành một beat, mà kịch bản nào cũng nhiều
+    câu ⇒ 1 beat = 1 shot ⇒ cổng "mọi beat đều có shot" chỉ còn là phép đếm
+    lại chính nó và không bắt được beat bị mất khi review xoá shot.
+
+    Beat cắt theo: đổi `beat_type`, đổi `chapter`, quá 3 cut, hoặc quá 45 từ.
+    """
     groups: list[list[int]] = []
     current: list[int] = []
     words = 0
     for i, s in enumerate(shots):
         n_words = len(str(s.get("narration") or "").split())
+        prev = shots[current[-1]] if current else None
         starts_new = (
-            not current
-            or not s.get("continues_previous")
-            or shots[current[-1]].get("beat_type") != s.get("beat_type")
+            prev is None
+            or prev.get("beat_type") != s.get("beat_type")
+            or prev.get("chapter") != s.get("chapter")
             or len(current) >= _MAX_BEAT_SHOTS
             or words + n_words > _MAX_BEAT_WORDS
         )

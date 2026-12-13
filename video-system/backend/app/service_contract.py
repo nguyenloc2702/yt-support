@@ -232,6 +232,28 @@ def shot_body(command: str, style_lock_version: str | None = None) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# scripts.scenes_json — MỘT hình dạng duy nhất cho mọi chỗ ghi
+# --------------------------------------------------------------------------- #
+def script_scenes_payload(shots: list[dict[str, Any]]) -> str:
+    """Đóng gói `scripts.scenes_json` = `{"beats": [...], "shots": [...]}`.
+
+    Trước đây cột này là một LIST shot trần. Cổng phủ beat (`service_blind_gate`)
+    đọc cột này để biết kịch bản khai những beat nào; gặp list shot trần nó đọc
+    luôn `beat_id` của từng shot làm danh sách beat, nên "mọi beat đều có shot"
+    đúng theo định nghĩa — cổng báo xanh mà không kiểm gì. Đó là kiểu hỏng tệ
+    hơn không có cổng: nó nói dối.
+
+    Vì vậy sổ beat phải được ghi TƯỜNG MINH, và `shots` vẫn giữ nguyên để không
+    mất dữ liệu cũ. Chỉ `service_blind_gate` đọc cột này, nên đổi hình dạng là
+    an toàn; nó đã đọc được dạng dict có khoá "beats".
+    """
+    from .pipeline_en.script_generator_en import enumerate_beats
+
+    beats = enumerate_beats(shots)
+    return json.dumps({"beats": beats, "shots": shots}, ensure_ascii=False)
+
+
+# --------------------------------------------------------------------------- #
 # nguồn sự thật: ảnh thật của shot
 # --------------------------------------------------------------------------- #
 

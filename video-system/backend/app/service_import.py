@@ -16,6 +16,7 @@ import wave
 from pathlib import Path
 
 from . import domain, new_id, now
+from . import service_contract as contract
 from .config import allowed_hosts, data_dir
 from .providers import registry
 from .store import Store
@@ -356,7 +357,7 @@ class ImportGate:
                     "INSERT INTO scripts (id,item_id,version,language,text,scenes_json,"
                     "hash,shots_hash,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (new_id("scr"), item_id, script_version, payload.get("language"),
-                     payload.get("text"), json.dumps(clean, ensure_ascii=False),
+                     payload.get("text"), contract.script_scenes_payload(clean),
                      audio_sha, shots_hash, "active", now()))
             except Exception as e:  # noqa: BLE001
                 if "UNIQUE" in str(e):

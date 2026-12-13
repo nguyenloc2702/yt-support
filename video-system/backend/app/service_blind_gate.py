@@ -507,6 +507,12 @@ def script_beat_ids(store, item_id: str) -> set[str] | None:
     if isinstance(data, dict):
         beats = data.get("beats") or data.get("scenes") or data.get("script_beats")
     elif isinstance(data, list):
+        # Cột này từng là LIST SHOT trần. Đọc list đó làm sổ beat thì mỗi shot
+        # tự khai beat của chính nó, nên "mọi beat đều có shot" đúng theo định
+        # nghĩa và cổng báo xanh mà không kiểm gì — nói dối còn tệ hơn im lặng.
+        # Shot có `narration`; beat thì không. Gặp list shot ⇒ KHÔNG BIẾT.
+        if any(isinstance(it, dict) and "narration" in it for it in data):
+            return None
         beats = data
     if not isinstance(beats, list):
         return None
