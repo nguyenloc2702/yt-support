@@ -11,6 +11,7 @@ import time
 import uuid
 from typing import Any
 
+from . import service_contract as contract
 from .config import resolve_style_profile
 
 LEASE_SEC = 600
@@ -98,14 +99,19 @@ def _shot_context(store, item_id: str, shot_index: int) -> dict[str, Any]:
         "ORDER BY seq_num",
         (item_id, int(shot_index)),
     )
-    refs = [
-        {
+    refs = []
+    for r in refs_rows:
+        note = str(r.get("note") or "").strip() or None
+        unverified = contract.is_unverified(note)
+        refs.append({
             "seq_num": int(r["seq_num"]),
-            "note": str(r.get("note") or "").strip() or None,
+            # Tiêu đề tìm kiếm không phải mô tả vật thật — xem
+            # service_contract.is_unverified. Đưa nó vào `note` thì người viết
+            # tưởng phải nhắc "iss071e581990" trong lệnh gen.
+            "note": None if unverified else note,
+            "unverified_title": (note or "").split("]", 1)[-1].strip() if unverified else None,
             "url": f"/api/v1/todos/{item_id}/images/{int(r['seq_num'])}/file?kind=reference",
-        }
-        for r in refs_rows
-    ]
+        })
     start_s = float(shot.get("audio_start_sec") or 0.0)
     end_s = float(shot.get("audio_end_sec") or 0.0)
     duration_sec = round(max(0.0, end_s - start_s), 2) if end_s > start_s else None

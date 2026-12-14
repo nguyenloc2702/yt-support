@@ -525,6 +525,7 @@ def collect_references_for_shots(
     deadline_sec: float = 900,
     engines: list[str] | tuple[str, ...] | None = None,
     query: str | None = None,
+    start_seq: int = 1,
 ) -> dict[str, Any]:
     """Collect real, licensed reference photos for groups of shots.
 
@@ -562,7 +563,7 @@ def collect_references_for_shots(
     breaker = {engine: {"failures": 0, "tripped": False} for engine in selected_engines}
 
     deadline = time.monotonic() + max(float(deadline_sec), 0.0)
-    seq = 1
+    seq = max(1, int(start_seq))
     # Khi mọi group dùng CHUNG một câu tìm, group sau mà search lại đúng chuỗi
     # đó thì nhận lại đúng 6 ứng viên cũ, tất cả đều `rejected_dup` theo phash
     # — group 2 trở đi không có ảnh nào, dù chủ thể hoàn toàn đúng. Nên search
@@ -579,9 +580,8 @@ def collect_references_for_shots(
             break
 
         group_refs = 0
-        take_cap = REFS_PER_GROUP
         for engine in selected_engines:
-            if group_refs >= take_cap or len(refs) >= target_count:
+            if group_refs >= REFS_PER_GROUP or len(refs) >= target_count:
                 break
             state = breaker[engine]
             if state["tripped"]:
@@ -610,15 +610,24 @@ def collect_references_for_shots(
             # Chia đều chứ không "ai trước no trước": một câu tìm chung với 6
             # ứng viên mà group đầu lấy hết 4 thì các group sau chỉ còn 2 — và
             # group thứ ba trở đi không có ảnh nào dù kho ảnh đúng chủ thể.
-            if shared_queries and len(groups) > 1:
-                groups_left = max(1, len(groups) - group_pos)
+            #
+            # `engine_cap` là phần của RIÊNG engine này, `group_refs` mới là
+            # tổng của group. Dùng chung một biến cho cả hai thì group lấy đủ
+            # từ engine đầu rồi BỎ LUÔN các engine sau — kho thứ hai, thứ ba
+            # không bao giờ được hỏi, và ảnh chỉ còn từ một nguồn.
+            engine_taken = 0
+            engine_cap = REFS_PER_GROUP
+            if shared_queries:
+                same_q_left = max(
+                    1, sum(1 for g in groups[group_pos:] if g["query"] == group["query"]))
                 pool_left = max(0, len(cached["items"]) - start)
-                take_cap = max(1, min(REFS_PER_GROUP, pool_left // groups_left))
+                engine_cap = max(1, min(REFS_PER_GROUP, pool_left // same_q_left))
             consumed = 0
 
             for candidate in candidates:
                 consumed += 1
-                if group_refs >= take_cap or len(refs) >= target_count:
+                if (group_refs >= REFS_PER_GROUP or engine_taken >= engine_cap
+                        or len(refs) >= target_count):
                     consumed -= 1
                     break
                 if time.monotonic() >= deadline:
@@ -686,6 +695,7 @@ def collect_references_for_shots(
                 stats["found"] += 1
                 stats["sources"][engine] = stats["sources"].get(engine, 0) + 1
                 group_refs += 1
+                engine_taken += 1
                 seq += 1
 
             cached["cursor"] = start + consumed

@@ -306,6 +306,16 @@ def references_for_shot(store, item_id: str, shot_index: int) -> list[dict[str, 
 UNVERIFIED_PREFIX = "[unverified]"
 
 
+def is_unverified(note: Any) -> bool:
+    """Ghi chú này có phải TIÊU ĐỀ TÌM KIẾM chứ không phải mô tả vật thật?
+
+    Một định nghĩa duy nhất, dùng chung cho cả chỗ tách mệnh đề (`_split_facts`)
+    lẫn chỗ phát ảnh tham chiếu cho người viết prompt (`service_board`). Nếu
+    mỗi nơi tự so chuỗi thì sớm muộn cũng có nơi quên.
+    """
+    return _norm(note).lower().startswith(UNVERIFIED_PREFIX)
+
+
 def _split_facts(note: str) -> list[str]:
     """Tách mô tả vật thật thành mệnh đề đo được.
 
@@ -324,7 +334,7 @@ def _split_facts(note: str) -> list[str]:
     text = _norm(note)
     if not text:
         return []
-    if text.lower().startswith(UNVERIFIED_PREFIX):
+    if is_unverified(text):
         return []
     chunks: list[str] = []
     # ':' tách NHÃN BỐI CẢNH khỏi phần hình khối: "Crew Dragon docked at ISS:

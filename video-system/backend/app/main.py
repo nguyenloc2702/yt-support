@@ -1371,6 +1371,13 @@ def update_todo_image_meta(
     """
     auth.require(request, "ingest")
     uploader, _ = auth.identity_for(request)
+    if kind not in {"reference"}:
+        raise HTTPException(
+            422,
+            "Chỉ sửa được metadata của ảnh thật (kind=reference). Keyframe/thumbnail "
+            "không có mô tả vật thật — đổi `shot_index` của chúng qua đường này sẽ "
+            "làm lệch `shot_index_for_artifact` mà không cập nhật `shots`.",
+        )
     try:
         return todos.update_image_meta(
             item_id,

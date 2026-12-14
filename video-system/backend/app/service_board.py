@@ -637,26 +637,31 @@ class BoardService:
 
         Không có block này thì muse chỉ biết có reference khi bị upload trả 422,
         tức là sau khi đã vẽ xong một thứ bịa. Trả upfront để nó nhìn trước.
+
+        Đọc qua `contract.references_for_shot` chứ không lọc `shot_index = ?`:
+        bộ thu ảnh ghi ảnh vào shot ĐẦU của nhóm và phủ cả nhóm bằng
+        `covered_shot_indexes`, nên lọc thuần cột đó thì 4/5 số shot không thấy
+        ảnh của chính mình.
         """
-        rows = self.store.query(
-            "SELECT seq_num,name,filename,note,license,license_url,author,source_url "
-            "FROM todo_images WHERE item_id=? AND kind='reference' AND shot_index=? "
-            "ORDER BY seq_num",
-            (item_id, int(shot_index)),
-        )
+        from . import service_contract as contract
+
+        rows = contract.references_for_shot(self.store, item_id, int(shot_index))
         out: list[dict[str, Any]] = []
         for r in rows:
             seq = int(r["seq_num"])
-            raw = str(r.get("name") or r.get("filename") or "")
-            label = raw.rsplit(".", 1)[0].replace("_", " ").strip()
             out.append({
                 "seq_num": seq,
-                "label": label or f"reference {seq}",
+                "label": r.get("label") or f"reference {seq}",
                 "url": f"/api/v1/todos/{item_id}/images/{seq}/file?kind=reference",
                 # Mô tả vật thật: đây là thứ prompt PHẢI nhắc và gate PHẢI chấm.
-                # Không có nó thì mỗi muse tự đoán hình khối, và judge không có
-                # căn cứ nào ngoài chữ trong thoại.
-                "facts": str(r.get("note") or "").strip() or None,
+                # `[unverified]` là tiêu đề kết quả tìm kiếm, không phải mô tả —
+                # đưa nó cho người viết dưới nhãn `facts` thì họ đi chép
+                # "iss071e581990" vào lệnh gen.
+                "facts": None if contract.is_unverified(r.get("facts")) else r.get("facts"),
+                "unverified_title": (
+                    str(r.get("facts") or "").split("]", 1)[-1].strip()
+                    if contract.is_unverified(r.get("facts")) else None
+                ),
                 "license": r.get("license"),
                 "author": r.get("author"),
                 "source_url": r.get("source_url"),

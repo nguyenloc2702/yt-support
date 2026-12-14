@@ -217,10 +217,8 @@ def test_patch_rejects_empty_body(store):
 def _png(seed: int, width: int = 1100, height: int = 700) -> bytes:
     import random
 
-    rnd = random.Random(seed)
-    img = PIL.new("RGB", (width, height))
-    img.putdata([(rnd.randrange(256), rnd.randrange(256), rnd.randrange(256))
-                 for _ in range(width * height)])
+    raw = random.Random(seed).randbytes(width * height * 3)
+    img = PIL.frombytes("RGB", (width, height), raw)
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
@@ -262,3 +260,170 @@ def test_shared_query_distributes_distinct_photos_across_groups(monkeypatch):
     assert len(covered) >= 2, "cả hai group phải có ảnh riêng"
     # Không group nào bị đói vì phash trùng.
     assert out["stats"]["rejected_dup"] == 0
+
+
+def _pool(n: int, prefix: str) -> list[dict]:
+    return [
+        {"license": "CC0", "source_url": f"http://x/{prefix}_{i}.png",
+         "title": f"{prefix} {i}", "source_engine": "e", "author": "NASA"}
+        for i in range(n)
+    ]
+
+
+def test_a_second_engine_is_still_asked_when_the_first_fills_its_share(monkeypatch):
+    """Engine đầu lấy đủ phần của nó KHÔNG được cắt ngang engine sau.
+
+    `take_cap` từng là cả hạn mức của group lẫn phần của từng engine: group lấy
+    đủ từ engine 1 rồi `break` khỏi vòng engine, nên kho ảnh thứ hai, thứ ba
+    không bao giờ được hỏi và ảnh chỉ còn từ một nguồn.
+    """
+    pools = {"e1": _pool(2, "a"), "e2": _pool(6, "b")}
+    called: list[str] = []
+
+    def fake_search(engine, query, limit=6, timeout=12.0):
+        called.append(engine)
+        return list(pools[engine])
+
+    monkeypatch.setattr(ric, "search_source", fake_search)
+    monkeypatch.setattr(ric, "_fetch_bytes",
+                        lambda url, timeout=12.0: _png(hash(url) % 9973))
+    monkeypatch.setattr(ric, "_is_allowed_license", lambda _t: True)
+    monkeypatch.setattr(ric, "_normalise_engines", lambda _e: ["e1", "e2"])
+
+    shots = [{"index": i, "shot_type": "wide", "narration": "ISS cupola",
+              "visual_prompt": "wide"} for i in range(1, 11)]
+    out = ric.collect_references_for_shots(
+        shots=shots, out_dir=__import__("pathlib").Path("."),
+        target_count=8, engines=["e1", "e2"], query="International Space Station")
+
+    assert "e2" in called, f"engine thứ hai không được hỏi: {called}"
+    assert out["stats"]["sources"].get("e2", 0) > 0
+
+
+def test_share_is_counted_per_query_not_across_unrelated_groups(monkeypatch):
+    """Chia phần theo số group DÙNG CÙNG câu tìm, không theo tổng số group.
+
+    `groups_left` đếm cả những group có câu tìm khác, nên một câu tìm chỉ dùng
+    cho 2 group vẫn bị chia cho 4 — kho ảnh còn thừa mà không ai lấy.
+    """
+    def fake_search(engine, query, limit=6, timeout=12.0):
+        return _pool(6, query.replace(" ", "_")[:18])
+
+    monkeypatch.setattr(ric, "search_source", fake_search)
+    monkeypatch.setattr(ric, "_fetch_bytes",
+                        lambda url, timeout=12.0: _png(hash(url) % 9973))
+    monkeypatch.setattr(ric, "_is_allowed_license", lambda _t: True)
+    monkeypatch.setattr(ric, "_normalise_engines", lambda _e: ["e1"])
+
+    shots = []
+    for i in range(1, 6):
+        shots.append({"index": i, "shot_type": "wide", "narration": "BYD battery factory",
+                      "visual_prompt": "wide"})
+    for i in range(6, 11):
+        shots.append({"index": i, "shot_type": "wide", "narration": "BYD battery factory",
+                      "visual_prompt": "wide"})
+    for i in range(11, 13):
+        shots.append({"index": i, "shot_type": "detail", "narration": "Zephyr turbine blade",
+                      "visual_prompt": "detail"})
+    for i in range(13, 15):
+        shots.append({"index": i, "shot_type": "closeup", "narration": "Quantum reactor core",
+                      "visual_prompt": "closeup"})
+
+    out = ric.collect_references_for_shots(
+        shots=shots, out_dir=__import__("pathlib").Path("."),
+        target_count=16, engines=["e1"])
+
+    per_group: dict[int, int] = {}
+    for r in out["refs"]:
+        key = r["covered_shot_indexes"][0]
+        per_group[key] = per_group.get(key, 0) + 1
+    # Group 1 và 2 dùng chung câu tìm, pool 6 → mỗi group được 3, không phải 1.
+    assert per_group.get(1, 0) >= 2 and per_group.get(6, 0) >= 2, per_group
+    # Group có câu tìm riêng (pool 6) phải lấy được gần hết hạn mức 4.
+    assert per_group.get(11, 0) >= 3, per_group
+
+
+# --------------------------------------------------------------------------- #
+# audit follow-ups: keyframe mồ côi, kind bị lạc, người viết nhận tiêu đề
+# --------------------------------------------------------------------------- #
+
+def test_keyframe_task_without_image_row_is_still_voided(store):
+    """Task chấm của keyframe mồ côi vẫn phải chết khi thang chấm đổi."""
+    _seed_item(store, "p", ["[unverified] x"])
+    store.execute(
+        "UPDATE todo_images SET covered_shot_indexes='[3]', shot_index=3 "
+        "WHERE item_id='itm_ref' AND kind='reference'")
+    _open_task(store, "bgt_orphan", "keyframe", 3)  # không có hàng todo_images
+
+    out = _service(store).update_image_meta(
+        "itm_ref", 1, kind="reference", note="circular glass panes; white walls")
+
+    assert out["voided_gate_tasks"] == 1
+    row = store.query_one(
+        "SELECT status FROM blind_gate_tasks WHERE task_id='bgt_orphan'")
+    assert row["status"] == "void"
+
+
+def test_board_references_show_unverified_title_separately(store):
+    """Người viết nhận `facts=None` + tiêu đề riêng, không nhận tiêu đề làm sự thật."""
+    from backend.app.service_board import BoardService
+
+    _seed_item(store, "p", ["[unverified] iss071e581990 (via nasa)"])
+    board = BoardService(store, items=None)
+
+    refs = board._references_for_shot("itm_ref", 1)
+
+    assert len(refs) == 1
+    assert refs[0]["facts"] is None
+    assert "iss071e581990" in refs[0]["unverified_title"]
+
+
+def test_board_references_follow_the_group(store):
+    """Ảnh gắn vào shot ĐẦU nhóm phải hiện cho cả shot 3 trong nhóm."""
+    from backend.app.service_board import BoardService
+
+    _seed_item(store, "p", ["cupola window frame; circular glass panes"])
+    store.execute(
+        "UPDATE todo_images SET covered_shot_indexes='[1,2,3,4,5]' "
+        "WHERE item_id='itm_ref' AND kind='reference'")
+    board = BoardService(store, items=None)
+
+    assert len(board._references_for_shot("itm_ref", 3)) == 1
+    assert board._references_for_shot("itm_ref", 3)[0]["facts"]
+
+
+def test_patch_route_refuses_non_reference_kind(client, admin):
+    """`kind=keyframe` không được mượn đường này để sửa `shot_index` của keyframe."""
+    r = client.patch(
+        "/api/v1/todos/itm_any/images/1?kind=keyframe",
+        headers=admin,
+        json={"note": "x"},
+    )
+    assert r.status_code == 422
+
+
+def test_collecting_a_second_batch_does_not_overwrite_the_first(store, monkeypatch):
+    """Thu đợt hai phải đánh số tiếp — seq 1..N cũ sẽ bị ghi đè và mất ảnh."""
+    _seed_item(store, "p", ["[unverified] x"])
+    # Đợt một đã có 2 ảnh (seq 1, 2).
+    store.execute(
+        "INSERT INTO todo_images (id,item_id,kind,seq_num,shot_index,name,"
+        "image_asset_id,filename,sha256,covered_shot_indexes,note,"
+        "created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("img_2", "itm_ref", "reference", 2, 1, "old2.png", "a2", "old2.png",
+         "s2", "[1]", "old", time.time(), time.time()),
+    )
+    captured: dict = {}
+
+    def fake_collect(**kwargs):
+        captured.update(kwargs)
+        return {"refs": [], "misses": [], "stats": {}}
+
+    from backend.app.pipeline_en import reference_image_collector as ric2
+    monkeypatch.setenv("VIDEO_REFERENCE_COLLECT_ENABLED", "1")
+    monkeypatch.setattr(ric2, "collect_references_for_shots", fake_collect)
+
+    _service(store).collect_script_references(
+        "itm_ref", count=5, force=True, query="ISS interior")
+
+    assert captured["start_seq"] == 3

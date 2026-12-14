@@ -68,7 +68,15 @@ def _artifact_shot_set(store, item_id: str, kind: str, seq: int) -> set[int]:
                 return cov
         return {int(seq)}
     si = contract.shot_index_for_artifact(store, item_id, kind, int(seq))
-    return {int(si)} if si is not None else set()
+    if si is not None:
+        return {int(si)}
+    # `shot_index_for_artifact` trả None khi hàng ảnh không còn / `shot_index`
+    # NULL. Với keyframe, `delete_image` đã quy ước ngầm `seq_num == shot_index`,
+    # và task chấm của một keyframe mồ côi vẫn phải chết theo thang chấm mới —
+    # bỏ qua nó là để lại một phiếu xanh không còn căn cứ.
+    if kind == "keyframe":
+        return {int(seq)}
+    return set()
 
 
 
@@ -2156,6 +2164,16 @@ class TodoService:
         from .pipeline_en.reference_image_collector import collect_references_for_shots
         from .service_contract import UNVERIFIED_PREFIX
 
+        # Đánh số tiếp, KHÔNG bắt đầu lại từ 1. Bộ thu cũ luôn trả seq 1..N và
+        # `submit_image` ghi đè theo (item_id, kind, seq_num): thu đợt hai (chủ
+        # thể khác, ví dụ nội trạm sau ngoại trạm) âm thầm XOÁ đợt một — cả hàng
+        # trong DB lẫn file trên đĩa (reference_0001.jpg). Mất ảnh đúng chủ thể
+        # đã thu được, và không có gì báo.
+        existing = self.store.query_one(
+            "SELECT COALESCE(MAX(seq_num), 0) m FROM todo_images "
+            "WHERE item_id=? AND kind='reference'", (item_id,))
+        start_seq = int((existing or {}).get("m") or 0) + 1
+
         refs_dir = data_dir() / "objects" / item_id / "images"
         # Collector mới trả dict {refs, misses, stats} — trước đây trả list.
         # Giữ tương thích cả hai để không vỡ code gọi cũ.
@@ -2171,6 +2189,7 @@ class TodoService:
             target_count=count,
             deadline_sec=deadline,
             query=query,
+            start_seq=start_seq,
         )
         if isinstance(collected, dict):
             refs_list = collected.get("refs") or []
