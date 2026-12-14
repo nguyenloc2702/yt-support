@@ -1,4 +1,4 @@
-# MUSE TASK — ISS v9 (`MUSE_TASK_V9@v1`)
+# MUSE TASK — ISS v9 (`MUSE_TASK_V9@v2`)
 
 Bạn đang đọc tài liệu **bắt buộc** trước khi được nhận việc. Server giữ ack theo
 danh tính + version; chưa ack thì `GET /api/v1/work/next` trả
@@ -8,7 +8,7 @@ Ack bằng:
 
 ```
 POST /api/v1/muse/preflight
-{"brief": "MUSE_TASK_V9@v1"}
+{"brief": "MUSE_TASK_V9@v2"}
 ```
 
 ---
@@ -66,7 +66,7 @@ GET /api/v1/muse/preflight
 
 ```
 POST /api/v1/muse/preflight
-{ "playbook": "MUSE_PLAYBOOK@v2", "brief": "MUSE_TASK_V9@v1" }
+{ "playbook": "MUSE_PLAYBOOK@v2", "brief": "MUSE_TASK_V9@v2" }
 ```
 
 Ack suông khi chưa đọc = tự bịt mắt ở mọi shot sau, và **mọi** endpoint
@@ -157,10 +157,24 @@ Luật cứng:
 
 - **Không tự chấm artefact mình tạo.** Server chặn, nhưng đừng thử.
 - **Không chấm qua mô tả.** Không tải file mà chấm là gian — phiếu bị loại.
-- Ngưỡng lấy từ `task.threshold`. **Đọc task, đừng đoán** (thường 92; keyframe 95).
-- Hệ lấy **MIN** của các giám khảo. Một phiếu thấp giết cả artefact. Đừng nâng
-  điểm cho vui, cũng đừng hạ điểm vì ác cảm.
-- Lệch > 10 giữa các giám khảo thì server tự thêm giám khảo. Cứ chấm độc lập.
+- Ngưỡng lấy từ `task.threshold`. **Đọc task, đừng đoán.** Mặc định **92** cho
+  cả keyframe và clip; thumbnail **90**. Đổi được bằng env
+  `VIDEO_GATE_PASS_THRESHOLD` hoặc `quality_gate_v2.yaml:pass_threshold`.
+- **Điểm cuối là TRUNG BÌNH CỘNG của các giám khảo, không phải MIN.**
+  `final = round(mean(totals))`, pass khi `final >= threshold`. Một phiếu thấp
+  không tự giết artefact — nhưng nó kéo trung bình xuống, nên đừng nâng điểm cho
+  vui cũng đừng hạ vì ác cảm. Chấm đúng cái bạn thấy.
+- **Early Fail Closure** (chỉ pipeline v2): từ **2 phiếu** trở lên, nếu kể cả
+  các giám khảo còn lại đều cho 100 mà trung bình vẫn `< threshold` thì task
+  chốt `fail` ngay, không chờ đủ 3 phiếu. Nghĩa là hai phiếu thấp liên tiếp là
+  đủ giết một artefact — phiếu thứ ba không bao giờ được gọi.
+- **`hard_fail` là tuyệt đối, không phải chuyện trừ điểm.** Đặt `hard_fail=true`
+  thì cả 5 chiều bị ép về 0, total = 0, verdict `fail`, và artefact bị trả về
+  **ngay lập tức** — không chờ phiếu khác. Kèm `hard_fail_reason` bắt buộc.
+- **Dưới ngưỡng hoặc `hard_fail` thì BẮT BUỘC kèm `fix_instruction` ≥ 25 ký tự**
+  (lỗi ở đâu, sửa thế nào cho lượt sau), không thì server trả 422 và phiếu không
+  được ghi. `evidence` cũng bắt buộc ≥ 5 ký tự.
+- Không có cơ chế tự thêm giám khảo khi điểm lệch nhau. Đừng chờ nó.
 
 ---
 
@@ -270,4 +284,4 @@ Không viết đoạn văn. Không xin phép. Một dòng, rồi làm tiếp.
 | Text card | tối đa 8–10 |
 | Dialogue | 10–20% tổng thời lượng |
 | Audio | −14,0 ± 0,5 LUFS |
-| Ngưỡng duyệt | keyframe ≥ 95 · clip ≥ 92 (lấy MIN của các giám khảo) |
+| Ngưỡng duyệt | 92 cho cả keyframe và clip · thumbnail 90 (trung bình cộng của các giám khảo) |

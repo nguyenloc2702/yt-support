@@ -17,7 +17,7 @@ PLAYBOOK_V2 = "MUSE_PLAYBOOK@v2"
 # playbook dạy *cách làm một shot*; brief dạy *không được dừng sau khi xong việc*
 # và *cách giữ việc*. Đo trên prod 2026-12-14: muse xong task rồi im, owner phải
 # poke tay từng con — vì chưa có cửa nào bắt chúng đọc luật này.
-BRIEF = "MUSE_TASK_V9@v1"
+BRIEF = "MUSE_TASK_V9@v2"
 BRIEF_DOC = "docs/MUSE_TASK_V9.md"
 
 # Guide chấm ĐỀ TÀI — tách khỏi REQUIRED có chủ ý: REQUIRED chặn MỌI việc
@@ -37,7 +37,7 @@ REQUIRED = {
 REPORT_LINE = (
     "read_sop: ops/muse-sop.md@v3 · read_contract: 08_muse_contract.md@v4"
     " · gate: QUALITY_GATE_V2 · rubric: RUBRIC_100@v1 · playbook: MUSE_PLAYBOOK@v2"
-    " · brief: MUSE_TASK_V9@v1"
+    " · brief: MUSE_TASK_V9@v2"
 )
 
 ACK_TTL_SEC = 7 * 24 * 3600

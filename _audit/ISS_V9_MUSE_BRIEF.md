@@ -86,9 +86,18 @@ và hoá đơn tăng gấp đôi.
 - Mỗi muse một `--code` riêng. Không dùng chung code: chấm chéo sẽ mất tác dụng.
 - Token cache ở `~/.muse/tokens/code-<code>.json`, hạn 30 ngày.
 - Việc đầu tiên của mỗi muse: `GET /api/v1/muse/preflight` → nếu `ok=false` thì
-  đọc hết `preflight.docs` rồi `POST /api/v1/muse/preflight` với đúng các
-  `version` trong `preflight.missing`. **Ack suông khi chưa đọc là tự bịt mắt**
-  ở mọi shot sau, và mọi endpoint upload/review sẽ trả `428 preflight_required`.
+  đọc hết `preflight.docs` rồi ack. Brief này là một mục **bắt buộc** trong đó:
+
+  ```
+  POST /api/v1/muse/preflight
+  {"playbook": "MUSE_PLAYBOOK@v2", "brief": "MUSE_TASK_V9@v2"}
+  ```
+
+  Toàn văn brief nằm trong `preflight.brief_text` của chính câu trả lời
+  `preflight_required`, và tải riêng được bằng `GET /api/v1/muse/brief`.
+  Ack playbook mà thiếu brief → `422 brief_required`. **Ack suông khi chưa đọc
+  là tự bịt mắt** ở mọi shot sau, và mọi endpoint upload/review sẽ trả
+  `428 preflight_required`.
 
 ---
 
@@ -141,11 +150,11 @@ Luật cứng:
 
 - **Không tự chấm artefact mình tạo.** Server chặn, nhưng đừng thử.
 - **Không chấm qua mô tả.** Không tải file mà chấm là gian — phiếu sẽ bị loại.
-- Ngưỡng lấy từ `task.threshold` (mặc định **92**; keyframe có thể **95**).
-  **Đọc task, đừng đoán.**
-- Hệ lấy **MIN** của các giám khảo. Một phiếu thấp giết cả artefact — nên đừng
-  nâng điểm cho vui, cũng đừng hạ điểm vì ác cảm.
-- Lệch > 10 giữa các giám khảo ⇒ server tự thêm giám khảo. Cứ chấm độc lập.
+- Ngưỡng lấy từ `task.threshold`. **Đọc task, đừng đoán** (mặc định **92**
+  cho cả keyframe và clip; thumbnail **90**).
+- Hệ lấy **TRUNG BÌNH CỘNG** của các giám khảo, không phải MIN. Một phiếu thấp
+  kéo trung bình xuống — nên đừng nâng điểm cho vui, cũng đừng hạ vì ác cảm.
+- Không có cơ chế tự thêm giám khảo khi điểm lệch nhau. Đừng chờ nó.
 
 ---
 

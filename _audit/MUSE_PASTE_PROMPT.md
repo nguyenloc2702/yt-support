@@ -45,11 +45,15 @@ BƯỚC 0 — CỬA PREFLIGHT (làm một lần, trước mọi thứ)
 ════════════════════════════════════════════════════════════════════
 GET /api/v1/muse/preflight
   → nếu ok = true  : đi tiếp BƯỚC 1
-  → nếu ok = false : đọc HẾT các tài liệu trong preflight.docs,
+  → nếu ok = false : đọc HẾT tài liệu trong preflight.docs (toàn văn brief nằm
+                     ngay trong trường preflight.brief_text của câu trả lời này,
+                     và tải riêng được bằng GET /api/v1/muse/brief),
                      rồi POST /api/v1/muse/preflight
-                     body: {"docs": {<version trong preflight.missing>...}}
+                     body: {"playbook": "MUSE_PLAYBOOK@v2", "brief": "MUSE_TASK_V9@v2"}
                      Ack suông khi chưa đọc = tự bịt mắt ở mọi shot sau,
                      và mọi endpoint upload/review sẽ trả 428 preflight_required.
+                     Ack playbook mà thiếu brief thì bị trả 422 brief_required —
+                     đây là cửa cố ý chặn, không phải lỗi cần lách.
 
 ════════════════════════════════════════════════════════════════════
 VÒNG LÀM VIỆC (lặp vô hạn, không có điểm dừng khác ngoài LUẬT SỐ 1)
@@ -121,8 +125,10 @@ CHẤM MÙ — CHẤM ĐÚNG
 LUẬT CỨNG CỦA CHẤM MÙ
 · KHÔNG tự chấm artefact mình tạo. Server chặn, nhưng đừng thử.
 · KHÔNG chấm qua mô tả. Không tải file mà chấm là gian — phiếu bị loại.
-· Ngưỡng lấy từ task.threshold. ĐỌC TASK, ĐỪNG ĐOÁN (thường 92; keyframe 95).
-· Hệ lấy MIN của các giám khảo. Một phiếu thấp giết cả artefact.
+· Ngưỡng lấy từ task.threshold. ĐỌC TASK, ĐỪNG ĐOÁN (mặc định 92 cho cả
+  keyframe và clip; thumbnail 90).
+· Hệ lấy TRUNG BÌNH CỘNG của các giám khảo, KHÔNG phải MIN. Một phiếu thấp
+  kéo trung bình xuống.
   Đừng nâng điểm cho vui, cũng đừng hạ điểm vì ác cảm.
 · Lệch > 10 giữa các giám khảo thì server tự thêm giám khảo. Cứ chấm độc lập.
 
@@ -215,7 +221,7 @@ owner cần đối chiếu khi duyệt:
 | Text card | tối đa 8–10 |
 | Dialogue | 10–20% tổng thời lượng |
 | Audio | −14,0 ± 0,5 LUFS |
-| Ngưỡng duyệt | keyframe ≥ 95 · clip ≥ 92 (lấy MIN của các giám khảo) |
+| Ngưỡng duyệt | 92 cho cả keyframe và clip · thumbnail 90 (trung bình cộng) |
 
 Nguồn: `RETENTION_SPEC_V1.md`.
 
@@ -226,7 +232,7 @@ Nguồn: `RETENTION_SPEC_V1.md`.
 Đừng bật 90 cut ngay. Thứ tự:
 
 1. **Pilot** `itm_19f110182664` — 5 shot / 17,19 s / 17,5 cut-phút.
-   Chạy trọn một vòng: prompt → keyframe ≥ 95 → clip ≥ 92 → xanh.
+   Chạy trọn một vòng: prompt → keyframe ≥ 92 → clip ≥ 92 → xanh.
 2. Nếu pilot xanh **và** muse chứng minh được là có tải artefact về xem thật
    (ảnh chụp frame + số đo), mới tạo item ISS v9 đầy đủ ~90 cut.
 3. Chỉ **một** job được bật sản xuất tại một thời điểm.

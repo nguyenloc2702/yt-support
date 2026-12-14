@@ -128,4 +128,4 @@ def test_brief_doc_ships_with_the_repo():
     """File brief phải nằm trong `docs/` để deploy rsync mang lên prod."""
     text = pf.brief_text()
     assert text, f"không đọc được {pf.BRIEF_DOC}"
-    assert "MUSE_TASK_V9@v1" in text
+    assert pf.BRIEF in text
