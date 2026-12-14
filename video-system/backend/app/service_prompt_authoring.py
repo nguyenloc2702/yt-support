@@ -18,7 +18,7 @@ from . import service_contract as contract
 from . import service_overlays as overlays
 from . import service_show_bible as show_bible
 from .config import resolve_style_profile
-from .store import Store
+from .store import Store, new_id
 
 PROMPT_STATUSES = frozenset({
     "needs_draft", "needs_review", "approved", "needs_revision", "needs_owner",
@@ -416,6 +416,85 @@ def get_prompt_context(store: Store, item_id: str, shot_index: int) -> dict[str,
         "prompt_round": int(shot.get("prompt_round") or 1),
         "last_prompt_rejection": last_rej,
         "last_gate_feedback": gate_fb,
+    }
+
+
+def release_owner_hold(
+    store: Store, item_id: str, shot_index: int, actor: str,
+    body: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Gỡ một shot khỏi `needs_owner` để muse làm lại.
+
+    Circuit Breaker đẩy shot sang `needs_owner` sau 3 strike, nhưng trước bản này
+    **không có đường nào ra**: `submit_prompt_draft` chặn thẳng (409
+    `shot_needs_owner`) và `set_item_pipeline_version` chỉ chạm dòng NULL/rỗng.
+    Đo trên prod 2026-12-14: pilot ISS kẹt 3/5 shot, owner muốn sửa lệnh gen mà
+    chỉ còn cách UPDATE thẳng vào SQLite — không audit, không ai biết ai gỡ.
+
+    Gỡ = mở lại đường, KHÔNG phải hạ chuẩn:
+      · `prompt_status` → `needs_draft` (đi lại từ đầu vòng prompt)
+      · xoá `held_reason` / `held_detail`
+      · đưa bộ đếm strike về 0 — nếu không, một lần fail nữa là kẹt lại ngay,
+        và owner vừa can thiệp thì chuỗi "liên tiếp" đã đứt về mặt logic.
+    """
+    body = body or {}
+    idx = int(shot_index)
+    shot = store.query_one(
+        "SELECT * FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
+        (item_id, idx))
+    if not shot:
+        raise PromptAuthoringError(404, f"Không tìm thấy shot {idx}.", "shot_not_found")
+    if (shot.get("prompt_status") or "") != "needs_owner":
+        raise PromptAuthoringError(
+            409,
+            f"Shot {idx} không bị giữ (`prompt_status`="
+            f"{(shot.get('prompt_status') or 'trống')!r}). Chỉ gỡ được shot đang "
+            "`needs_owner`.",
+            "shot_not_held",
+        )
+
+    reset_strikes = body.get("reset_strikes", True)
+    note = str(body.get("note") or "").strip() or None
+    cols = {r["name"] for r in store.query("PRAGMA table_info(shots)")}
+    sets = ["prompt_status='needs_draft'", "updated_at=?"]
+    params: list[Any] = [time.time()]
+    if "held_reason" in cols:
+        sets.append("held_reason=NULL")
+    if "held_detail" in cols:
+        sets.append("held_detail=NULL")
+    if reset_strikes:
+        if "keyframe_reject_count" in cols:
+            sets.append("keyframe_reject_count=0")
+        if "consecutive_gate_fails" in cols:
+            sets.append("consecutive_gate_fails=0")
+    params.append(shot["id"])
+    store.execute(
+        f"UPDATE shots SET {', '.join(sets)} WHERE id=?", tuple(params))
+
+    try:
+        store.execute(
+            "INSERT INTO events (id,item_id,shot_id,type,actor,payload_json,at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (new_id("evt"), item_id, shot["id"], "shot.owner_hold_released", actor,
+             json.dumps({"shot_index": idx,
+                         "held_reason": shot.get("held_reason"),
+                         "keyframe_reject_count": shot.get("keyframe_reject_count"),
+                         "reset_strikes": bool(reset_strikes),
+                         "note": note}, ensure_ascii=False),
+             time.time()),
+        )
+    except Exception:  # noqa: BLE001 — gỡ kẹt không được fail vì log
+        pass
+
+    after = store.query_one(
+        "SELECT index_num,prompt_status,held_reason,keyframe_reject_count "
+        "FROM shots WHERE id=?", (shot["id"],))
+    return {
+        "item_id": item_id,
+        "released": True,
+        "shot": dict(after) if after else None,
+        "reset_strikes": bool(reset_strikes),
+        "next": "Shot đã về `needs_draft` — muse sẽ nhận `needs_prompt_draft`.",
     }
 
 

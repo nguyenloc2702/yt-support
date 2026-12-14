@@ -116,3 +116,84 @@ def test_prompt_draft_validation_and_2judge_cross_review(store):
         "checks": {k: True for k in pa.REQUIRED_CHECKS},
     })
     assert r2["prompt_status"] == "approved"
+
+
+# --------------------------------------------------------------------------- #
+# Gỡ shot khỏi `needs_owner`
+# --------------------------------------------------------------------------- #
+def _hold_shot(store, item_id="itm_v2", idx=1, strikes=3):
+    store.execute(
+        "UPDATE shots SET prompt_status='needs_owner', held_reason='HUMAN_REJECT', "
+        "held_detail='keyframe bị trả 3 lần', keyframe_reject_count=?, "
+        "consecutive_gate_fails=2 WHERE item_id=? AND index_num=?",
+        (strikes, item_id, idx),
+    )
+
+
+def test_release_owner_hold_puts_the_shot_back_in_the_loop(store):
+    """Circuit Breaker đẩy shot sang `needs_owner`; phải có đường ra.
+
+    Trước bản này không có: `submit_prompt_draft` chặn 409 `shot_needs_owner`
+    và `set_item_pipeline_version` chỉ chạm dòng NULL/rỗng. Owner kẹt 3/5 shot
+    trên prod 2026-12-14 chỉ còn cách UPDATE thẳng SQLite.
+    """
+    _seed_v2_item(store)
+    _hold_shot(store)
+
+    # Đang bị giữ thì nộp prompt bị chặn — đây là lý do cần endpoint gỡ.
+    with pytest.raises(pa.PromptAuthoringError) as e_blocked:
+        pa.submit_prompt_draft(store, "itm_v2", 1, "muse-01", {
+            "visual_prompt": "x", "motion_prompt": "y"})
+    assert e_blocked.value.code == "shot_needs_owner"
+
+    out = pa.release_owner_hold(store, "itm_v2", 1, "owner", {"note": "viết lại lệnh"})
+    assert out["released"] is True
+    assert out["shot"]["prompt_status"] == "needs_draft"
+    assert out["shot"]["held_reason"] is None
+
+    row = store.query_one(
+        "SELECT prompt_status,held_detail,keyframe_reject_count,consecutive_gate_fails "
+        "FROM shots WHERE item_id='itm_v2' AND index_num=1")
+    assert row["prompt_status"] == "needs_draft"
+    assert row["held_detail"] is None
+    # Đếm strike phải về 0, nếu không lần fail tới là kẹt lại ngay.
+    assert row["keyframe_reject_count"] == 0
+    assert row["consecutive_gate_fails"] == 0
+
+
+def test_release_owner_hold_refuses_a_shot_that_is_not_held(store):
+    _seed_v2_item(store)
+    with pytest.raises(pa.PromptAuthoringError) as e:
+        pa.release_owner_hold(store, "itm_v2", 1, "owner")
+    assert e.value.status_code == 409
+    assert e.value.code == "shot_not_held"
+
+
+def test_release_owner_hold_can_keep_the_strike_count(store):
+    """Owner can thiệp mà muốn giữ nguyên bộ đếm (vd chỉ sửa lỗi chính tả)."""
+    _seed_v2_item(store)
+    _hold_shot(store, strikes=3)
+    pa.release_owner_hold(store, "itm_v2", 1, "owner", {"reset_strikes": False})
+    row = store.query_one(
+        "SELECT keyframe_reject_count FROM shots WHERE item_id='itm_v2' AND index_num=1")
+    assert row["keyframe_reject_count"] == 3
+
+
+def test_release_owner_hold_writes_an_audit_event(store):
+    _seed_v2_item(store)
+    _hold_shot(store)
+    pa.release_owner_hold(store, "itm_v2", 1, "owner", {"note": "lệnh gen mới"})
+    ev = store.query_one(
+        "SELECT type,actor,payload_json FROM events WHERE item_id='itm_v2' "
+        "AND type='shot.owner_hold_released'")
+    assert ev is not None
+    assert ev["actor"] == "owner"
+    assert "lệnh gen mới" in (ev["payload_json"] or "")
+
+
+def test_release_owner_hold_unknown_shot_is_404(store):
+    _seed_v2_item(store)
+    with pytest.raises(pa.PromptAuthoringError) as e:
+        pa.release_owner_hold(store, "itm_v2", 99, "owner")
+    assert e.value.status_code == 404
+

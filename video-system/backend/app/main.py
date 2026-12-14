@@ -3205,6 +3205,32 @@ async def set_todo_pipeline_version(item_id: str, request: Request):
         raise ApiError(e.status_code, e.message, e.code)
 
 
+@app.post("/api/v1/todos/{item_id}/shots/{shot_index}/release-hold")
+async def post_release_owner_hold(item_id: str, shot_index: int, request: Request):
+    """Gỡ shot khỏi `needs_owner` (Circuit Breaker) để muse làm lại từ prompt.
+
+    Trước endpoint này **không có đường ra**: `submit_prompt_draft` chặn 409
+    `shot_needs_owner`, và `set_item_pipeline_version` chỉ chạm dòng NULL/rỗng.
+    Owner muốn sửa lệnh gen cho shot bị giữ 3 strike chỉ còn cách UPDATE thẳng
+    SQLite — không audit được ai gỡ, khi nào.
+
+    Body (tuỳ chọn): {"reset_strikes": true, "note": "đã viết lại lệnh gen"}
+    """
+    auth.require(request, "manager")
+    caller, _ = auth.identity_for(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    try:
+        return prompt_authoring.release_owner_hold(store, item_id, shot_index,
+                                                  caller, body)
+    except prompt_authoring.PromptAuthoringError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
 @app.post("/api/v1/todos/{item_id}/shots/{shot_index}/prompt-draft")
 async def post_shot_prompt_draft(item_id: str, shot_index: int, request: Request):
     auth.require(request, "ingest")
