@@ -90,12 +90,15 @@ def _topic_rubric_ready(store_fixture, monkeypatch):
     for name in AGENTS:
         store_fixture.execute(
             "INSERT INTO muse_preflight (identity,read_sop,read_contract,gate,rubric,"
-            "playbook,topic_rubric,acked_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?) "
+            "playbook,topic_rubric,brief,acked_at,expires_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(identity) DO UPDATE SET topic_rubric=excluded.topic_rubric, "
+            "brief=excluded.brief, "
             "acked_at=excluded.acked_at, expires_at=excluded.expires_at",
             (name, preflight.REQUIRED["read_sop"], preflight.REQUIRED["read_contract"],
              preflight.REQUIRED["gate"], preflight.REQUIRED["rubric"],
-             preflight.PLAYBOOK_V2, preflight.TOPIC_RUBRIC, now, now + 86400),
+             preflight.PLAYBOOK_V2, preflight.TOPIC_RUBRIC, preflight.BRIEF,
+             now, now + 86400),
         )
 
 

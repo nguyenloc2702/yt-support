@@ -2850,6 +2850,25 @@ def get_script_pending(request: Request = None, limit: int = 100):
     return {"total": len(out), "shots": out}
 
 
+@app.get("/api/v1/muse/brief")
+def get_muse_brief(request: Request = None):
+    """Brief điều muse — luật vận hành, trả thẳng nội dung markdown.
+
+    Trả nội dung chứ không trả đường dẫn: preflight liệt kê `docs/...` bằng path
+    tương đối, mà muse gọi API từ ngoài thì không có gốc repo để ghép. Đo trên
+    prod 2026-12-14: `docs/MUSE_PLAYBOOK_V2.md` được liệt kê nhưng không có `id`
+    trong kho tri thức, nên muse không có cách nào tải — ack suông là kết cục
+    duy nhất, và luật "xong việc phải kéo việc kế tiếp" không tới được ai.
+    """
+    auth.require(request, "read")
+    return {
+        "version": preflight.BRIEF,
+        "path": preflight.BRIEF_DOC,
+        "ack": {"brief": preflight.BRIEF},
+        "markdown": preflight.brief_text(),
+    }
+
+
 @app.get("/api/v1/muse/preflight")
 def get_muse_preflight(request: Request = None):
     """Trạng thái preflight của identity hiện tại."""

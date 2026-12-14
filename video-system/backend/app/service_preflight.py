@@ -8,9 +8,17 @@ from __future__ import annotations
 
 import os
 import time
+from pathlib import Path
 from typing import Any
 
 PLAYBOOK_V2 = "MUSE_PLAYBOOK@v2"
+
+# Brief điều muse — bản LUẬT VẬN HÀNH, không phải gợi ý. Tách khỏi playbook vì
+# playbook dạy *cách làm một shot*; brief dạy *không được dừng sau khi xong việc*
+# và *cách giữ việc*. Đo trên prod 2026-12-14: muse xong task rồi im, owner phải
+# poke tay từng con — vì chưa có cửa nào bắt chúng đọc luật này.
+BRIEF = "MUSE_TASK_V9@v1"
+BRIEF_DOC = "docs/MUSE_TASK_V9.md"
 
 # Guide chấm ĐỀ TÀI — tách khỏi REQUIRED có chủ ý: REQUIRED chặn MỌI việc
 # (gen ảnh, chấm artefact), còn guide này chỉ liên quan khâu chấm đề xuất. Ai chỉ
@@ -23,11 +31,13 @@ REQUIRED = {
     "read_contract": "08_muse_contract.md@v4",
     "gate": "QUALITY_GATE_V2",
     "rubric": "RUBRIC_100@v1",
+    "brief": BRIEF,
 }
 
 REPORT_LINE = (
     "read_sop: ops/muse-sop.md@v3 · read_contract: 08_muse_contract.md@v4"
     " · gate: QUALITY_GATE_V2 · rubric: RUBRIC_100@v1 · playbook: MUSE_PLAYBOOK@v2"
+    " · brief: MUSE_TASK_V9@v1"
 )
 
 ACK_TTL_SEC = 7 * 24 * 3600
@@ -41,6 +51,7 @@ CREATE TABLE IF NOT EXISTS muse_preflight (
   rubric TEXT NOT NULL,
   playbook TEXT,
   topic_rubric TEXT,
+  brief TEXT,
   acked_at REAL NOT NULL,
   expires_at REAL NOT NULL
 )
@@ -62,6 +73,24 @@ def _ensure(store) -> None:
         store.execute("ALTER TABLE muse_preflight ADD COLUMN playbook TEXT")
     if "topic_rubric" not in cols:
         store.execute("ALTER TABLE muse_preflight ADD COLUMN topic_rubric TEXT")
+    if "brief" not in cols:
+        store.execute("ALTER TABLE muse_preflight ADD COLUMN brief TEXT")
+
+
+def brief_text() -> str:
+    """Nội dung brief, đọc thẳng từ file đã deploy.
+
+    Trả kèm trong payload preflight để muse KHÔNG phải đi tìm: đường dẫn tương
+    đối là thứ dễ trượt nhất (đo trên prod: `docs/MUSE_PLAYBOOK_V2.md` được
+    preflight liệt kê nhưng không có `id` trong kho tri thức, nên muse không có
+    cách nào tải). Đọc file lỗi thì trả chuỗi rỗng — preflight không được sập vì
+    thiếu một tài liệu.
+    """
+    try:
+        return (Path(__file__).resolve().parents[2] / BRIEF_DOC).read_text(
+            encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _topic_rubric_doc_id(store) -> str | None:
@@ -97,10 +126,20 @@ def required_payload(store=None) -> dict[str, Any]:
         "required": dict(REQUIRED),
         "playbook_v2": PLAYBOOK_V2,
         "topic_rubric": TOPIC_RUBRIC,
+        "brief": BRIEF,
         "report_line": REPORT_LINE,
         "ack_endpoint": "/api/v1/muse/preflight",
         "docs": [
             {"path": "docs/MUSE_PLAYBOOK_V2.md", "version": "v2", "single_source_of_truth": True},
+            {
+                "path": BRIEF_DOC,
+                "version": BRIEF,
+                "endpoint": "/api/v1/muse/brief",
+                # Chặn mọi việc: đây là luật "xong việc phải kéo việc kế tiếp".
+                # Muse không đọc thì nó dừng sau task đầu và owner phải poke tay.
+                "blocks": "work/next + upload + review",
+                "note": "Bắt buộc. Ack bằng {\"brief\": \"" + BRIEF + "\"}.",
+            },
             {"id": "knd_e3f339c0c410fb2f", "path": "ops/muse-sop.md", "version": "v3"},
             {"id": "knd_bfc9a33b23606c28", "path": "08_muse_contract.md", "version": "v4"},
             {"path": "docs/QUALITY_GATE_V2.md", "version": "2"},
@@ -125,33 +164,28 @@ def status(store, identity: str) -> dict[str, Any]:
     )
     if row and float(row.get("expires_at") or 0) > now:
         has_v2 = row.get("playbook") == PLAYBOOK_V2
-        if strict_v2:
-            if has_v2:
-                return {
-                    **required_payload(store),
-                    "ok": True,
-                    "playbook": PLAYBOOK_V2,
-                    "topic_rubric_acked": tr_acked,
-                    "acked_at": row.get("acked_at"),
-                    "expires_at": row.get("expires_at"),
-                    "missing": [],
-                }
-            missing = ["playbook"]
-        else:
-            missing = [] if has_v2 else [k for k, v in REQUIRED.items() if row.get(k) != v]
-            if not missing:
-                return {
-                    **required_payload(store),
-                    "ok": True,
-                    "playbook": row.get("playbook") or PLAYBOOK_V2,
-                    # `missing` chỉ liệt kê thứ CHẶN `ok`. Guide chấm đề tài không
-                    # chặn việc gen/chấm artefact, nên nó không thuộc `missing` —
-                    # trạng thái của nó nằm ở `topic_rubric_acked`.
-                    "topic_rubric_acked": tr_acked,
-                    "acked_at": row.get("acked_at"),
-                    "expires_at": row.get("expires_at"),
-                    "missing": [],
-                }
+        # Mọi REQUIRED phải khớp — KỂ CẢ khi đã ack playbook.
+        #
+        # Bản cũ viết `missing = [] if has_v2 else [...]`, nên ack playbook một
+        # dòng là đi qua cửa mà không cần ack gì khác. Đó đúng là lỗ làm brief
+        # "xong việc phải kéo việc kế tiếp" không bao giờ tới được muse: ack
+        # playbook có sẵn từ trước, brief thêm sau, nên brief không chặn ai.
+        missing = [k for k, v in REQUIRED.items() if row.get(k) != v]
+        if strict_v2 and not has_v2:
+            missing = [*missing, "playbook"]
+        if not missing:
+            return {
+                **required_payload(store),
+                "ok": True,
+                "playbook": row.get("playbook") or PLAYBOOK_V2,
+                # `missing` chỉ liệt kê thứ CHẶN `ok`. Guide chấm đề tài không
+                # chặn việc gen/chấm artefact, nên nó không thuộc `missing` —
+                # trạng thái của nó nằm ở `topic_rubric_acked`.
+                "topic_rubric_acked": tr_acked,
+                "acked_at": row.get("acked_at"),
+                "expires_at": row.get("expires_at"),
+                "missing": [],
+            }
     return {
         **required_payload(store),
         "ok": False,
@@ -159,12 +193,17 @@ def status(store, identity: str) -> dict[str, Any]:
         "acked_at": (row or {}).get("acked_at"),
         "expires_at": (row or {}).get("expires_at"),
         "missing": missing,
+        # Chỉ nhét toàn văn brief khi CHƯA qua cửa. Kèm ở đây để `work/next` trả
+        # `preflight_required` là muse đọc được luật ngay trong chính câu trả lời
+        # của lần poll đó — không phải đi tìm file, không phải nhớ endpoint.
+        "brief_text": brief_text(),
     }
 
 
 def ack(store, identity: str, body: dict[str, Any]) -> dict[str, Any]:
     _ensure(store)
     pb_val = str(body.get("playbook") or "").strip()
+    brief_val = str(body.get("brief") or "").strip()
     topic_val = str(body.get("topic_rubric") or "").strip() or None
     if topic_val is not None and topic_val != TOPIC_RUBRIC:
         raise PreflightError(
@@ -172,21 +211,39 @@ def ack(store, identity: str, body: dict[str, Any]) -> dict[str, Any]:
             f"topic_rubric phải là '{TOPIC_RUBRIC}' (đọc {TOPIC_RUBRIC_DOC}).",
             "invalid_preflight",
         )
+    if brief_val and brief_val != BRIEF:
+        raise PreflightError(
+            422,
+            f"brief phải là '{BRIEF}' (đọc {BRIEF_DOC}).",
+            "invalid_preflight",
+        )
     strict_v2 = os.environ.get("VIDEO_PREFLIGHT_V2_STRICT") == "1"
     if pb_val == PLAYBOOK_V2:
+        # Ack playbook KHÔNG đủ. Brief là luật vận hành ("xong việc phải kéo việc
+        # kế tiếp"); nếu ack playbook đi qua cửa mà bỏ brief thì muse vẫn dừng
+        # sau task đầu và owner vẫn phải poke tay — đúng thứ brief sinh ra để chặn.
+        if brief_val != BRIEF:
+            raise PreflightError(
+                422,
+                f"Thiếu brief. Đọc {BRIEF_DOC} (GET /api/v1/muse/brief) rồi gửi "
+                f'{{"playbook": "{PLAYBOOK_V2}", "brief": "{BRIEF}"}}.',
+                "brief_required",
+            )
         now = time.time()
         expires = now + ACK_TTL_SEC
         store.execute(
-            "INSERT INTO muse_preflight (identity,read_sop,read_contract,gate,rubric,playbook,topic_rubric,acked_at,expires_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?) "
+            "INSERT INTO muse_preflight (identity,read_sop,read_contract,gate,rubric,playbook,topic_rubric,brief,acked_at,expires_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(identity) DO UPDATE SET "
             "read_sop=excluded.read_sop, read_contract=excluded.read_contract, "
             "gate=excluded.gate, rubric=excluded.rubric, playbook=excluded.playbook, "
             "topic_rubric=COALESCE(excluded.topic_rubric, muse_preflight.topic_rubric), "
+            "brief=excluded.brief, "
             "acked_at=excluded.acked_at, expires_at=excluded.expires_at",
             (
                 identity, REQUIRED["read_sop"], REQUIRED["read_contract"],
-                REQUIRED["gate"], REQUIRED["rubric"], PLAYBOOK_V2, topic_val, now, expires,
+                REQUIRED["gate"], REQUIRED["rubric"], PLAYBOOK_V2, topic_val,
+                BRIEF, now, expires,
             ),
         )
         return status(store, identity)
@@ -207,16 +264,18 @@ def ack(store, identity: str, body: dict[str, Any]) -> dict[str, Any]:
     now = time.time()
     expires = now + ACK_TTL_SEC
     store.execute(
-        "INSERT INTO muse_preflight (identity,read_sop,read_contract,gate,rubric,playbook,topic_rubric,acked_at,expires_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?) "
+        "INSERT INTO muse_preflight (identity,read_sop,read_contract,gate,rubric,playbook,topic_rubric,brief,acked_at,expires_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT(identity) DO UPDATE SET "
         "read_sop=excluded.read_sop, read_contract=excluded.read_contract, "
         "gate=excluded.gate, rubric=excluded.rubric, playbook=excluded.playbook, "
         "topic_rubric=COALESCE(excluded.topic_rubric, muse_preflight.topic_rubric), "
+        "brief=excluded.brief, "
         "acked_at=excluded.acked_at, expires_at=excluded.expires_at",
         (
             identity, REQUIRED["read_sop"], REQUIRED["read_contract"],
-            REQUIRED["gate"], REQUIRED["rubric"], None, topic_val, now, expires,
+            REQUIRED["gate"], REQUIRED["rubric"], None, topic_val,
+            BRIEF, now, expires,
         ),
     )
     return status(store, identity)
