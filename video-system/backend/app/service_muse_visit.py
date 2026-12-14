@@ -273,7 +273,12 @@ def available(store, caller: str, t: float | None = None) -> dict[str, Any]:
         "So sánh prompt_a / prompt_b, chọn bên giữ đúng chi tiết kể chuyện hơn.")
 
     item_id, draw, review = _shot_work(store)
-    add("shot_draw", draw, "no_work" if not draw else "no_work",
+    # `"no_work" if not draw else "no_work"` — bản cũ trả CÙNG một chuỗi cho cả
+    # hai nhánh, nên một job có 5 shot chờ vẽ vẫn báo `reason=no_work`. Muse đọc
+    # `sources` rồi kết luận "hết việc" trong khi `available=5` nằm ngay bên
+    # cạnh. Đo trên prod 2026-12-14: pilot ISS có 5 shot chờ prompt mà visit vẫn
+    # nói no_work.
+    add("shot_draw", draw, "shot_draw" if draw else "no_work",
         "Vẽ keyframe/clip cho shot được giao (kèm regen_brief nếu có).",
         item_id=item_id)
     add("shot_review", review, "no_review_work",

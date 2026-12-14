@@ -136,6 +136,33 @@ def test_sources_keep_dispatch_order(clean_work, store_fixture):
     ]
 
 
+def test_shot_draw_reports_its_own_reason_not_no_work(
+        clean_work, store_fixture, monkeypatch):
+    """`shot_draw` có việc thì reason KHÔNG được là `no_work`.
+
+    Bản cũ viết `"no_work" if not draw else "no_work"` — hai nhánh cùng một
+    chuỗi. Hệ quả thật: pilot ISS có 5 shot chờ prompt, `available=5`, mà
+    `reason=no_work` nằm ngay cạnh; muse đọc xong kết luận "hết việc" và dừng.
+    """
+    monkeypatch.setattr(visit, "_shot_work", lambda store: ("itm_x", 5, 0))
+    monkeypatch.setattr(visit, "_thumbnail_missing", lambda store, item_id: False)
+    monkeypatch.setattr(visit, "_active_item", lambda store: "itm_x")
+
+    snap = visit.snapshot(store_fixture, "muse-x")
+    draw = next(s for s in snap["sources"] if s["kind"] == "shot_draw")
+
+    assert draw["available"] == 5
+    assert draw["reason"] == "shot_draw"
+    assert snap["verdict"] == "work_available"
+
+
+def test_shot_draw_says_no_work_when_there_is_none(clean_work, store_fixture):
+    draw = next(s for s in visit.snapshot(store_fixture, "muse-x")["sources"]
+                if s["kind"] == "shot_draw")
+    assert draw["available"] == 0
+    assert draw["reason"] == "no_work"
+
+
 # --------------------------------------------------------------------------- #
 # HTTP
 # --------------------------------------------------------------------------- #
