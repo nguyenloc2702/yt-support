@@ -1,6 +1,7 @@
 """End-to-end tests for the EN-Only TODO & External Sequential Video Assembly flow."""
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -907,3 +908,74 @@ def test_retime_and_mix_audio_avoids_bgm_slicing_and_double_pauses(tmp_path):
 
 
 
+
+
+# --------------------------------------------------------------------------- #
+# `shot_card_json` phải được LƯU, không chỉ được dựng.
+#
+# Card 14 trường do `script_generator_en` sinh và `assign_beat_ids` gắn
+# `beat_id`. Toàn bộ test trong `test_shot_card.py` gọi hàm thuần nên vẫn xanh
+# dù card không bao giờ chạm DB — đúng kiểu "code chạy, output không đổi".
+#
+# Hậu quả trên prod: mọi shot có `shot_card_json = NULL` ⇒ `beat_coverage`
+# thấy kịch bản khai beat mà không shot nào nhận ⇒ `unverifiable` ⇒ F16/F17
+# không bao giờ chạy. Cổng beat có mặt nhưng không có răng.
+# --------------------------------------------------------------------------- #
+
+
+def test_shot_card_is_persisted_so_the_beat_gate_can_run(
+    client, ingest, store_fixture, fast_offline_tts
+):
+    script_text = (
+        "Global supply chains depend on precision semiconductor manufacturing. "
+        "Every single wafer requires hundreds of lithography and etching steps. "
+        "When one bottleneck appears, entire industries feel the shockwave."
+    )
+    r = client.post(
+        "/api/v1/todos/from-script",
+        headers=ingest,
+        json={
+            "title": "Card Persistence Check",
+            "script_text": script_text,
+            "bgm_enabled": False,
+        },
+    )
+    assert r.status_code == 201, r.text
+    item_id = r.json()["item_id"]
+
+    rows = store_fixture.query(
+        "SELECT index_num, shot_card_json FROM shots WHERE item_id=? "
+        "ORDER BY index_num", (item_id,))
+    assert rows, "job không có shot nào"
+
+    for row in rows:
+        assert row["shot_card_json"], (
+            f"shot#{row['index_num']} mất `shot_card_json` — card chỉ sống "
+            "trong bộ nhớ rồi bị bỏ khi ghi DB"
+        )
+        card = json.loads(row["shot_card_json"])
+        assert card.get("beat_id"), (
+            f"shot#{row['index_num']} card thiếu `beat_id` — cổng phủ beat "
+            "không thể đối chiếu"
+        )
+
+    from backend.app import service_blind_gate as bg
+
+    cov = bg.beat_coverage(store_fixture, item_id)
+    assert cov["status"] == "ok", (
+        f"cổng phủ beat không chạy được (status={cov['status']!r}). "
+        f"unverifiable = shot không khai beat; not_declared = kịch bản không có beat. "
+        f"Chi tiết: {cov}"
+    )
+    assert cov["uncovered"] == []
+    assert cov["unknown"] == []
+
+
+def test_shot_card_helper_returns_none_when_there_is_no_card():
+    from backend.app.service_todos import _shot_card_json
+
+    assert _shot_card_json({"narration": "x"}) is None
+    assert _shot_card_json({"shot_card": None}) is None
+    assert _shot_card_json({"shot_card": "not-a-dict"}) is None
+    out = _shot_card_json({"shot_card": {"beat_id": "b1", "camera": "push-in"}})
+    assert json.loads(out) == {"beat_id": "b1", "camera": "push-in"}

@@ -47,6 +47,28 @@ def _callout_payload(shot: dict[str, Any]) -> tuple[str | None, str | None]:
     spec_json = json.dumps(spec, ensure_ascii=False) if spec else None
     return spec_json, to_json(timings)
 
+
+def _shot_card_json(shot: dict[str, Any]) -> str | None:
+    """`shot_card_json` cho một shot ĐÃ có card.
+
+    Card 14 trường được `script_generator_en` dựng và `assign_beat_ids` gắn
+    `beat_id` — nhưng trước bản sửa này nó **chỉ sống trong bộ nhớ**: không
+    INSERT nào ghi cột `shot_card_json`, nên mọi job sinh ra đều có
+    `shot_card_json = NULL`.
+
+    Hệ quả: `blind_gate.beat_coverage` thấy kịch bản có beat (`scenes_json`
+    ghi `{"beats": [...]}`) mà không shot nào khai beat ⇒ trạng thái
+    `unverifiable` ⇒ F16/F17 **không bao giờ chạy**. Cổng beat tồn tại, có
+    người sinh dữ liệu, có người đọc dữ liệu, nhưng dây nối bị đứt ở giữa.
+
+    Unit test của `test_shot_card.py` đều gọi hàm thuần nên vẫn xanh: card
+    đúng, chỉ là không được lưu. Đây đúng loại "code chạy, output không đổi".
+    """
+    card = shot.get("shot_card")
+    if not isinstance(card, dict):
+        return None
+    return json.dumps(card, ensure_ascii=False)
+
 from . import domain
 from . import service_contract as contract
 from . import service_video_qc as video_qc
@@ -405,8 +427,9 @@ class TodoService:
                     "INSERT INTO shots (id,item_id,script_version,index_num,shot_type,"
                     "narration,audio_start_sec,audio_end_sec,visual_prompt,motion_prompt,"
                     "on_screen_text,on_screen_type,callout_spec_json,word_timings_json,"
-                    "beat_type,voice,generator,character_ids,status,created_at,updated_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "beat_type,voice,generator,character_ids,shot_card_json,status,"
+                    "created_at,updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         new_id("shot"), item_id, 1, s["index"], s["shot_type"],
                         s["narration"], s["audio_start_sec"], s["audio_end_sec"],
@@ -415,6 +438,7 @@ class TodoService:
                         cs_json, wt_json,
                         s.get("beat_type"), s.get("voice"), s.get("generator"),
                         json.dumps(s.get("character_ids") or []),
+                        _shot_card_json(s),
                         domain.ShotStatus.PENDING.value, t, t,
                     ),
                 )
@@ -600,6 +624,16 @@ class TodoService:
                     # Giữ danh sách nhân vật qua bước tính thời lượng — nếu
                     # rơi ở đây thì shot nào cũng thành "không có nhân vật".
                     "character_ids": list(s.get("character_ids") or []),
+                    # Cùng lý do, cho các trường do script generator dựng:
+                    # bước tính thời lượng chỉ ĐO LẠI mốc giây, không được
+                    # phép làm rơi nội dung. Rơi `shot_card` ở đây thì
+                    # `beat_id` mất, cổng phủ beat không bao giờ chạy được;
+                    # rơi `motion_prompt` thì prompt mất phần chuyển động.
+                    "shot_card": s.get("shot_card"),
+                    "motion_prompt": s.get("motion_prompt"),
+                    "beat_type": s.get("beat_type"),
+                    "voice": s.get("voice"),
+                    "generator": s.get("generator"),
                 })
 
             if voice_clean_path.exists():
@@ -706,15 +740,19 @@ class TodoService:
                     cs_json, wt_json = _callout_payload(s)
                     conn.execute(
                         "INSERT INTO shots (id,item_id,script_version,index_num,shot_type,"
-                        "narration,audio_start_sec,audio_end_sec,visual_prompt,"
+                        "narration,audio_start_sec,audio_end_sec,visual_prompt,motion_prompt,"
                         "on_screen_text,on_screen_type,callout_spec_json,word_timings_json,"
-                        "character_ids,status,created_at,updated_at) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "beat_type,voice,generator,character_ids,shot_card_json,status,"
+                        "created_at,updated_at) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (new_id("shot"), item_id, 1, s["index"], s["shot_type"],
                          s["narration"], s["audio_start_sec"], s["audio_end_sec"],
-                         s["visual_prompt"], s.get("on_screen_text"), s.get("on_screen_type"),
+                         s["visual_prompt"], s.get("motion_prompt"),
+                         s.get("on_screen_text"), s.get("on_screen_type"),
                          cs_json, wt_json,
+                         s.get("beat_type"), s.get("voice"), s.get("generator"),
                          json.dumps(s.get("character_ids") or []),
+                         _shot_card_json(s),
                          domain.ShotStatus.PENDING.value, t, t),
                     )
                 conn.execute(
