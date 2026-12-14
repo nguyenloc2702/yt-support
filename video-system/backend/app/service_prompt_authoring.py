@@ -306,14 +306,19 @@ def set_item_pipeline_version(store: Store, item_id: str, pipeline_version: int)
     )
     initialized = 0
     if pipeline_version == 2:
-        cur = store.execute(
+        # `Store.execute` trả `int` (rowcount), KHÔNG phải cursor. Bản cũ viết
+        # `cur.rowcount` nên ném `AttributeError: 'int' object has no attribute
+        # 'rowcount'` — endpoint 500 với MỌI lần đặt v2. Nghĩa là không job nào
+        # vào được luật mới: cổng mù không tự chốt xanh (`_approve_clip` đòi
+        # `pipeline_version >= 2`) và prompt authoring không khởi tạo
+        # `needs_draft`. Sửa bằng cách dùng thẳng giá trị trả về.
+        initialized = store.execute(
             "UPDATE shots SET prompt_status='needs_draft', updated_at=? "
             "WHERE item_id=? AND status != 'superseded' "
             "AND (prompt_status IS NULL OR prompt_status='') "
             "AND COALESCE(board_status, 'empty') != 'green'",
             (now_ts, item_id),
-        )
-        initialized = cur.rowcount or 0
+        ) or 0
     return {
         "item_id": item_id,
         "pipeline_version": pipeline_version,
