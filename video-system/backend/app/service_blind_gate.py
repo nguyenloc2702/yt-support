@@ -927,14 +927,18 @@ def _facts_from_references(store, item_id: str, kind: str, seq: int) -> list[str
 
 
 def _available_reference_seqs(store, item_id: str, kind: str, seq: int) -> set[int]:
-    """Ảnh reference thật đang có cho shot của artefact này (hỗ trợ cả keyframe và clip)."""
+    """Ảnh reference thật đang có cho shot của artefact này (hỗ trợ cả keyframe và clip).
+
+    Đi qua `contract.references_for_shot` chứ không tự lọc `shot_index = ?`:
+    bộ thu ảnh gom 5 shot thành một nhóm và chỉ ghi ảnh vào shot ĐẦU nhóm,
+    đánh dấu cả nhóm trong `covered_shot_indexes`. Tự viết SQL riêng ở đây sẽ
+    lặp lại đúng lỗi đã sửa trong `service_contract` — hai định nghĩa trôi
+    khỏi nhau, và 4/5 số shot không thấy ảnh của chính nhóm mình.
+    """
     shot_index = contract.shot_index_for_artifact(store, item_id, kind, int(seq))
     if shot_index is None:
         return set()
-    refs = store.query(
-        "SELECT seq_num FROM todo_images WHERE item_id=? AND kind='reference' AND shot_index=?",
-        (item_id, int(shot_index)),
-    )
+    refs = contract.references_for_shot(store, item_id, int(shot_index))
     return {int(r["seq_num"]) for r in refs}
 
 

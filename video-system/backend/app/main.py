@@ -1462,6 +1462,7 @@ def _auto_gate_keyframe(item_id: str, shot_index: int | None,
             "narration": shot["narration"],
             "on_screen_text": shot.get("on_screen_text"),
             "reference_ids": ct["reference_ids"],
+            "must_not_show": ct.get("must_not_show") or [],
             "duration_sec": round(
                 max(0.0, float(shot.get("audio_end_sec") or 0.0)
                     - float(shot.get("audio_start_sec") or 0.0)), 3),
@@ -1531,6 +1532,7 @@ def _auto_gate_clip(
             "narration": shot["narration"],
             "on_screen_text": shot.get("on_screen_text"),
             "reference_ids": ct["reference_ids"],
+            "must_not_show": ct.get("must_not_show") or [],
             "duration_sec": round(
                 max(0.0, float(shot.get("audio_end_sec") or 0.0)
                     - float(shot.get("audio_start_sec") or 0.0)), 3),
