@@ -1292,7 +1292,14 @@ def _reject_clip(store, row: dict[str, Any]) -> None:
             if is_v2:
                 for idx in shot_indexes:
                     store.execute(
-                        "UPDATE shots SET board_status='red', red_open=0, updated_at=? "
+                        # `red_open=0` nghĩa là "chỉ chủ shot mới nhận lại việc".
+                        # Nhưng khi clip bị loại thì claim đã nhả (`claimed_by`
+                        # NULL), và `_owner_unavailable` trả False nếu chủ shot
+                        # không có mặt trong `muse_presence` — shot kẹt vĩnh viễn:
+                        # không ai giữ claim để nhả, không ai khác được nhận.
+                        # Không có chủ đang giữ thì mở luôn cho mọi muse.
+                        "UPDATE shots SET board_status='red', "
+                        "red_open=CASE WHEN claimed_by IS NULL THEN 1 ELSE 0 END, updated_at=? "
                         "WHERE item_id=? AND index_num=? AND status != 'superseded'",
                         (t, row["item_id"], int(idx)),
                     )

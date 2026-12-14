@@ -427,3 +427,67 @@ def test_collecting_a_second_batch_does_not_overwrite_the_first(store, monkeypat
         "itm_ref", count=5, force=True, query="ISS interior")
 
     assert captured["start_seq"] == 3
+
+
+def test_red_shot_without_holder_is_open_to_everyone(store):
+    """Clip bị loại khi không ai giữ claim → mở cho mọi muse, không kẹt chờ chủ."""
+    from backend.app import service_blind_gate as bg2
+
+    try:
+        store.execute("ALTER TABLE items ADD COLUMN pipeline_version INTEGER DEFAULT 1")
+    except Exception:
+        pass
+    bg2._ensure(store)
+    now = time.time()
+    store.execute(
+        "INSERT INTO items (id,title,type,status,pipeline_version,created_at,updated_at) "
+        "VALUES (?,?,?,?,?,?,?)",
+        ("itm_red", "ISS", "video", "active", 2, now, now))
+    store.execute(
+        "INSERT INTO shots (id,item_id,index_num,shot_type,narration,visual_prompt,"
+        "status,board_status,claimed_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        ("sh_red", "itm_red", 1, "wide", "n", "p", "active", "generated", None, now, now))
+
+    store.execute(
+        "INSERT INTO todo_videos (id,item_id,seq_num,video_asset_id,duration_sec,"
+        "covered_shot_indexes,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+        ("v_red", "itm_red", 1, "a1", 3.0, "[1]", now, now))
+    row = {"task_id": "bgt_red", "item_id": "itm_red", "artifact_kind": "clip",
+           "artifact_seq": 1, "final_verdict": "fail"}
+    bg2._reject_clip(store, row)
+
+    shot = store.query_one("SELECT board_status, red_open FROM shots WHERE id='sh_red'")
+    assert shot["board_status"] == "red"
+    assert int(shot["red_open"]) == 1
+
+
+def test_red_shot_with_holder_keeps_owner_priority(store):
+    """Còn người giữ claim thì vẫn ưu tiên chủ shot, không mở ào cho mọi người."""
+    from backend.app import service_blind_gate as bg2
+
+    try:
+        store.execute("ALTER TABLE items ADD COLUMN pipeline_version INTEGER DEFAULT 1")
+    except Exception:
+        pass
+    bg2._ensure(store)
+    now = time.time()
+    store.execute(
+        "INSERT INTO items (id,title,type,status,pipeline_version,created_at,updated_at) "
+        "VALUES (?,?,?,?,?,?,?)",
+        ("itm_red2", "ISS", "video", "active", 2, now, now))
+    store.execute(
+        "INSERT INTO shots (id,item_id,index_num,shot_type,narration,visual_prompt,"
+        "status,board_status,claimed_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        ("sh_red2", "itm_red2", 1, "wide", "n", "p", "active", "generated", "muse-01", now, now))
+
+    store.execute(
+        "INSERT INTO todo_videos (id,item_id,seq_num,video_asset_id,duration_sec,"
+        "covered_shot_indexes,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+        ("v_red2", "itm_red2", 1, "a1", 3.0, "[1]", now, now))
+    row = {"task_id": "bgt_red2", "item_id": "itm_red2", "artifact_kind": "clip",
+           "artifact_seq": 1, "final_verdict": "fail"}
+    bg2._reject_clip(store, row)
+
+    shot = store.query_one("SELECT board_status, red_open FROM shots WHERE id='sh_red2'")
+    assert shot["board_status"] == "red"
+    assert int(shot["red_open"]) == 0
