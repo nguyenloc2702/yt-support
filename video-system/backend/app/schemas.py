@@ -147,6 +147,31 @@ class TodoImageSubmitJson(BaseModel):
 class TodoCollectReferencesRequest(BaseModel):
     count: int = Field(default=15, ge=5, le=25, description="Target number of reference images (10-20)")
     force: bool = Field(default=False, description="Re-harvest even if reference images already exist")
+    query: str | None = Field(
+        default=None, max_length=120,
+        description=(
+            "Chủ thể cần tìm ảnh thật. Bỏ trống thì bộ thu tự suy từ lời bình — "
+            "cách đó đã mang về một chiếc Su-25 cho job ISS. Video một chủ thể "
+            "thì phải khai: \"International Space Station exterior modules\"."
+        ),
+    )
+
+
+class TodoImageMetaUpdate(BaseModel):
+    note: str | None = Field(
+        default=None, max_length=1000,
+        description=(
+            "Mô tả HÌNH KHỐI của vật thật trong ảnh, ngăn bằng ';'. Đây là "
+            "nguồn duy nhất sinh ra `must_show` — thang chấm mà judge buộc phải "
+            "thấy trong artefact. Gửi chuỗi rỗng để xoá mô tả."
+        ),
+    )
+    covered_shot_indexes: list[int] | None = Field(
+        default=None, description="Ảnh này là căn cứ cho những shot nào."
+    )
+    shot_index: int | None = Field(
+        default=None, description="Shot neo của ảnh (mặc định lấy đầu covered_shot_indexes)."
+    )
 
 
 class TodoImportPackageCreate(BaseModel):

@@ -524,14 +524,25 @@ def collect_references_for_shots(
     target_count: int | None = None,
     deadline_sec: float = 900,
     engines: list[str] | tuple[str, ...] | None = None,
+    query: str | None = None,
 ) -> dict[str, Any]:
     """Collect real, licensed reference photos for groups of shots.
 
     Returns ``{"refs": [...], "misses": [...], "stats": {...}}``.  There is no
     synthetic fallback: groups with no usable photo are reported in ``misses``.
+
+    ``query`` ghi đè câu tìm của MỌI group. Video một chủ thể (trạm không gian,
+    một con tàu) mà để máy tự suy câu tìm từ lời bình thì nó ghép những chữ
+    viết hoa rời rạc — "Five Air Russian Twenty-five" — và mang về đúng một
+    chiếc Su-25 cho job ISS. Chủ thể là việc của người viết, không phải của
+    bộ tách từ.
     """
     out_dir = Path(out_dir)
     groups = build_groups(shots)
+    forced_query = re.sub(r"\s+", " ", str(query or "")).strip()[:120]
+    if forced_query:
+        for group in groups:
+            group["query"] = forced_query
     selected_engines = _normalise_engines(engines)
     if target_count is None:
         target_count = max(len(groups) * REFS_PER_GROUP, 1)
@@ -552,14 +563,25 @@ def collect_references_for_shots(
 
     deadline = time.monotonic() + max(float(deadline_sec), 0.0)
     seq = 1
+    # Khi mọi group dùng CHUNG một câu tìm, group sau mà search lại đúng chuỗi
+    # đó thì nhận lại đúng 6 ứng viên cũ, tất cả đều `rejected_dup` theo phash
+    # — group 2 trở đi không có ảnh nào, dù chủ thể hoàn toàn đúng. Nên search
+    # một lần rồi chia dần: giữ con trỏ theo (engine, query).
+    search_cache: dict[tuple[str, str], dict[str, Any]] = {}
+    # Nhiều group CÙNG một câu tìm — hoặc vì job khai `query` chung, hoặc vì
+    # máy suy ra trùng. Cả hai đều phải chia pool, không được để group đầu ăn hết.
+    shared_queries = len({g["query"] for g in groups}) < len(groups)
+    # Câu tìm chung cần nhiều ứng viên hơn 6 mới đủ chia cho các group.
+    search_limit = 6 if not shared_queries else max(6, min(30, len(groups) * REFS_PER_GROUP + 6))
 
-    for group in groups:
+    for group_pos, group in enumerate(groups):
         if time.monotonic() >= deadline or len(refs) >= target_count:
             break
 
         group_refs = 0
+        take_cap = REFS_PER_GROUP
         for engine in selected_engines:
-            if group_refs >= REFS_PER_GROUP or len(refs) >= target_count:
+            if group_refs >= take_cap or len(refs) >= target_count:
                 break
             state = breaker[engine]
             if state["tripped"]:
@@ -567,22 +589,40 @@ def collect_references_for_shots(
             if time.monotonic() >= deadline:
                 break
 
-            try:
-                candidates = search_source(
-                    engine, group["query"], limit=6, timeout=REQUEST_TIMEOUT
-                )
-            except Exception as exc:
-                state["failures"] += 1
-                logger.debug("Source %s failed (%d/%d): %s", engine, state["failures"], CIRCUIT_BREAKER_THRESHOLD, exc)
-                if state["failures"] >= CIRCUIT_BREAKER_THRESHOLD:
-                    state["tripped"] = True
-                continue
-            state["failures"] = 0
+            key = (engine, group["query"])
+            cached = search_cache.get(key)
+            if cached is None:
+                try:
+                    found = search_source(
+                        engine, group["query"], limit=search_limit, timeout=REQUEST_TIMEOUT
+                    )
+                except Exception as exc:
+                    state["failures"] += 1
+                    logger.debug("Source %s failed (%d/%d): %s", engine, state["failures"], CIRCUIT_BREAKER_THRESHOLD, exc)
+                    if state["failures"] >= CIRCUIT_BREAKER_THRESHOLD:
+                        state["tripped"] = True
+                    continue
+                state["failures"] = 0
+                cached = {"items": list(found or []), "cursor": 0}
+                search_cache[key] = cached
+            start = int(cached["cursor"])
+            candidates = cached["items"][start:]
+            # Chia đều chứ không "ai trước no trước": một câu tìm chung với 6
+            # ứng viên mà group đầu lấy hết 4 thì các group sau chỉ còn 2 — và
+            # group thứ ba trở đi không có ảnh nào dù kho ảnh đúng chủ thể.
+            if shared_queries and len(groups) > 1:
+                groups_left = max(1, len(groups) - group_pos)
+                pool_left = max(0, len(cached["items"]) - start)
+                take_cap = max(1, min(REFS_PER_GROUP, pool_left // groups_left))
+            consumed = 0
 
-            for candidate in candidates or []:
-                if group_refs >= REFS_PER_GROUP or len(refs) >= target_count:
+            for candidate in candidates:
+                consumed += 1
+                if group_refs >= take_cap or len(refs) >= target_count:
+                    consumed -= 1
                     break
                 if time.monotonic() >= deadline:
+                    consumed -= 1
                     break
 
                 license_text = str(candidate.get("license") or "").strip()
@@ -647,6 +687,8 @@ def collect_references_for_shots(
                 stats["sources"][engine] = stats["sources"].get(engine, 0) + 1
                 group_refs += 1
                 seq += 1
+
+            cached["cursor"] = start + consumed
 
         if group_refs == 0:
             misses.append(

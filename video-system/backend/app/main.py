@@ -76,6 +76,7 @@ from .schemas import (AudioRegenerateRequest, BatchCreate, BgmTrackSubmitJson,
                       ShotCheckUpdate, ShotImport, SyncGdriveRequest,
                       TodoCollectReferencesRequest, TodoFromScriptCreate,
                       TodoFromYoutubeCreate, TodoImageSubmitJson,
+                      TodoImageMetaUpdate,
                       ShortClipSubmitJson, TodoImportPackageCreate, TodoVideoSubmitJson,
                       WebLoginRequest, WebhookRegister,
                       YouTubePublishRequest, YouTubeVideoPatchRequest)
@@ -1053,8 +1054,10 @@ def collect_todo_references(
     auth.require(request, "ingest")
     count = body.count if body else 15
     force = body.force if body else False
+    query = body.query if body else None
     try:
-        return todos.collect_script_references(item_id=item_id, count=count, force=force)
+        return todos.collect_script_references(
+            item_id=item_id, count=count, force=force, query=query)
     except KeyError:
         raise HTTPException(404, "todo item not found")
     except Exception as e:
@@ -1349,6 +1352,39 @@ def get_todo_image_file(
         filename=f"{item_id}_{kind}_{seq_num:04d}{suf}",
         content_disposition_type="attachment" if download else "inline",
     )
+
+
+@app.patch("/api/v1/todos/{item_id}/images/{seq_num}")
+def update_todo_image_meta(
+    item_id: str,
+    seq_num: int,
+    body: TodoImageMetaUpdate,
+    kind: str = "reference",
+    request: Request = None,
+):
+    """Viết lại mô tả hình khối / phạm vi shot của một ảnh ĐÃ nộp.
+
+    `note` là nguồn duy nhất sinh `must_show`. Bộ thu ảnh chỉ biết tiêu đề kết
+    quả tìm kiếm nên ghi `[unverified] <tiêu đề>`; không có đường sửa thì cách
+    duy nhất để sửa một mệnh đề là xoá ảnh rồi thu lại. Đổi note làm thang
+    chấm đổi, nên mọi task chấm đang mở của các shot liên quan bị void.
+    """
+    auth.require(request, "ingest")
+    uploader, _ = auth.identity_for(request)
+    try:
+        return todos.update_image_meta(
+            item_id,
+            seq_num,
+            kind=kind,
+            note=body.note,
+            covered_shot_indexes=body.covered_shot_indexes,
+            shot_index=body.shot_index,
+            actor=uploader or "api",
+        )
+    except KeyError as e:
+        raise HTTPException(404, str(e).strip("'\"") or "image not found")
+    except ValueError as e:
+        raise HTTPException(422, str(e))
 
 
 @app.delete("/api/v1/todos/{item_id}/images/{seq_num}")

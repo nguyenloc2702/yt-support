@@ -29,6 +29,49 @@ from typing import Any
 logger = logging.getLogger("service_todos")
 
 
+def _artifact_shot_set(store, item_id: str, kind: str, seq: int) -> set[int]:
+    """Tập shot mà một artefact thực sự chạm tới.
+
+    `contract.shot_index_for_artifact` trả MỘT shot (với clip là shot đầu của
+    `covered_shot_indexes`). Đủ cho việc chấm, nhưng không đủ cho việc huỷ
+    phiếu: một clip phủ shot 1–5 vẫn đang giữ phiếu cho shot 3 dù hàm kia trả 1.
+    """
+    from . import service_contract as contract
+
+    if kind == "reference":
+        # `shot_index_for_artifact` không biết `kind='reference'` (nó phục vụ
+        # artefact được chấm), nên đọc thẳng hàng ảnh: ảnh phủ shot nào là do
+        # `covered_shot_indexes` khai, cộng shot neo.
+        row = store.query_one(
+            "SELECT shot_index, covered_shot_indexes FROM todo_images "
+            "WHERE item_id=? AND kind='reference' AND seq_num=?",
+            (item_id, int(seq)))
+        if not row:
+            return set()
+        try:
+            cov = {int(x) for x in json.loads(row.get("covered_shot_indexes") or "[]")}
+        except (TypeError, ValueError):
+            cov = set()
+        if row.get("shot_index") is not None:
+            cov.add(int(row["shot_index"]))
+        return cov
+    if kind == "clip":
+        row = store.query_one(
+            "SELECT covered_shot_indexes FROM todo_videos "
+            "WHERE item_id=? AND seq_num=?", (item_id, int(seq)))
+        if row:
+            try:
+                cov = {int(x) for x in json.loads(row.get("covered_shot_indexes") or "[]")}
+            except (TypeError, ValueError):
+                cov = set()
+            if cov:
+                return cov
+        return {int(seq)}
+    si = contract.shot_index_for_artifact(store, item_id, kind, int(seq))
+    return {int(si)} if si is not None else set()
+
+
+
 def _callout_payload(shot: dict[str, Any]) -> tuple[str | None, str | None]:
     """`(callout_spec_json, word_timings_json)` cho một shot ĐÃ có audio.
 
@@ -1926,6 +1969,119 @@ class TodoService:
         )
         return {"item_id": item_id, "deleted_seq_num": int(seq_num), "kind": kind}
 
+    def update_image_meta(
+        self,
+        item_id: str,
+        seq_num: int,
+        kind: str = "reference",
+        note: str | None = None,
+        covered_shot_indexes: list[int] | None = None,
+        shot_index: int | None = None,
+        actor: str = "api",
+    ) -> dict[str, Any]:
+        """Viết lại MÔ TẢ HÌNH KHỐI của một ảnh đã nộp, không nộp lại bytes.
+
+        `todo_images.note` là nguồn duy nhất sinh ra `must_show` — thang chấm
+        mà judge bắt buộc phải thấy. Bộ thu ảnh chỉ biết tiêu đề kết quả tìm
+        kiếm, nên nó ghi `[unverified] <tiêu đề>`: đúng chủ thể nhưng không
+        phải mô tả vật thật. Không có đường sửa note thì cách duy nhất để sửa
+        một mệnh đề sai là XOÁ ảnh rồi thu lại — tức là tự bắn vào chân mình,
+        vì ảnh đúng chủ thể rồi mà mô tả thì chưa.
+
+        Đổi note là đổi thang chấm. Task đang mở của các shot liên quan phải bị
+        VOID, nếu không `_auto_gate_keyframe` thấy artefact không đổi bytes,
+        dùng lại task cũ, và judge chấm theo `must_show` cũ — cổng xanh bằng
+        một thang chấm không còn đúng.
+        """
+        item = self.items.get(item_id)
+        if not item or item["status"] == "deleted":
+            raise KeyError(item_id)
+        row = self.store.query_one(
+            "SELECT * FROM todo_images WHERE item_id=? AND kind=? AND seq_num=?",
+            (item_id, kind, int(seq_num)),
+        )
+        if not row:
+            raise KeyError(f"image {kind} #{seq_num} not found")
+
+        before_shots = _artifact_shot_set(self.store, item_id, kind, int(seq_num))
+
+        sets: list[str] = []
+        params: list[Any] = []
+        if note is not None:
+            cleaned = " ".join(str(note).split())
+            if len(cleaned) > 1000:
+                raise ValueError("note quá dài (tối đa 1000 ký tự)")
+            sets.append("note=?")
+            params.append(cleaned or None)
+        if covered_shot_indexes is not None:
+            cov = sorted({int(x) for x in covered_shot_indexes})
+            if not cov:
+                raise ValueError("covered_shot_indexes rỗng")
+            sets.append("covered_shot_indexes=?")
+            params.append(json.dumps(cov))
+            if shot_index is None:
+                sets.append("shot_index=?")
+                params.append(cov[0])
+        if shot_index is not None:
+            sets.append("shot_index=?")
+            params.append(int(shot_index))
+        if not sets:
+            raise ValueError("không có trường nào để cập nhật")
+
+        sets.append("updated_at=?")
+        params.append(now())
+        params.extend([item_id, kind, int(seq_num)])
+        self.store.execute(
+            f"UPDATE todo_images SET {', '.join(sets)} "
+            "WHERE item_id=? AND kind=? AND seq_num=?",
+            tuple(params),
+        )
+
+        after_shots = _artifact_shot_set(self.store, item_id, kind, int(seq_num))
+        voided = self._void_open_gate_tasks(item_id, before_shots | after_shots)
+
+        self.items.event(
+            item_id, None, "todo.image_meta_updated", actor,
+            {
+                "kind": kind,
+                "seq_num": int(seq_num),
+                "note": note,
+                "covered_shot_indexes": covered_shot_indexes,
+                "voided_gate_tasks": voided,
+            },
+        )
+        fresh = self.store.query_one(
+            "SELECT * FROM todo_images WHERE item_id=? AND kind=? AND seq_num=?",
+            (item_id, kind, int(seq_num)),
+        )
+        return {"item_id": item_id, "image": fresh, "voided_gate_tasks": voided}
+
+    def _void_open_gate_tasks(self, item_id: str, shot_indexes: set[int]) -> int:
+        """Huỷ task chấm đang mở của những shot vừa đổi thang chấm."""
+        if not shot_indexes:
+            return 0
+        if not self.store.query_one(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='blind_gate_tasks'"
+        ):
+            return 0
+        voided = 0
+        rows = self.store.query(
+            "SELECT task_id, artifact_kind, artifact_seq FROM blind_gate_tasks "
+            "WHERE item_id=? AND status='open'",
+            (item_id,),
+        )
+        for t in rows:
+            shots = _artifact_shot_set(
+                self.store, item_id, t["artifact_kind"], int(t["artifact_seq"]))
+            if not shots & {int(s) for s in shot_indexes}:
+                continue
+            self.store.execute(
+                "UPDATE blind_gate_tasks SET status='void' WHERE task_id=? "
+                "AND status='open'", (t["task_id"],))
+            voided += 1
+        return voided
+
     def get_uploaded_image_path(
         self, item_id: str, seq_num: int, kind: str = "keyframe"
     ) -> Path:
@@ -1951,12 +2107,17 @@ class TodoService:
         count: int = 15,
         force: bool = False,
         actor: str = "reference_collector",
+        query: str | None = None,
     ) -> dict[str, Any]:
         """Harvest authentic reference photos across the script and attach to TODO.
 
         Gate `VIDEO_REFERENCE_COLLECT_ENABLED` (mặc định bật). Tắt được vì bộ thu
         gọi mạng thật: chạy trong test hay trong request đồng bộ mà không tắt thì
         một job 385 shot có thể giữ request rất lâu.
+
+        `query` là chủ thể cần tìm. Bỏ trống thì bộ thu tự suy từ lời bình —
+        cách đó đã mang về một chiếc Su-25 cho job ISS, vì nó chỉ ghép những
+        chữ viết hoa rời rạc trong câu kể.
         """
         if (os.environ.get("VIDEO_REFERENCE_COLLECT_ENABLED", "1").strip().lower()
                 in {"0", "false", "no", "off"}):
@@ -1993,6 +2154,7 @@ class TodoService:
         ]
 
         from .pipeline_en.reference_image_collector import collect_references_for_shots
+        from .service_contract import UNVERIFIED_PREFIX
 
         refs_dir = data_dir() / "objects" / item_id / "images"
         # Collector mới trả dict {refs, misses, stats} — trước đây trả list.
@@ -2008,6 +2170,7 @@ class TodoService:
             out_dir=refs_dir,
             target_count=count,
             deadline_sec=deadline,
+            query=query,
         )
         if isinstance(collected, dict):
             refs_list = collected.get("refs") or []
@@ -2023,7 +2186,11 @@ class TodoService:
             f_path = Path(ref["file_path"])
             src_engine = ref.get("source_engine", "web")
             src_title = ref.get("source_title") or name
-            note = f"Reference image for shot #{shot_idx}: {src_title} (via {src_engine})"
+            # Tiêu đề tìm kiếm KHÔNG phải mô tả hình khối. Đánh dấu
+            # `[unverified]` để `service_contract._split_facts` loại nó khỏi
+            # `must_show`; người viết phải PATCH lại note thành mô tả vật thật
+            # rồi mới dựng lệnh gen. Giữ tiêu đề làm gợi ý, không làm sự thật.
+            note = f"{UNVERIFIED_PREFIX} {src_title} (via {src_engine})"
 
             self.submit_image(
                 item_id=item_id,

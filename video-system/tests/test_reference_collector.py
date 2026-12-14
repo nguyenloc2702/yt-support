@@ -109,14 +109,17 @@ def test_build_groups_never_crosses_shot_type_change():
 def test_group_refs_are_attached_to_every_shot_index(tmp_path: Path, monkeypatch):
     shots = _shots(12)
     blobs: dict[str, bytes] = {}
-    counter = {"n": 0}
-
-    def fake_search(engine, query, *, limit=6, timeout=12.0):
-        n = counter["n"]
-        counter["n"] += 1
+    # Ba shot/group → ba group. Kết quả tìm kiếm THẬT trả về cùng một danh sách
+    # cho cùng một câu hỏi, nên pool ở đây cố định; bộ thu chia pool cho các
+    # group (1 ảnh/group với pool 3) chứ không cho group đầu ăn hết.
+    pool = []
+    for n in range(3):
         url = f"mem://g{n}.png"
         blobs[url] = _image_bytes(1280, 720, seed=n + 1)
-        return [_candidate(url)]
+        pool.append(_candidate(url))
+
+    def fake_search(engine, query, *, limit=6, timeout=12.0):
+        return list(pool)
 
     monkeypatch.setattr(ref_mod, "search_source", fake_search)
     monkeypatch.setattr(ref_mod, "_fetch_bytes", lambda url, timeout=12.0: blobs[url])

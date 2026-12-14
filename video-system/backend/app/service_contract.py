@@ -303,15 +303,28 @@ def references_for_shot(store, item_id: str, shot_index: int) -> list[dict[str, 
     return out
 
 
+UNVERIFIED_PREFIX = "[unverified]"
+
+
 def _split_facts(note: str) -> list[str]:
     """Tách mô tả vật thật thành mệnh đề đo được.
 
     Ghi chú của người thu thập ảnh thường là một câu dài ngăn bằng ';' và ','.
     Tách ở ';' và '.' trước; mệnh đề nào còn quá dài thì tách tiếp ở ', ' —
     nếu không, cả mô tả thành MỘT "fact" và judge không có gì để đối chiếu.
+
+    Ghi chú mở đầu bằng ``[unverified]`` là TIÊU ĐỀ KẾT QUẢ TÌM KIẾM, không
+    phải mô tả hình khối. Bộ thu ảnh tự viết nó, và nếu để nguyên thì
+    "Five Air Russian Twenty-five (via wikimedia)" trở thành một mệnh đề mà
+    judge bắt buộc phải thấy — lệnh gen không bao giờ nhắc tới nó, nên shot
+    vướng `no_fact_in_command` và KHÔNG có task chấm nào được tạo (im lặng).
+    Tiêu đề vẫn giữ lại làm gợi ý cho người viết note, nhưng không tính là sự
+    thật.
     """
     text = _norm(note)
     if not text:
+        return []
+    if text.lower().startswith(UNVERIFIED_PREFIX):
         return []
     chunks: list[str] = []
     # ':' tách NHÃN BỐI CẢNH khỏi phần hình khối: "Crew Dragon docked at ISS:
@@ -646,7 +659,10 @@ def build(store, item_id: str, shot_index: int,
         if refs and not usable:
             add("no_facts",
                 f"Shot có {len(refs)} ảnh thật nhưng chưa ghi mô tả vật thật "
-                "(note) — judge không có căn cứ chấm fidelity.")
+                "(note) — judge không có căn cứ chấm fidelity. Ảnh vừa thu về "
+                f"mang note `{UNVERIFIED_PREFIX} <tiêu đề tìm kiếm>`: viết lại "
+                "note thành mô tả HÌNH KHỐI (PATCH /todos/{id}/images/{seq}), "
+                "rồi mới dựng lệnh gen.")
 
     # Mệnh đề bị lệnh bỏ qua: không chặn, nhưng phải thấy được. Đây là chất
     # lượng lệnh, không phải lỗi khớp nối.
