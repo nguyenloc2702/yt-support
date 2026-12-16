@@ -115,8 +115,16 @@ Chỉ thấy narration + `must_show` / `must_not_show` + ảnh. Không thấy pr
 - `total` dưới ngưỡng → **BẮT BUỘC** gửi `fix_instruction`: lỗi cụ thể ở đâu + sửa thế nào.
   Không có câu này thì lượt gen sau lặp đúng lỗi đó.
 - Không tự chấm bài mình làm/upload → `403 self_judge_forbidden`.
+- **Pipeline v2 chỉ có một cổng là `blind_gate`.** Không gửi `shot_review` kiểu cũ
+  (`POST /todos/{item}/shots/{idx}/reviews`) để chấm clip: server vẫn ghi phiếu
+  nhưng **không đổi trạng thái shot** — xanh/đỏ chỉ do cổng mù quyết định.
+  (Ngoại lệ duy nhất: phiếu fail trên clip hiện tại dùng làm `addresses_review_id`
+  khi upload lại clip cho shot đỏ.)
+- `hard_fail` cần **≥ 2 phiếu** mới loại artefact; phiếu lẻ bị bỏ khỏi phép
+  trung bình. Cứ chấm đúng những gì mình thấy, đừng ngại bị một phiếu khác kéo.
 
-> Ngưỡng: **trung bình 3 giám khảo ≥ 92** (thumbnail ≥ 90), hard-fail = 0.
+> Ngưỡng: **trung bình ≥ 92** (thumbnail ≥ 90), hard-fail = 0. Thường đủ 3 phiếu;
+> task quá 10 phút mà mới có 2 phiếu thì server chốt luôn bằng 2 phiếu đó.
 > Chấm đúng thực tế, **không nới điểm cho đạt**. Điểm dưới ngưỡng hoặc
 > `hard_fail=true` mà thiếu `fix_instruction` (>= 25 ký tự) → server trả
 > `422 fix_instruction_required`; lượt gen sau không có gì để sửa là lỗi của bạn.
