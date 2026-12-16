@@ -1488,6 +1488,12 @@ def settle_stale_open_tasks(
         final = round(sum(totals) / len(totals))
         need_score = int(row.get("threshold") or PASS_THRESHOLD)
         verdict = "pass" if final >= need_score else "fail"
+        # 1 phiếu không bao giờ đủ chốt PASS: quorum fallback chỉ để gỡ kẹt
+        # (đóng fail khi hết judge), không phải cửa sau cho artefact chỉ có
+        # một người chấm. Sự cố itm_19f110182664: KF3 94 / KF4 93 / KF5 92,93 /
+        # clip 3 94 đều pass bằng 1 phiếu duy nhất.
+        if len(scores) < 2 and verdict == "pass":
+            continue
         status = "passed" if verdict == "pass" else "failed"
         ok = store.cas_update(
             "UPDATE blind_gate_tasks SET status=?, final_score=?, final_verdict=? "
@@ -1733,6 +1739,7 @@ def latest_failed_feedback(
             }
 
     critiques: list[dict[str, Any]] = []
+    minor_notes: list[dict[str, Any]] = []
     weak_dimensions: list[dict[str, Any]] = []
     threshold = PASS_THRESHOLD
     if task:
@@ -1768,6 +1775,17 @@ def latest_failed_feedback(
                         "ratio": round(ratio, 2),
                     })
             weak_dimensions.sort(key=lambda d: d["ratio"])
+        # Góp ý của phiếu ĐẠT (total >= ngưỡng, không hard_fail) trước đây bị
+        # bỏ: hàm chỉ trả phiếu dưới chuẩn, nên các góp ý nhỏ ("đừng để mặt
+        # cười", "giữ tay bám ray lâu hơn") không bao giờ tới lượt gen sau.
+        # Trả riêng ở `minor_notes` để muse thấy mà không làm nhiễu critiques.
+        for s in scores:
+            if (int(s["hard_fail"]) == 0 and int(s["total"]) >= threshold
+                    and (s.get("fix_instruction") or "").strip()):
+                minor_notes.append({
+                    "total": int(s["total"]),
+                    "fix_instruction": s.get("fix_instruction"),
+                })
 
     if not critiques and not kf_reject:
         return None
@@ -1779,6 +1797,7 @@ def latest_failed_feedback(
         "threshold": threshold,
         "weak_dimensions": weak_dimensions,
         "critiques": critiques,
+        "minor_notes": minor_notes,
         "keyframe_review_reject": kf_reject,
     }
 

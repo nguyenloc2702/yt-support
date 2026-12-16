@@ -565,6 +565,29 @@ class BoardService:
                 self.store, shot["item_id"], shot["index_num"], artifact_kind="keyframe"
             )
         shot_refs = self._references_for_shot(shot["item_id"], shot["index_num"])
+        # Clip phải TIẾP NỐI keyframe đã duyệt. Payload trước đây chỉ có
+        # visual_prompt + references, không có URL keyframe hiện tại — muse gen
+        # clip theo prompt/trí nhớ nên lệch bố cục (sự cố clip 10 shot 2
+        # itm_19f110182664: keyframe panel nghiêng, clip ra panel vuông chính
+        # diện + bịa số 0-60/PSI → hard_fail continuity). Trả kèm ảnh keyframe
+        # để lần gen sau bám đúng khung hình.
+        keyframe_block = None
+        if shot.get("keyframe_asset_id"):
+            kf_row = self.store.query_one(
+                "SELECT seq_num, filename, sha256 FROM todo_images "
+                "WHERE item_id=? AND kind='keyframe' "
+                "AND (image_asset_id=? OR shot_index=?) "
+                "ORDER BY CASE WHEN image_asset_id=? THEN 0 ELSE 1 END, seq_num DESC LIMIT 1",
+                (shot["item_id"], shot["keyframe_asset_id"], shot["index_num"],
+                 shot["keyframe_asset_id"]),
+            )
+            if kf_row:
+                keyframe_block = {
+                    "seq_num": int(kf_row["seq_num"]),
+                    "url": (f"/api/v1/todos/{shot['item_id']}/images/"
+                            f"{int(kf_row['seq_num'])}/file?kind=keyframe"),
+                    "sha256": kf_row.get("sha256"),
+                }
         # Hợp đồng: lệnh gen này có tự nhất quán không (style block, câu không
         # cụt, mệnh đề ảnh thật có được nêu). Muse thấy trước khi vẽ, không phải
         # sau khi bị 422.
@@ -614,6 +637,14 @@ class BoardService:
             # phải kèm `reference_ids` = seq_num đã dùng, nếu không bị 422.
             "references": shot_refs,
             "reference_required": bool(shot_refs),
+            "keyframe": keyframe_block,
+            "keyframe_instruction": (
+                "Clip PHẢI TIẾP NỐI keyframe trong `keyframe.url`: mở ảnh, giữ "
+                "nguyên bố cục, hướng panel, vị trí gauge/đèn, ánh sáng, chất "
+                "liệu; chỉ thêm chuyển động. Không vẽ lại bố cục khác, không "
+                "bịa số/chữ lên vật thể (on_screen_text để lớp overlay lo)."
+                if keyframe_block else None
+            ),
             "contract": {
                 "version": ct["version"],
                 "valid": ct["valid"],
@@ -2088,6 +2119,15 @@ class BoardService:
                 new_status = "green"
             else:
                 new_status = "generated"
+            # Clip đã PASS ở Blind Gate v3 thì board_status='green' (pipeline v2
+            # lấy cổng làm cổng duy nhất). Một phiếu shot_review lẻ KHÔNG được
+            # hạ shot đang xanh về 'generated': v2 không dispatch việc review
+            # (mode=review trả no_review_work) nên không bao giờ có phiếu thứ
+            # hai, và shot kẹt vĩnh viễn (sự cố itm_19f110182664 shot 3,
+            # 2026-12-17: clip 3 đã pass cổng 94, 1 phiếu review pass hạ về
+            # 'generated', dispatcher coi như chờ cổng và bỏ quên).
+            if new_status == "generated" and shot.get("board_status") == "green":
+                new_status = "green"
             conn.execute(
                 "UPDATE shots SET board_status=?, red_open=0, updated_at=? WHERE id=?",
                 (new_status, t, shot["id"]),

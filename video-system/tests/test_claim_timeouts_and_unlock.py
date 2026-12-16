@@ -188,7 +188,9 @@ def test_blind_gate_excludes_keyframe_author_when_generator_null_and_settles_sin
         })
     assert err.value.code == "self_judge_forbidden"
 
-    # muse-01 (duy nhat 1 judge hop le online) cham pass va task da gia > 30m -> tu chot voi 1 phieu
+    # muse-01 (duy nhat 1 judge hop le online) cham pass va task da gia > 30m:
+    # 1 phieu KHONG du chot PASS — quorum fallback chi gỡ kẹt bằng fail, task
+    # phải ở lại 'open' chờ thêm judge (sự cố pass 1 phiếu ở itm_19f110182664).
     bg.submit_score(store_fixture, tid, "muse-01", {
         "fidelity": 24, "specificity": 19, "continuity": 19, "readability": 15, "craft": 15,
         "evidence": "station verified clearly",
@@ -198,14 +200,15 @@ def test_blind_gate_excludes_keyframe_author_when_generator_null_and_settles_sin
     store_fixture.execute("INSERT OR REPLACE INTO muse_presence VALUES ('muse-05','idle',NULL,NULL,NULL,?)", (now_ts,))
     store_fixture.execute("INSERT OR REPLACE INTO muse_presence VALUES ('muse-01','idle',NULL,NULL,NULL,?)", (now_ts,))
     settled = bg.settle_stale_open_tasks(store_fixture)
-    assert settled == 1
-    assert store_fixture.query_one("SELECT status, final_verdict FROM blind_gate_tasks WHERE task_id=?", (tid,))["final_verdict"] == "pass"
-    row = store_fixture.query_one(
-        "SELECT red_open, claimed_by FROM shots WHERE item_id=? AND index_num=1",
-        (job,),
+    assert settled == 0
+    row = store_fixture.query_one("SELECT status, final_verdict FROM blind_gate_tasks WHERE task_id=?", (tid,))
+    assert row["status"] == "open"
+    assert row["final_verdict"] is None
+    shot_row = store_fixture.query_one(
+        "SELECT board_status, red_open, claimed_by FROM shots WHERE item_id=? AND index_num=1",
+        (item_id,),
     )
-    assert row["red_open"] == 1
-    assert row["claimed_by"] == "muse-b"
+    assert shot_row["board_status"] != "green"
 
 
 def test_idle_heartbeat_releases_lingering_claims_and_opens_red(
@@ -263,86 +266,3 @@ def test_silent_muse_presence_timeout_releases_claim_before_lease_expiry(
     assert nxt.get("red_unclaimed") is True
     assert nxt["shot"]["index_num"] == 1
 
-
-def test_keyframe_review_checks_keyframe_uploaded_by_not_old_clip_uploader(
-    client, muses, store_fixture, make_item_fn, import_payload_factory, wav_file, ingest
-):
-    from backend.app import service_keyframe as kf_gate
-
-    item_id = make_item_fn("kf-author-split")
-    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
-    payload["audio"]["file_path"] = str(wav_file(8.0, name=f"{item_id}.wav"))
-    assert client.post(f"/api/v1/items/{item_id}/shots/import", headers=ingest, json=payload).status_code == 201
-
-    store_fixture.execute(
-        "UPDATE shots SET uploaded_by='muse-a', declared_generator='muse-a', "
-        "keyframe_status='pending_review', keyframe_round=2, keyframe_hash='kfhash77', "
-        "keyframe_uploaded_by='muse-b', keyframe_asset_id='ast_kf77' "
-        "WHERE item_id=? AND index_num=1",
-        (item_id,),
-    )
-    # muse-a (chi upload clip cu, khong ve keyframe) phai duoc phep duyet keyframe cua muse-b!
-    out = kf_gate.submit_review(store_fixture, item_id, 1, "muse-a", {"verdict": "approve"})
-    assert out["shot"]["approvals"] == 1
-
-    # muse-b (nguoi ve keyframe) van bi chan 403 self_review.
-    with pytest.raises(kf_gate.KeyframeGateError) as err:
-        kf_gate.submit_review(store_fixture, item_id, 1, "muse-b", {"verdict": "approve"})
-    assert err.value.code == "self_review"
-
-
-def test_blind_gate_excludes_keyframe_author_when_generator_null_and_settles_single_judge(
-    store_fixture, client, make_item_fn, import_payload_factory, wav_file, ingest
-):
-    from backend.app import service_blind_gate as bg
-
-    item_id = make_item_fn("bg-author-null")
-    payload = import_payload_factory(count=1, duration=8.0, seg=8.0)
-    payload["audio"]["file_path"] = str(wav_file(8.0, name=f"{item_id}.wav"))
-    assert client.post(f"/api/v1/items/{item_id}/shots/import", headers=ingest, json=payload).status_code == 201
-    valid_prompt = (
-        sb._style_block("3d_exploded")
-        + " Wide 16:9 shot of an orbital space station drifting above a sunlit blue Earth horizon "
-        + "with clean solar arrays and crisp structural panels, no text or labels anywhere."
-    )
-    store_fixture.execute(
-        "UPDATE shots SET visual_prompt=?, keyframe_status='pending_review', keyframe_hash='sha_kf_null', "
-        "keyframe_uploaded_by='muse-05', keyframe_asset_id='ast_kf_null' "
-        "WHERE item_id=? AND index_num=1",
-        (valid_prompt, item_id),
-    )
-    store_fixture.execute(
-        "INSERT INTO todo_images (id, item_id, kind, seq_num, shot_index, image_asset_id, sha256) "
-        "VALUES ('timg_n', ?, 'keyframe', 1, 1, 'ast_kf_null', 'sha_kf_null')",
-        (item_id,),
-    )
-    t = bg.create_task(store_fixture, {
-        "item_id": item_id,
-        "artifact_kind": "keyframe",
-        "artifact_seq": 1,
-        "narration": "Test shot.",
-        "must_show": ["station"],
-    }, "auto")
-    tid = t["task_id"]
-
-    # generator=None nhung keyframe_uploaded_by='muse-05' -> muse-05 khong duoc nhan hay tu cham
-    assert bg.next_task(store_fixture, "muse-05")["task"] is None
-    with pytest.raises(bg.GateError) as err:
-        bg.submit_score(store_fixture, tid, "muse-05", {
-            "fidelity": 25, "specificity": 25, "continuity": 20, "readability": 15, "craft": 15,
-            "evidence": "self test blocked",
-        })
-    assert err.value.code == "self_judge_forbidden"
-
-    # muse-01 (duy nhat 1 judge hop le online) cham pass va task da gia > 30m -> tu chot voi 1 phieu
-    bg.submit_score(store_fixture, tid, "muse-01", {
-        "fidelity": 24, "specificity": 19, "continuity": 19, "readability": 15, "craft": 15,
-        "evidence": "station verified clearly",
-    })
-    now_ts = time.time()
-    store_fixture.execute("UPDATE blind_gate_tasks SET created_at=? WHERE task_id=?", (now_ts - 2400, tid))
-    store_fixture.execute("INSERT OR REPLACE INTO muse_presence VALUES ('muse-05','idle',NULL,NULL,NULL,?)", (now_ts,))
-    store_fixture.execute("INSERT OR REPLACE INTO muse_presence VALUES ('muse-01','idle',NULL,NULL,NULL,?)", (now_ts,))
-    settled = bg.settle_stale_open_tasks(store_fixture)
-    assert settled == 1
-    assert store_fixture.query_one("SELECT status, final_verdict FROM blind_gate_tasks WHERE task_id=?", (tid,))["final_verdict"] == "pass"
