@@ -1526,6 +1526,36 @@ def _auto_gate_keyframe(item_id: str, shot_index: int | None,
         return None
 
 
+def _backfill_thumbnail_gate(store, prod_queue) -> None:
+    """Bù task chấm cho thumbnail đã có từ trước khi cổng tồn tại.
+
+    Item v2 có thumbnail nhưng chưa từng có task chấm (hoặc task cũ đã bị
+    void) thì cổng ráp sẽ chặn mà không ai được giao vẽ lại — kẹt im lặng.
+    Tạo task tại đây để `blind_gate.next_task` ngay dưới trả nó trong cùng
+    request. Bỏ qua item v1: job cũ không bị luật mới quay lại chặn.
+    """
+    try:
+        active = prod_queue.active_item(store)
+        if not active:
+            return
+        row = store.query_one("SELECT pipeline_version FROM items WHERE id=?", (active,))
+        if int((row or {}).get("pipeline_version") or 1) < 2:
+            return
+        img = store.query_one(
+            "SELECT seq_num FROM todo_images WHERE item_id=? AND kind='thumbnail' "
+            "ORDER BY seq_num LIMIT 1", (active,))
+        if not img:
+            return
+        has = store.query_one(
+            "SELECT 1 AS ok FROM blind_gate_tasks WHERE item_id=? "
+            "AND artifact_kind='thumbnail' AND status != 'void'", (active,))
+        if has:
+            return
+        _auto_gate_thumbnail(active, int(img["seq_num"]), None)
+    except Exception as exc:  # noqa: BLE001 — không được làm hỏng work/next
+        logger.warning("backfill thumbnail gate failed: %s", exc)
+
+
 def _auto_gate_thumbnail(item_id: str, seq_num: int | None,
                          generator: str | None = None) -> dict | None:
     """Tạo task chấm mù thumbnail (THUMBNAIL_PASS=90) ngay khi thumbnail được nộp.
@@ -3598,6 +3628,7 @@ def get_work_next(request: Request = None):
             }
     # Việc chấm mù được ưu tiên: muse đã gọi work/next là phải thấy task chấm
     # ngay, không cần nhớ endpoint riêng. Không có task thì mới xin việc gen.
+    _backfill_thumbnail_gate(store, prod_queue)
     judge = blind_gate.next_task(store, caller)
     if judge.get("task"):
         return done({

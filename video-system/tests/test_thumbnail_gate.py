@@ -240,3 +240,69 @@ def test_work_next_stops_reissuing_after_three_thumbnail_fails(
         assert body["reason"] != "needs_thumbnail"
     finally:
         q.set_enabled(store_fixture, item_id, False, "test")
+
+
+def test_backfill_creates_gate_for_existing_thumbnail(
+    client, ingest, make_item_fn, store_fixture
+):
+    """Item v2 đã có thumbnail từ trước khi cổng tồn tại: work/next phải tự bù task."""
+    from backend.app import service_production_queue as q
+
+    item_id = make_item_fn("thumb-backfill")
+    store_fixture.execute("UPDATE items SET pipeline_version=1 WHERE id=?", (item_id,))
+    q.set_enabled(store_fixture, item_id, True, "test", force=True)
+    try:
+        # Upload lúc item còn v1 -> không sinh task
+        r = client.post(
+            f"/api/v1/todos/{item_id}/images", headers=ingest,
+            files={"file": ("thumb.png", _png_bytes(), "image/png")},
+            data={"kind": "thumbnail"})
+        assert r.status_code == 201 and not r.json().get("blind_gate")
+        store_fixture.execute("UPDATE items SET pipeline_version=2 WHERE id=?", (item_id,))
+        n0 = store_fixture.query_one(
+            "SELECT COUNT(*) n FROM blind_gate_tasks WHERE item_id=? AND artifact_kind='thumbnail'",
+            (item_id,))["n"]
+        assert n0 == 0
+
+        body = client.get("/api/v1/work/next", headers=ingest).json()
+        assert body["reason"] == "blind_gate"
+        assert body["blind_gate"]["kind"] == "thumbnail"
+        n1 = store_fixture.query_one(
+            "SELECT COUNT(*) n FROM blind_gate_tasks WHERE item_id=? AND artifact_kind='thumbnail'",
+            (item_id,))["n"]
+        assert n1 == 1
+    finally:
+        q.set_enabled(store_fixture, item_id, False, "test")
+
+
+def test_backfill_creates_gate_for_existing_thumbnail(
+    client, ingest, make_item_fn, store_fixture
+):
+    """Item v2 đã có thumbnail từ trước khi cổng tồn tại: work/next phải tự bù task."""
+    from backend.app import service_production_queue as q
+
+    item_id = make_item_fn("thumb-backfill")
+    store_fixture.execute("UPDATE items SET pipeline_version=1 WHERE id=?", (item_id,))
+    q.set_enabled(store_fixture, item_id, True, "test", force=True)
+    try:
+        # Upload lúc item còn v1 -> không sinh task
+        r = client.post(
+            f"/api/v1/todos/{item_id}/images", headers=ingest,
+            files={"file": ("thumb.png", _png_bytes(), "image/png")},
+            data={"kind": "thumbnail"})
+        assert r.status_code == 201 and not r.json().get("blind_gate")
+        store_fixture.execute("UPDATE items SET pipeline_version=2 WHERE id=?", (item_id,))
+        n0 = store_fixture.query_one(
+            "SELECT COUNT(*) n FROM blind_gate_tasks WHERE item_id=? AND artifact_kind='thumbnail'",
+            (item_id,))["n"]
+        assert n0 == 0
+
+        body = client.get("/api/v1/work/next", headers=ingest).json()
+        assert body["reason"] == "blind_gate"
+        assert body["blind_gate"]["kind"] == "thumbnail"
+        n1 = store_fixture.query_one(
+            "SELECT COUNT(*) n FROM blind_gate_tasks WHERE item_id=? AND artifact_kind='thumbnail'",
+            (item_id,))["n"]
+        assert n1 == 1
+    finally:
+        q.set_enabled(store_fixture, item_id, False, "test")
