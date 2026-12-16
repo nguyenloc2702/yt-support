@@ -3222,6 +3222,65 @@ def list_blind_gate_tasks(request: Request = None):
     return {"tasks": blind_gate.list_tasks(store)}
 
 
+@app.get("/api/v1/blind-gate/overrides")
+def get_blind_gate_overrides(days: int = 30, request: Request = None):
+    """Tỉ lệ owner phải chốt tay task cổng — thước đo cổng đang đúng hay sai."""
+    auth.require(request, "manager")
+    return blind_gate.override_stats(store, days=days)
+
+
+@app.get("/api/v1/gate/anchors/next")
+def get_gate_anchors_next(request: Request = None):
+    """Bộ mẫu chuẩn mà muse này chưa chấm (calibration)."""
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    items = blind_gate.next_anchors(store, caller)
+    return {
+        "anchors": [
+            {
+                "anchor_id": a["anchor_id"],
+                "n": a["n"],
+                "artifact_url": f"/api/v1/blind-gate/tasks/{a['task_id']}/artifact",
+                "reference_urls": [
+                    f"/api/v1/blind-gate/tasks/{a['task_id']}/reference/{i}"
+                    for i in range(len(blind_gate._loads(
+                        (store.query_one(
+                            "SELECT reference_ids_json FROM blind_gate_tasks WHERE task_id=?",
+                            (a["task_id"],)) or {}).get("reference_ids_json"))))
+                ],
+                "score_endpoint": f"/api/v1/gate/anchors/{a['anchor_id']}/score",
+                "note": a.get("note"),
+            }
+            for a in items
+        ],
+        "bias": (lambda b: round(b, 2) if b is not None else None)(
+            blind_gate.anchor_bias(store, caller)),
+    }
+
+
+@app.post("/api/v1/gate/anchors/{anchor_id}/score")
+async def post_gate_anchor_score(anchor_id: str, request: Request):
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise ApiError(422, "Invalid JSON payload", "validation_error")
+    if not isinstance(body, dict):
+        raise ApiError(422, "Body phải là JSON object.", "validation_error")
+    try:
+        return blind_gate.submit_anchor_score(store, caller, anchor_id, body)
+    except blind_gate.GateError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.get("/api/v1/gate/anchors/summary")
+def get_gate_anchors_summary(request: Request = None):
+    """Bảng hiệu chỉnh: mỗi muse chấm được mấy mẫu, lệch bao nhiêu điểm."""
+    auth.require(request, "manager")
+    return {"judges": blind_gate.anchor_summary(store)}
+
+
 @app.get("/api/v1/blind-gate/tasks/{task_id}")
 def get_blind_gate_task(task_id: str, request: Request = None):
     auth.require(request, "manager")

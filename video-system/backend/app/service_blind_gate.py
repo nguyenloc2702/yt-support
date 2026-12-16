@@ -736,6 +736,37 @@ CREATE TABLE IF NOT EXISTS blind_gate_scores (
 )
 """
 
+# Bộ mẫu chuẩn (calibration). `score` là điểm chốt của owner (đã review chéo),
+# `task_id` trỏ tới task gốc để dùng lại đúng route tải artefact.
+_DDL_ANCHORS = """
+CREATE TABLE IF NOT EXISTS gate_anchors (
+  anchor_id TEXT PRIMARY KEY,
+  n INTEGER NOT NULL,
+  task_id TEXT NOT NULL,
+  score INTEGER NOT NULL,
+  hard_fail INTEGER NOT NULL DEFAULT 0,
+  note TEXT,
+  created_at REAL NOT NULL
+)
+"""
+
+# Mỗi muse chấm cùng bộ mẫu một lần. Lệch giữa `total` và `anchors.score` chính
+# là độ lệch hệ thống của muse đó; `anchor_bias()` lấy trung bình các lần chấm.
+_DDL_ANCHOR_SCORES = """
+CREATE TABLE IF NOT EXISTS gate_anchor_scores (
+  judge TEXT NOT NULL,
+  anchor_id TEXT NOT NULL,
+  total INTEGER NOT NULL,
+  hard_fail INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL,
+  PRIMARY KEY (judge, anchor_id)
+)
+"""
+
+# Số mẫu tối thiểu một judge phải chấm trước khi hệ thống tin con số lệch của
+# họ. 5 mẫu là mức tối thiểu còn có ý nghĩa thống kê; dưới nữa thì nhiễu.
+ANCHOR_MIN = 5
+
 
 class GateError(Exception):
     def __init__(self, status_code: int, message: str, code: str = "blind_gate_error"):
@@ -768,6 +799,8 @@ def _ensure(store) -> None:
     scols = {r["name"] for r in store.query("PRAGMA table_info(blind_gate_scores)")}
     if "fix_instruction" not in scols:
         store.execute("ALTER TABLE blind_gate_scores ADD COLUMN fix_instruction TEXT")
+    store.execute(_DDL_ANCHORS)
+    store.execute(_DDL_ANCHOR_SCORES)
 
 
 def _loads(value: str | None) -> list[str]:
@@ -1403,15 +1436,139 @@ def _apply_task_outcome(store, row: dict[str, Any], verdict: str) -> None:
             _approve_clip(store, row)
 
 
+def anchor_bias(store, judge: str) -> float | None:
+    """Độ lệch hệ thống của `judge` so với bộ mẫu chuẩn (dương = rộng tay).
+
+    Trả None nếu judge chưa chấm đủ `ANCHOR_MIN` mẫu — chưa đủ tin cậy để hiệu
+    chỉnh. Với 1–2 muse online, đây là thứ duy nhất bù được việc không có đủ
+    ba judge độc lập: muse-01 TB 75 còn muse-04 TB 92, lệch 17 điểm.
+    """
+    try:
+        rows = store.query(
+            "SELECT a.score, s.total, s.hard_fail FROM gate_anchor_scores s "
+            "JOIN gate_anchors a ON a.anchor_id = s.anchor_id WHERE s.judge=?",
+            (judge,),
+        )
+    except Exception:  # noqa: BLE001 — bảng chưa có thì coi như chưa hiệu chỉnh
+        return None
+    if len(rows) < ANCHOR_MIN:
+        return None
+    diffs = [int(r["total"]) - int(r["score"]) for r in rows]
+    return sum(diffs) / len(diffs)
+
+
+def _calibrated_total(store, score_row: dict[str, Any]) -> int:
+    """Điểm của một phiếu sau khi trừ độ lệch hệ thống của judge."""
+    total = int(score_row["total"])
+    if int(score_row["hard_fail"]):
+        return 0
+    bias = anchor_bias(store, str(score_row["judge"]))
+    if bias is None:
+        return total
+    return max(0, min(100, int(round(total - bias))))
+
+
+def next_anchors(store, judge: str) -> list[dict[str, Any]]:
+    """Các mẫu chuẩn judge này chưa chấm."""
+    _ensure(store)
+    rows = store.query(
+        "SELECT a.anchor_id, a.n, a.task_id, a.note FROM gate_anchors a "
+        "WHERE NOT EXISTS (SELECT 1 FROM gate_anchor_scores s "
+        "WHERE s.judge=? AND s.anchor_id=a.anchor_id) ORDER BY a.n", (judge,))
+    return [dict(r) for r in rows]
+
+
+def submit_anchor_score(store, judge: str, anchor_id: str,
+                        body: dict[str, Any]) -> dict[str, Any]:
+    """Judge chấm một mẫu chuẩn. Chỉ lưu điểm — không đụng task/board."""
+    _ensure(store)
+    anchor = store.query_one(
+        "SELECT * FROM gate_anchors WHERE anchor_id=?", (anchor_id,))
+    if not anchor:
+        raise GateError(404, "Không có mẫu chuẩn này", "anchor_not_found")
+    dims: dict[str, int] = {}
+    for key, cap in DIMENSIONS.items():
+        raw = body.get(key)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise GateError(422, f"Thiếu điểm {key}", "invalid_score")
+        value = int(raw)
+        if value < 0 or value > cap:
+            raise GateError(422, f"{key} phải nằm trong 0..{cap}", "invalid_score")
+        dims[key] = value
+    hard_fail = bool(body.get("hard_fail"))
+    total = 0 if hard_fail else sum(dims.values())
+    store.execute(
+        "INSERT INTO gate_anchor_scores (judge,anchor_id,total,hard_fail,created_at) "
+        "VALUES (?,?,?,?,?) ON CONFLICT(judge,anchor_id) DO UPDATE SET "
+        "total=excluded.total, hard_fail=excluded.hard_fail, created_at=excluded.created_at",
+        (judge, anchor_id, total, 1 if hard_fail else 0, time.time()))
+    bias = anchor_bias(store, judge)
+    done = store.query_one(
+        "SELECT COUNT(*) n FROM gate_anchor_scores WHERE judge=?", (judge,))["n"]
+    return {"ok": True, "anchor_id": anchor_id, "total": total,
+            "scored": int(done), "bias": round(bias, 2) if bias is not None else None}
+
+
+def anchor_summary(store) -> list[dict[str, Any]]:
+    """Bảng hiệu chỉnh: mỗi judge chấm được mấy mẫu, lệch bao nhiêu."""
+    _ensure(store)
+    judges = [r["judge"] for r in store.query(
+        "SELECT DISTINCT judge FROM gate_anchor_scores ORDER BY judge")]
+    total_anchors = store.query_one("SELECT COUNT(*) n FROM gate_anchors")["n"]
+    out = []
+    for j in judges:
+        rows = store.query(
+            "SELECT a.score, s.total FROM gate_anchor_scores s "
+            "JOIN gate_anchors a ON a.anchor_id=s.anchor_id WHERE s.judge=?", (j,))
+        bias = anchor_bias(store, j)
+        out.append({
+            "judge": j,
+            "anchors_scored": len(rows),
+            "anchors_total": int(total_anchors),
+            "bias": round(bias, 2) if bias is not None else None,
+            "calibrated": bias is not None,
+        })
+    return out
+
+
+def override_stats(store, days: int = 30) -> dict[str, Any]:
+    """Đếm số lần owner phải chốt tay task cổng (thay vì để judge quyết).
+
+    Tỉ lệ cao = cổng đang sai (hoặc thiếu judge), không phải muse sai.
+    """
+    _ensure(store)
+    days = max(1, min(365, int(days)))
+    cutoff = time.time() - days * 86400
+    try:
+        overrides = store.query_one(
+            "SELECT COUNT(*) n FROM events WHERE type='gate.override' AND at >= ?",
+            (cutoff,))["n"]
+        recent = store.query(
+            "SELECT actor, at, payload_json FROM events WHERE type='gate.override' "
+            "AND at >= ? ORDER BY at DESC LIMIT 20", (cutoff,))
+    except Exception:  # noqa: BLE001 — bảng events có thể chưa có
+        overrides, recent = 0, []
+    closed = store.query_one(
+        "SELECT COUNT(*) n FROM blind_gate_tasks WHERE status IN ('passed','failed') "
+        "AND created_at >= ?", (cutoff,))["n"]
+    return {
+        "days": days,
+        "overrides": int(overrides),
+        "tasks_closed": int(closed),
+        "rate": round(overrides / closed, 3) if closed else 0.0,
+        "recent": [dict(r) for r in recent],
+    }
+
+
 def _recompute(store, task_id: str) -> None:
     row = store.query_one("SELECT * FROM blind_gate_tasks WHERE task_id=?", (task_id,))
     if not row or row["status"] != "open":
         return
     scores = store.query(
-        "SELECT total, hard_fail FROM blind_gate_scores WHERE task_id=?", (task_id,)
+        "SELECT judge, total, hard_fail FROM blind_gate_scores WHERE task_id=?", (task_id,)
     )
     need = int(row["need_judges"])
-    totals = [int(s["total"]) for s in scores]
+    totals = [_calibrated_total(store, s) for s in scores]
     need_score = int(row["threshold"] or PASS_THRESHOLD)
 
     if len(scores) < need:
@@ -1481,12 +1638,13 @@ def settle_stale_open_tasks(
         if len(eligible_online) >= need:
             continue
         scores = store.query(
-            "SELECT total FROM blind_gate_scores WHERE task_id=?", (row["task_id"],)
+            "SELECT judge, total, hard_fail FROM blind_gate_scores WHERE task_id=?",
+            (row["task_id"],)
         )
         min_votes = 1 if len(eligible_online) <= 1 else 2
         if len(scores) < min_votes:
             continue
-        totals = [int(s["total"]) for s in scores]
+        totals = [_calibrated_total(store, s) for s in scores]
         final = round(sum(totals) / len(totals))
         need_score = int(row.get("threshold") or PASS_THRESHOLD)
         verdict = "pass" if final >= need_score else "fail"
@@ -1659,6 +1817,21 @@ def close_task(store, task_id: str, verdict: str, actor: str) -> dict[str, Any]:
         "UPDATE blind_gate_tasks SET status=?, final_score=?, final_verdict=? WHERE task_id=?",
         ("passed" if verdict == "pass" else "failed", final, verdict, task_id),
     )
+    # Ghi lại việc owner chốt tay: đây là thước đo "cổng có đang đúng không".
+    # Tỉ lệ override cao = cổng sai (hoặc thiếu judge), không phải muse sai.
+    try:
+        store.execute(
+            "INSERT INTO events (id,item_id,shot_id,type,actor,payload_json,at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            ("evt_" + uuid.uuid4().hex[:12], row.get("item_id"), None, "gate.override",
+             actor,
+             json.dumps({"task_id": task_id, "verdict": verdict,
+                         "actual_avg": actual_avg, "threshold": need_score,
+                         "prior_status": row.get("status"),
+                         "artifact_kind": row.get("artifact_kind")}),
+             time.time()))
+    except Exception:  # noqa: BLE001 — ghi log không được làm hỏng việc chốt
+        pass
     _apply_task_outcome(store, row, verdict)
     res = result(store, task_id)
     res["closed_by"] = actor
