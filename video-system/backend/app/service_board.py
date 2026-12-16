@@ -2013,6 +2013,14 @@ class BoardService:
         )
         if not shot:
             raise BoardError(404, f"Shot {shot_index} not found.", "shot_not_found")
+        # pv >= 2: phiếu shot_review không được đổi board_status (xem chú thích
+        # ở khối cập nhật trạng thái bên dưới).
+        try:
+            pv_row = self.store.query_one(
+                "SELECT pipeline_version FROM items WHERE id=?", (item_id,))
+            pv = int((pv_row or {}).get("pipeline_version") or 1)
+        except Exception:  # noqa: BLE001 — schema rút gọn ⇒ coi như v1
+            pv = 1
         v_hash = shot.get("video_hash")
         if not v_hash:
             raise BoardError(422, "Shot has no uploaded video to review.", "no_video")
@@ -2119,19 +2127,21 @@ class BoardService:
                 new_status = "green"
             else:
                 new_status = "generated"
-            # Clip đã PASS ở Blind Gate v3 thì board_status='green' (pipeline v2
-            # lấy cổng làm cổng duy nhất). Một phiếu shot_review lẻ KHÔNG được
-            # hạ shot đang xanh về 'generated': v2 không dispatch việc review
-            # (mode=review trả no_review_work) nên không bao giờ có phiếu thứ
-            # hai, và shot kẹt vĩnh viễn (sự cố itm_19f110182664 shot 3,
-            # 2026-12-17: clip 3 đã pass cổng 94, 1 phiếu review pass hạ về
-            # 'generated', dispatcher coi như chờ cổng và bỏ quên).
-            if new_status == "generated" and shot.get("board_status") == "green":
-                new_status = "green"
-            conn.execute(
-                "UPDATE shots SET board_status=?, red_open=0, updated_at=? WHERE id=?",
-                (new_status, t, shot["id"]),
-            )
+            # Pipeline v2: cổng mù là cổng DUY NHẤT quyết định board_status.
+            # Phiếu shot_review kiểu cũ chỉ còn giá trị làm "brief" mở khoá
+            # upload lại cho shot đỏ (addresses_review_id) — không được đổi
+            # trạng thái shot. Sự cố 2026-12-17 (itm_19f110182664): shot 4
+            # (clip 7 bị cổng loại 0 điểm, 2 phiếu hard_fail) được 2 phiếu
+            # shot_review pass kéo xanh trở lại; shot 2 (clip 11 trượt cổng 86)
+            # bị 1 phiếu pass đổi 'red' → 'generated' nên dispatcher bỏ qua,
+            # kẹt vĩnh viễn vì không còn task cổng nào mở.
+            if pv < 2:
+                if new_status == "generated" and shot.get("board_status") == "green":
+                    new_status = "green"
+                conn.execute(
+                    "UPDATE shots SET board_status=?, red_open=0, updated_at=? WHERE id=?",
+                    (new_status, t, shot["id"]),
+                )
 
         rv_row = self.store.query_one("SELECT * FROM shot_reviews WHERE id=?", (rv_id,))
         return {

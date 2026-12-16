@@ -124,3 +124,30 @@ def test_payload_carries_keyframe_anchor_for_clip_regen(tmp_path):
     assert payload["keyframe"]["seq_num"] == 1
     assert payload["keyframe"]["url"] == "/api/v1/todos/itm_fix/images/1/file?kind=keyframe"
     assert "TIẾP NỐI" in (payload["keyframe_instruction"] or "")
+
+
+def test_v2_legacy_review_cannot_revive_gate_failed_shot(tmp_path):
+    """Phiếu shot_review kiểu cũ không được đổi board_status ở pipeline v2.
+
+    Sự cố thật 2026-12-17: shot 4 (clip 7 bị cổng loại 0 điểm vì 2 phiếu
+    hard_fail) được 2 phiếu shot_review pass kéo về 'green'; shot 2 (clip 11
+    trượt cổng 86) bị 1 phiếu pass đổi 'red' → 'generated' rồi dispatcher bỏ
+    qua, kẹt vì không còn task cổng nào mở.
+    """
+    store = SQLiteStore(tmp_path / "d.db")
+    _seed(store)
+    store.execute(
+        "UPDATE shots SET board_status='red', red_open=1 WHERE id='shot_fix_1'")
+    board = board_svc.BoardService(store, _Items(store))
+
+    board.submit_review("itm_fix", 1, "muse-b", {
+        "defect_codes": [], "pairing_ok": True, "note": "ok",
+    })
+    row = store.query_one("SELECT board_status FROM shots WHERE id='shot_fix_1'")
+    assert row["board_status"] == "red", "1 phiếu pass không được đổi 'red' → 'generated'"
+
+    board.submit_review("itm_fix", 1, "muse-c", {
+        "defect_codes": [], "pairing_ok": True, "note": "ok",
+    })
+    row = store.query_one("SELECT board_status FROM shots WHERE id='shot_fix_1'")
+    assert row["board_status"] == "red", "2 phiếu pass cũng không được kéo 'green'"
