@@ -44,9 +44,11 @@ DIMENSIONS = {
 
 # Thumbnail dùng đúng 5 ô điểm đó nhưng nghĩa khác — xem THUMBNAIL_RUBRIC.md.
 # Giữ nguyên cột để không phải migrate bảng điểm; chỉ đổi cách đọc.
+# Trần từng ô phải khớp DIMENSIONS (30/20/20/15/15): bản trước ghi 25/25 nên
+# một judge chấm đúng nghĩa chỉ đạt tối đa 95, ngưỡng 90 thành 95% thang.
 THUMBNAIL_MEANING = {
-    "fidelity": "tiêu điểm rõ + vật thể đúng thật (25)",
-    "specificity": "curiosity/conflict — có lý do bấm vào (25)",
+    "fidelity": "tiêu điểm rõ + vật thể đúng thật (30)",
+    "specificity": "curiosity/conflict — có lý do bấm vào (20)",
     "continuity": "chữ đọc được ở cỡ 320px (20)",
     "readability": "tương phản chủ thể/nền (15)",
     "craft": "brand mark + không lỗi mỹ thuật (15)",
@@ -884,10 +886,10 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
     task_id = "bgt_" + uuid.uuid4().hex[:12]
     now = time.time()
     artifact_sha = None
-    if kind == "keyframe":
+    if kind in ("keyframe", "thumbnail"):
         row = store.query_one(
-            "SELECT sha256 FROM todo_images WHERE item_id=? AND kind='keyframe' "
-            "AND seq_num=?", (item_id, seq))
+            "SELECT sha256 FROM todo_images WHERE item_id=? AND kind=? "
+            "AND seq_num=?", (item_id, kind, seq))
         artifact_sha = (row or {}).get("sha256")
     store.execute(
         "INSERT INTO blind_gate_tasks (task_id,item_id,artifact_kind,artifact_seq,generator,"
@@ -1803,7 +1805,13 @@ def latest_failed_feedback(
 
 
 def judge_stats(store, days: int = 7) -> dict[str, Any]:
-    """Telemetry đo độ lệch (peer_bias) và hiệu chỉnh giữa các giám khảo."""
+    """Telemetry đo độ lệch (peer_bias) và hiệu chỉnh giữa các giám khảo.
+
+    Kèm `weeks`: điểm trung bình từng tuần của mỗi judge + cờ `drift`. Cửa sổ
+    `days` cho biết hôm nay ai lệch; `weeks` cho biết có ai đang TRÔI — thứ mà
+    một ảnh chụp không thấy được. Gộp theo tuần chứ không theo ngày vì 3 muse
+    chạy ~100 phiếu/ngày chia cho 10 judge thì ô ngày quá mỏng, toàn nhiễu.
+    """
     _ensure(store)
     days = max(1, min(365, int(days)))
     cutoff = time.time() - days * 86400
@@ -1836,6 +1844,32 @@ def judge_stats(store, days: int = 7) -> dict[str, Any]:
             flag = "outlier_strict"
         elif len(biases) >= 3 and peer_bias > 8.0:
             flag = "outlier_lenient"
+
+        weeks: dict[str, list[int]] = {}
+        for v in votes:
+            key = time.strftime("%G-W%V", time.localtime(float(v["created_at"])))
+            weeks.setdefault(key, []).append(int(v["total"]))
+        week_out = [
+            {
+                "week": k,
+                "votes": len(vs),
+                "avg_score": round(sum(vs) / len(vs), 2),
+                "pass_rate_92": round(sum(1 for x in vs if x >= PASS_THRESHOLD) / len(vs), 3),
+            }
+            for k, vs in sorted(weeks.items())
+        ]
+        drift_flag = "ok"
+        drift_delta = 0.0
+        solid = [w for w in week_out if w["votes"] >= 5]
+        if len(solid) >= 3:
+            last = solid[-1]["avg_score"]
+            base = sum(w["avg_score"] for w in solid[:-1]) / len(solid[:-1])
+            drift_delta = round(last - base, 2)
+            if drift_delta <= -5.0:
+                drift_flag = "drift_strict"
+            elif drift_delta >= 5.0:
+                drift_flag = "drift_lenient"
+
         judges_out.append({
             "judge": judge,
             "votes": n,
@@ -1845,6 +1879,9 @@ def judge_stats(store, days: int = 7) -> dict[str, Any]:
             "pass_rate_92": round(passes_92 / n, 3),
             "compared_tasks": len(biases),
             "flag": flag,
+            "weeks": week_out,
+            "drift_delta": drift_delta,
+            "drift_flag": drift_flag,
         })
     judges_out.sort(key=lambda j: (-j["votes"], j["judge"]))
     return {"days": days, "total_votes": len(rows), "judges": judges_out}

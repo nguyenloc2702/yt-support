@@ -132,3 +132,28 @@ clip, đổi ba judge là đổi kết quả, và ba ngưỡng khác nhau đang 
 Nói cách khác: cổng đã kín, nhưng **thước đo chưa được hiệu chuẩn**. Việc 1 và
 2 ở bảng trên là hai việc rẻ nhất đổi được nhiều nhất — làm xong thì con số 92
 mới thật sự là 92.
+
+---
+
+## 5. Cập nhật 2026-12-17 — đã thực thi
+
+Ràng buộc thực tế: chỉ 1–3 muse online, không sắp được nhiều muse cùng lúc. Nên
+nhóm đề xuất "cần ≥3 judge đồng thời" (gọi judge thứ 4, trung vị 3 phiếu, cố
+định N=3) **bỏ**; ba việc không cần đồng thời thì làm:
+
+| Việc | Trạng thái | Bằng chứng |
+|---|---|---|
+| **1 phiếu không được chốt PASS** | ✅ `settle_stale_open_tasks`: 1 phiếu + verdict pass ⇒ `continue`, task ở lại `open` | `test_blind_gate_excludes_keyframe_author_...` (settled == 0) |
+| **Cổng thumbnail (≥ 90)** | ✅ upload thumbnail trên item v2 tự tạo task `THUMBNAIL_RUBRIC@v1`, threshold 90; `check_assemble_gate` chặn ráp tới khi `passed`; trượt ⇒ dispatcher phát lại `needs_thumbnail` kèm `gate_feedback`, tối đa 3 lần | `tests/test_thumbnail_gate.py` (8 test) |
+| **Drift theo tuần** | ✅ `judge_stats` trả `weeks[]` mỗi judge + `drift_delta`, `drift_flag` (`drift_strict`/`drift_lenient` khi lệch ≥5 điểm so với các tuần trước, cần ≥3 tuần có ≥5 phiếu) | `test_judge_stats_reports_weekly_drift` |
+
+**Rút lại:** sàn `fidelity >= 24`. Đo trên prod: 0/1088 phiếu đạt có
+`fidelity < 24` (1063 phiếu ở 27–30, 25 phiếu ở 24–26). `hard_fail` cho
+silhouette sai đã bắt đúng — thêm sàn chỉ là luật không bao giờ chạy.
+
+**Sửa kèm:** `THUMBNAIL_MEANING` ghi trần 25/25 trong khi `DIMENSIONS` cho
+30/20 ⇒ một judge chấm đúng nghĩa chỉ đạt tối đa 95, ngưỡng 90 hoá 95% thang.
+Đã đồng bộ về 30/20.
+
+**Chưa làm:** calibration set + hiệu chỉnh lệch (cần owner chấm tay 20 ảnh);
+`gate_overrides` (chưa có event override nào để đếm).

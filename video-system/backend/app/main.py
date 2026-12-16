@@ -1330,6 +1330,13 @@ async def submit_todo_image(item_id: str, request: Request):
             _auto_gate_keyframe, item_id, shot_index, res.get("seq_num"))
         if gate_task:
             res["blind_gate"] = gate_task
+    elif kind == "thumbnail":
+        # Thumbnail cũng phải qua cổng: có ảnh mà chưa ai chấm thì không được
+        # ráp. Trước đây 21 thumbnail lên thẳng bản cuối, 0 ảnh được chấm.
+        gate_task = await run_in_threadpool(
+            _auto_gate_thumbnail, item_id, res.get("seq_num"), uploader)
+        if gate_task:
+            res["blind_gate"] = gate_task
     return await run_in_threadpool(_idempotent, request, res, 201)
 
 
@@ -1516,6 +1523,70 @@ def _auto_gate_keyframe(item_id: str, shot_index: int | None,
                 "threshold": task.get("threshold")}
     except Exception as exc:  # noqa: BLE001 — không được chặn upload vì việc chấm
         logger.warning("auto gate failed for %s shot %s: %s", item_id, shot_index, exc)
+        return None
+
+
+def _auto_gate_thumbnail(item_id: str, seq_num: int | None,
+                         generator: str | None = None) -> dict | None:
+    """Tạo task chấm mù thumbnail (THUMBNAIL_PASS=90) ngay khi thumbnail được nộp.
+
+    Trước đây thumbnail chỉ cần CÓ MẶT là đủ điều kiện ráp: 21 ảnh đã lên mà
+    cả hệ thống mới có 1 task chấm. Thumbnail là thứ quyết định người ta có
+    bấm xem hay không, mà lại là artefact duy nhất không có cổng.
+
+    Chỉ áp cho pipeline v2 (cùng quy ước với `_auto_gate_clip`): job v1 đã
+    chạy xong không bị luật mới quay lại chặn.
+    """
+    if seq_num is None:
+        return None
+    try:
+        item_row = store.query_one(
+            "SELECT pipeline_version, title FROM items WHERE id=?", (item_id,))
+        if int((item_row or {}).get("pipeline_version") or 1) < 2:
+            return None
+        blind_gate._ensure(store)
+        img = store.query_one(
+            "SELECT sha256 FROM todo_images WHERE item_id=? AND kind='thumbnail' "
+            "AND seq_num=?", (item_id, int(seq_num)))
+        img_sha = str((img or {}).get("sha256") or "")
+        existing = store.query(
+            "SELECT task_id, artifact_sha, status FROM blind_gate_tasks WHERE item_id=? "
+            "AND artifact_kind='thumbnail' AND status != 'void' "
+            "ORDER BY created_at DESC", (item_id,))
+        matching = [t for t in existing if str(t.get("artifact_sha") or "") == img_sha]
+        for old in existing:
+            if str(old.get("artifact_sha") or "") != img_sha:
+                store.execute(
+                    "UPDATE blind_gate_tasks SET status='void' WHERE task_id=?",
+                    (old["task_id"],))
+        if matching:
+            return {"task_id": matching[0]["task_id"], "reused": True}
+
+        first_shot = store.query_one(
+            "SELECT narration FROM shots WHERE item_id=? AND status != 'superseded' "
+            "ORDER BY index_num LIMIT 1", (item_id,))
+        hook = str((first_shot or {}).get("narration") or "").strip()
+        title = str((item_row or {}).get("title") or "").strip()
+        narration = (hook or title)[:300]
+        if not narration:
+            return None
+        task = blind_gate.create_task(store, {
+            "item_id": item_id,
+            "artifact_kind": "thumbnail",
+            "artifact_seq": int(seq_num),
+            "generator": generator,
+            "narration": narration,
+            "on_screen_text": title[:120] or None,
+            "must_show": [],
+            "must_not_show": ["watermark"],
+        }, "auto")
+        if img_sha:
+            store.execute(
+                "UPDATE blind_gate_tasks SET artifact_sha=? WHERE task_id=?",
+                (img_sha, task["task_id"]))
+        return {"task_id": task["task_id"], "threshold": task.get("threshold")}
+    except Exception as exc:  # noqa: BLE001 — không được chặn upload vì việc chấm
+        logger.warning("auto thumbnail gate failed for %s: %s", item_id, exc)
         return None
 
 
@@ -3561,7 +3632,36 @@ def get_work_next(request: Request = None):
     # Hết việc gen/chấm mới phát việc thumbnail — điều kiện cứng để assemble/publish.
     # Dispatcher cũ không phát việc này, nên phát ở đây: vẫn work/next, vẫn qua preflight.
     active_item = prod_queue.active_item(store)
-    if active_item and not todos.list_images(active_item, kind="thumbnail"):
+    thumb_failed = None
+    if active_item:
+        thumbs = todos.list_images(active_item, kind="thumbnail")
+        if thumbs:
+            # Thumbnail ĐÃ CÓ nhưng trượt cổng: phải phát lại việc vẽ kèm lỗi cụ
+            # thể. Không có nhánh này thì ảnh đã tồn tại ⇒ không bao giờ hỏi lại
+            # ⇒ item kẹt ở cổng ráp vĩnh viễn. Tối đa 3 lần trượt rồi nhường
+            # owner (cùng triết lý circuit breaker của shot).
+            g = store.query_one(
+                "SELECT task_id, status, final_score FROM blind_gate_tasks WHERE item_id=? "
+                "AND artifact_kind='thumbnail' AND status != 'void' "
+                "ORDER BY created_at DESC LIMIT 1", (active_item,))
+            if g and g["status"] == "failed":
+                fails = store.query_one(
+                    "SELECT COUNT(*) n FROM blind_gate_tasks WHERE item_id=? "
+                    "AND artifact_kind='thumbnail' AND status='failed'",
+                    (active_item,))["n"]
+                if int(fails) < 3:
+                    notes = [
+                        r["fix_instruction"] for r in store.query(
+                            "SELECT fix_instruction FROM blind_gate_scores WHERE task_id=? "
+                            "AND total < 90 ORDER BY created_at DESC LIMIT 3",
+                            (g["task_id"],)) if (r["fix_instruction"] or "").strip()
+                    ]
+                    thumb_failed = {
+                        "previous_score": g["final_score"],
+                        "attempt": int(fails),
+                        "fix_instructions": notes,
+                    }
+    if active_item and (not todos.list_images(active_item, kind="thumbnail") or thumb_failed):
         item_row = store.query_one("SELECT title FROM items WHERE id=?", (active_item,)) or {}
         first_shot = store.query_one(
             "SELECT narration FROM shots WHERE item_id=? ORDER BY index_num LIMIT 1",
@@ -3584,6 +3684,8 @@ def get_work_next(request: Request = None):
                 ),
                 "note": "Upload multipart: file, kind=thumbnail. Không phải keyframe; "
                         "không gắn shot_index. Thiếu ảnh này thì confirm-assemble trả 422.",
+                **({"regenerate": True, "gate_feedback": thumb_failed}
+                   if thumb_failed else {}),
             },
         })
     # Hết việc sản xuất chính -> kiểm tra Nhà Máy Kịch Bản (buffer-capped <= 2)

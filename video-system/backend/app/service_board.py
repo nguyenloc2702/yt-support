@@ -2370,3 +2370,27 @@ class BoardService:
                     f"Script chưa được 2 muse duyệt trước khi assemble: {shown}{more}",
                     "assemble_blocked_script",
                 )
+        # Thumbnail phải qua cổng (THUMBNAIL_PASS=90). Trước đây điều kiện chỉ là
+        # "có ảnh thumbnail": 21 ảnh đã lên bản cuối mà chỉ 1 ảnh từng được chấm.
+        # Chỉ áp cho pipeline v2 — job v1 đã ráp xong không bị luật mới chặn lại.
+        # Đọc pipeline_version kiểu phòng thủ: một số test dựng schema `items`
+        # rút gọn không có cột này, và cổng cũ vẫn phải chạy được ở đó.
+        try:
+            pv_row = self.store.query_one(
+                "SELECT pipeline_version FROM items WHERE id=?", (item_id,))
+            pv = int((pv_row or {}).get("pipeline_version") or 1)
+        except Exception:  # noqa: BLE001 — schema rút gọn ⇒ coi như v1
+            pv = 1
+        if pv >= 2:
+            thumb_gate = self.store.query_one(
+                "SELECT task_id, status FROM blind_gate_tasks WHERE item_id=? "
+                "AND artifact_kind='thumbnail' AND status != 'void' "
+                "ORDER BY created_at DESC LIMIT 1", (item_id,))
+            if not thumb_gate or thumb_gate["status"] != "passed":
+                state = thumb_gate["status"] if thumb_gate else "missing"
+                raise BoardError(
+                    409,
+                    f"Thumbnail chưa qua cổng chấm mù (đang: {state}). "
+                    "Cần 1 task thumbnail đạt >= 90 trước khi ráp.",
+                    "assemble_blocked_thumbnail_gate",
+                )

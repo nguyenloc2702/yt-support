@@ -63,6 +63,7 @@ Server trả việc theo thứ tự cứng: `blind_gate` → `shadow_prompt` →
 | `needs_keyframe` | Vẽ keyframe **100% không chữ** | `POST /api/v1/todos/{item}/images` (`kind=keyframe`) |
 | `script_pending` | Duyệt script (**2 phiếu**) | `POST /api/v1/todos/{item}/shots/{idx}/script-reviews` |
 | `needs_thumbnail` | Thumbnail 16:9, tiêu điểm rõ | `POST /api/v1/todos/{item}/images` (`kind=thumbnail`) |
+| `needs_thumbnail` + `thumbnail.regenerate=true` | Thumbnail trước trượt cổng (< 90): đọc `thumbnail.gate_feedback.fix_instructions` rồi vẽ lại, không vẽ y nguyên | `POST /api/v1/todos/{item}/images` (`kind=thumbnail`) |
 | `missing_info` / `no_work` | Báo 1 dòng rồi dừng. Không bịa. | — |
 
 **Keyframe nộp xong server TỰ tạo task chấm** — muse không tạo task, không tự chấm bài mình.
