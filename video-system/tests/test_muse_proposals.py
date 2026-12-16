@@ -1003,3 +1003,37 @@ def test_review_payload_carries_outlier_evidence(client, agents_hdrs, store_fixt
     assert ev["outlier_ratio"] == 8.03
     assert ev["is_outlier"] is True
     assert ev["views"] == 631657
+
+
+def test_dispatch_yields_to_active_production_job(client, agents_hdrs, store_fixture):
+    """Job đang bật còn shot chưa xong thì không phát việc chấm đề xuất.
+
+    Các muse poll riêng `/muse-proposals/next` nên chúng chấm đề xuất suốt
+    trong khi job ISS vẫn còn shot dở — endpoint phải nhường việc sản xuất.
+    """
+    import time as _time
+
+    _propose(client, agents_hdrs["muse-1"])
+    now = _time.time()
+    store_fixture.execute(
+        "INSERT OR REPLACE INTO items (id,title,type,status,created_at,updated_at) "
+        "VALUES (?,?,?,?,?,?)", ("itm_gate", "X", "video", "todo", now, now))
+    store_fixture.execute(
+        "INSERT INTO shots (id,item_id,index_num,shot_type,narration,visual_prompt,"
+        "status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        ("sh_gate", "itm_gate", 1, "wide", "n", "p", "active", now, now))
+    store_fixture.execute(
+        "INSERT OR REPLACE INTO production_queue (item_id,enabled,enabled_at,"
+        "enabled_by,finished_at) VALUES (?,?,?,?,NULL)",
+        ("itm_gate", 1, now, "test"))
+
+    r = client.get("/api/v1/muse-proposals/next", headers=agents_hdrs["muse-2"])
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body.get("proposal") is None
+    assert body.get("reason") == "production_first"
+
+    # Dọn để test sau không bị chặn oan.
+    store_fixture.execute(
+        "UPDATE production_queue SET enabled=0, finished_at=? WHERE item_id='itm_gate'",
+        (now,))

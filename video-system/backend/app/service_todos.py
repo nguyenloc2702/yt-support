@@ -2403,7 +2403,16 @@ class TodoService:
             video_qc.ensure(self.store)
             item_pipeline_version = int(item.get("pipeline_version") or 1)
             qc_strict = (item_pipeline_version >= 2) or (os.environ.get("VIDEO_CLIP_QC_ENFORCE") == "1")
-            target_shots_pre = [int(x) for x in (covered_shot_indexes or []) if int(x) >= 1] or [seq_num]
+            # Phạm vi shot của clip phải được tính MỘT lần rồi dùng chung.
+            # Trước đây hàng `todo_videos` ghi `covered_shot_indexes or []` —
+            # muse gửi `shot_index` mà không gửi `covered_shot_indexes` thì
+            # clip lưu với `[]`: sự kiện ghi [5] nhưng DB ghi rỗng, clip
+            # không gắn được vào shot nào dù đã được chấm và pass.
+            effective_cover = (
+                [int(x) for x in (covered_shot_indexes or []) if int(x) >= 1]
+                or [int(seq_num)]
+            )
+            target_shots_pre = effective_cover
             exp_rows = self.store.query(
                 "SELECT index_num, audio_start_sec, audio_end_sec FROM shots "
                 "WHERE item_id=? AND status != 'superseded'",
@@ -2472,7 +2481,7 @@ class TodoService:
                         ast_id, filename or dest_path.name, v_sha,
                         dur_sec, info.get("width", 1280), info.get("height", 720),
                         info.get("fps", 24.0),
-                        json.dumps(covered_shot_indexes or []),
+                        json.dumps(effective_cover),
                         note, qc_meta_str, t, item_id, seq_num,
                     ),
                 )
@@ -2486,15 +2495,13 @@ class TodoService:
                         filename or dest_path.name, v_sha,
                         dur_sec, info.get("width", 1280), info.get("height", 720),
                         info.get("fps", 24.0),
-                        json.dumps(covered_shot_indexes or []),
+                        json.dumps(effective_cover),
                         note, qc_meta_str, t, t,
                     ),
                 )
 
         # Sync agent_checked and generated_duration_sec on covered shots
-        target_shots = [int(x) for x in (covered_shot_indexes or []) if int(x) >= 1]
-        if not target_shots:
-            target_shots = [seq_num]
+        target_shots = effective_cover
         shot_rows = self.store.query(
             "SELECT index_num, audio_start_sec, audio_end_sec, agent_note FROM shots "
             "WHERE item_id=? AND status != 'superseded'",

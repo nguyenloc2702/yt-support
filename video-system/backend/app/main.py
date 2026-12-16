@@ -3849,14 +3849,42 @@ def get_proposal_needs_script_queue(request: Request = None):
 def get_next_proposal_review(mode: str | None = None, request: Request = None):
     """Reviewer xin 1 đề xuất đủ điều kiện chấm (kiểu board mode=review)."""
     auth.require(request, "read")
-    caller, _ = auth.identity_for(request)
+    caller, scope = auth.identity_for(request)
     if mode and mode != "review":
         raise ApiError(422, f"Unknown dispatch mode: {mode}", "invalid_mode")
     _require_topic_rubric(request)
+    # Việc sản xuất đi trước. `/work/next` đã xếp việc gen lên trên, nhưng các
+    # muse poll riêng endpoint này nên chúng chấm đề xuất suốt trong khi job
+    # đang bật vẫn còn shot chưa xong. Chặn ở đây để một con không bỏ qua
+    # job đang chạy.
+    if not _is_board_privileged(caller, scope) and _active_item_has_shot_work():
+        return {
+            "proposal": None,
+            "reason": "production_first",
+            "retry_after_sec": 30,
+            "hint": "Job đang bật còn shot chưa xong — gọi GET /api/v1/work/next.",
+        }
     try:
         return proposals.next_review_proposal(caller)
     except ProposalError as e:
         raise ApiError(e.status_code, e.message, e.code)
+
+
+def _active_item_has_shot_work() -> bool:
+    """Job đang bật có shot nào chưa đạt không (chưa có clip, hoặc chưa xanh)."""
+    try:
+        item_id = prod_queue.active_item(store)
+        if not item_id:
+            return False
+        row = store.query_one(
+            "SELECT COUNT(*) c FROM shots WHERE item_id=? AND status != 'superseded' "
+            "AND (video_hash IS NULL OR video_hash = '' "
+            "OR COALESCE(board_status, '') != 'green')",
+            (item_id,),
+        )
+        return bool(int((row or {}).get("c") or 0))
+    except Exception:  # noqa: BLE001 — chặn việc đề xuất không được làm sập endpoint
+        return False
 
 
 @app.get("/api/v1/muse-proposals")
