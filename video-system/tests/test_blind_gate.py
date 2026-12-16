@@ -304,7 +304,11 @@ def test_keyframe_task_has_no_anchor(store):
 
 
 def test_failed_gate_rejects_the_keyframe(store):
-    """Gate 0 điểm mà keyframe vẫn 'approved' thì cổng 95 không có răng."""
+    """Gate 0 điểm mà keyframe vẫn 'approved' thì cổng 95 không có răng.
+
+    2026-12-17: một phiếu hard_fail lẻ KHÔNG đủ loại (bộ hiệu chuẩn cho thấy
+    6/6 phiếu hard_fail cũ đều sai) — cần 2 phiếu.
+    """
     _seed_shot_with_refs(store)
     _seed_shot_row(store, "approved")
     task = bg.create_task(store, {
@@ -319,7 +323,12 @@ def test_failed_gate_rejects_the_keyframe(store):
 
     row = store.query_one(
         "SELECT keyframe_status FROM shots WHERE item_id='itm_test' AND index_num=1")
-    assert row["keyframe_status"] == "rejected"
+    assert row["keyframe_status"] == "approved", "1 phiếu hard_fail lẻ chưa đủ loại"
+
+    bg.submit_score(store, tid, "muse-32", body)
+    row = store.query_one(
+        "SELECT keyframe_status FROM shots WHERE item_id='itm_test' AND index_num=1")
+    assert row["keyframe_status"] == "rejected", "2 phiếu hard_fail phải loại ngay"
 
 
 def test_passing_gate_auto_approves_keyframe(store):
@@ -353,6 +362,7 @@ def test_rejecting_keyframe_also_drops_its_clip(store):
     body.update({"hard_fail": True, "hard_fail_reason": "invented capsule"})
     body["fix_instruction"] = "Capsule silhouette is invented; match the reference hull shape."
     bg.submit_score(store, task["task_id"], "muse-51", body)
+    bg.submit_score(store, task["task_id"], "muse-52", body)
 
     shot = store.query_one(
         "SELECT keyframe_status, video_hash FROM shots WHERE id='s1'")

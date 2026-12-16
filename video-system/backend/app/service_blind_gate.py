@@ -1468,6 +1468,23 @@ def _calibrated_total(store, score_row: dict[str, Any]) -> int:
     return max(0, min(100, int(round(total - bias))))
 
 
+# Một phiếu `hard_fail` đơn lẻ KHÔNG đủ để cho 0 điểm. Bộ hiệu chuẩn 2026-12-17
+# (docs/CALIBRATION_2026-12-17.md): cả 5 mẫu "thấp" đều chết vì 1–2 phiếu
+# hard_fail trong khi phiếu còn lại cho 68–89, soi lại thì không mẫu nào
+# hard_fail thật. Cần >= 2 phiếu cùng kết luận mới loại artefact; phiếu lẻ bị
+# bỏ khỏi phép trung bình (điểm các chiều của nó là 0, không dùng được).
+HARD_FAIL_QUORUM = 2
+
+
+def _effective_totals(store, scores: list[dict[str, Any]]) -> tuple[list[int], bool]:
+    """(điểm các phiếu sau hiệu chỉnh, hard_fail đã đủ phiếu chưa)."""
+    hf = [s for s in scores if int(s.get("hard_fail") or 0)]
+    if len(hf) >= HARD_FAIL_QUORUM:
+        return [0] * len(scores), True
+    clean = [s for s in scores if not int(s.get("hard_fail") or 0)]
+    return [_calibrated_total(store, s) for s in clean], False
+
+
 def next_anchors(store, judge: str) -> list[dict[str, Any]]:
     """Các mẫu chuẩn judge này chưa chấm."""
     _ensure(store)
@@ -1568,18 +1585,30 @@ def _recompute(store, task_id: str) -> None:
         "SELECT judge, total, hard_fail FROM blind_gate_scores WHERE task_id=?", (task_id,)
     )
     need = int(row["need_judges"])
-    totals = [_calibrated_total(store, s) for s in scores]
+    hf_count = sum(1 for s in scores if int(s.get("hard_fail") or 0))
+    totals, hf_confirmed = _effective_totals(store, scores)
     need_score = int(row["threshold"] or PASS_THRESHOLD)
+
+    if hf_confirmed:
+        # 2 phiếu hard_fail là đủ để loại ngay, khỏi chờ phiếu thứ ba.
+        store.execute(
+            "UPDATE blind_gate_tasks SET status='failed', final_score=0, final_verdict='fail' "
+            "WHERE task_id=? AND status='open'",
+            (task_id,),
+        )
+        _apply_task_outcome(store, row, "fail")
+        return
 
     if len(scores) < need:
         # Early Fail Closure (Component 5 — bật cho Pipeline v2):
-        # Từ 2 phiếu trở lên, nếu kể cả phiếu còn lại đều cho 100 mà trung bình
-        # vẫn < threshold → chốt fail ngay lập tức.
+        # Từ 2 phiếu trở lên, nếu kể cả các phiếu còn lại đều cho 100 mà trung
+        # bình vẫn < threshold → chốt fail ngay lập tức.
         if len(scores) >= 2 and _item_pipeline_version(store, row["item_id"]) >= 2:
-            remaining = need - len(scores)
-            max_possible = round((sum(totals) + 100 * remaining) / need)
+            clean_expected = max(1, need - hf_count)
+            remaining = max(0, clean_expected - len(totals))
+            max_possible = round((sum(totals) + 100 * remaining) / clean_expected)
             if max_possible < need_score:
-                early_avg = round(sum(totals) / len(totals))
+                early_avg = round(sum(totals) / len(totals)) if totals else 0
                 store.execute(
                     "UPDATE blind_gate_tasks SET status='failed', final_score=?, final_verdict='fail' "
                     "WHERE task_id=? AND status='open'",
@@ -1588,7 +1617,7 @@ def _recompute(store, task_id: str) -> None:
                 _apply_task_outcome(store, row, "fail")
         return
 
-    final = round(sum(totals) / len(totals))
+    final = round(sum(totals) / len(totals)) if totals else 0
     verdict = "pass" if final >= need_score else "fail"
     status = "passed" if verdict == "pass" else "failed"
     store.execute(
@@ -1602,16 +1631,24 @@ def _recompute(store, task_id: str) -> None:
 def settle_stale_open_tasks(
     store, max_wait_sec: float | None = None, online_window_sec: float = 900.0
 ) -> int:
-    """Dynamic Quorum Fallback: sau 30 phút chờ mà số muse online đủ điều kiện < 3
-    và task đã có >= 2 phiếu thì tự chốt bằng trung bình 2 phiếu để không deadlock."""
+    """Dynamic Quorum Fallback + chốt sớm bằng 2 phiếu.
+
+    - Fallback cổ điển: sau 30 phút chờ mà số muse online đủ điều kiện < 3 và
+      task đã có >= 2 phiếu thì tự chốt bằng trung bình 2 phiếu.
+    - Chốt sớm (mặc định 10 phút, `VIDEO_BLIND_GATE_TWO_VOTE_SETTLE_SEC`): dù
+      đủ 3 muse online, task đã có >= 2 phiếu và chờ quá lâu thì chốt luôn bằng
+      2 phiếu — muse bận việc khác không được làm cả dây chuyền kẹt theo.
+    """
     _ensure(store)
     wait_sec = (
         float(max_wait_sec)
         if max_wait_sec is not None
         else float(os.environ.get("VIDEO_BLIND_GATE_QUORUM_FALLBACK_SEC", "1800") or 1800)
     )
+    two_vote_sec = float(
+        os.environ.get("VIDEO_BLIND_GATE_TWO_VOTE_SETTLE_SEC", "600") or 0)
     now_ts = time.time()
-    cutoff_task = now_ts - wait_sec
+    cutoff_task = now_ts - min(wait_sec, two_vote_sec if two_vote_sec > 0 else wait_sec)
     cutoff_presence = now_ts - online_window_sec
 
     try:
@@ -1635,24 +1672,28 @@ def settle_stale_open_tasks(
         need = int(row.get("need_judges") or DEFAULT_JUDGES)
         gen = (_artifact_author(store, row) or "").strip()
         eligible_online = [m for m in online_identities if m != gen]
-        if len(eligible_online) >= need:
-            continue
         scores = store.query(
             "SELECT judge, total, hard_fail FROM blind_gate_scores WHERE task_id=?",
             (row["task_id"],)
         )
+        age = now_ts - float(row["created_at"])
+        enough_online = len(eligible_online) >= need
+        if enough_online and not (
+            two_vote_sec > 0 and age >= two_vote_sec and len(scores) >= 2
+        ):
+            continue
         min_votes = 1 if len(eligible_online) <= 1 else 2
         if len(scores) < min_votes:
             continue
-        totals = [_calibrated_total(store, s) for s in scores]
-        final = round(sum(totals) / len(totals))
+        totals, _hf_confirmed = _effective_totals(store, scores)
+        final = round(sum(totals) / len(totals)) if totals else 0
         need_score = int(row.get("threshold") or PASS_THRESHOLD)
         verdict = "pass" if final >= need_score else "fail"
         # 1 phiếu không bao giờ đủ chốt PASS: quorum fallback chỉ để gỡ kẹt
         # (đóng fail khi hết judge), không phải cửa sau cho artefact chỉ có
         # một người chấm. Sự cố itm_19f110182664: KF3 94 / KF4 93 / KF5 92,93 /
         # clip 3 94 đều pass bằng 1 phiếu duy nhất.
-        if len(scores) < 2 and verdict == "pass":
+        if len(totals) < 2 and verdict == "pass":
             continue
         status = "passed" if verdict == "pass" else "failed"
         ok = store.cas_update(
@@ -1732,14 +1773,9 @@ def submit_score(store, task_id: str, judge: str, body: dict[str, Any]) -> dict[
             fix_instruction, time.time(),
         ),
     )
-    # Hard fail là tuyệt đối, không phải chuyện trung bình cộng: một judge nói
-    # "vẽ sai vật thật" là đủ để keyframe/clip mất trạng thái đã duyệt, không cần chờ
-    # đủ 3 phiếu. Chờ đủ phiếu thì pipeline đã kịp ráp bằng ảnh/clip sai.
-    if hard_fail:
-        if row.get("artifact_kind") == "keyframe":
-            _reject_keyframe(store, row)
-        elif row.get("artifact_kind") == "clip":
-            _reject_clip(store, row)
+    # Hard fail cần >= HARD_FAIL_QUORUM phiếu: một phiếu lẻ chỉ là ý kiến, không
+    # phải phán quyết (bộ hiệu chuẩn 2026-12-17: 6/6 phiếu hard_fail cũ đều sai).
+    # `_recompute` lo việc loại artefact khi đủ phiếu — một đường duy nhất.
     _recompute(store, task_id)
     task = store.query_one("SELECT * FROM blind_gate_tasks WHERE task_id=?", (task_id,))
     count = store.query_one(
