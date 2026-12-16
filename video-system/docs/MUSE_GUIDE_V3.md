@@ -130,6 +130,24 @@ Body nộp:
  "fix_instruction":"chỉ điền khi total dưới ngưỡng hoặc hard_fail"}
 ```
 
+### 5b. Hiệu chuẩn giám khảo — `gate/anchors` (chấm 1 lần, khi rảnh)
+
+Server có **20 mẫu chuẩn** (ảnh/clip đã có điểm chốt của owner sau review chéo).
+Mỗi muse chấm cùng bộ mẫu này **một lần**. Khi bạn chấm đủ **5 mẫu**, server lấy
+trung bình `điểm bạn cho − điểm chuẩn` làm **độ lệch hệ thống** của bạn và tự trừ
+vào mọi phiếu chấm sau của bạn (lệch dương = bạn rộng tay, âm = khắt khe).
+
+```http
+GET  /api/v1/gate/anchors/next            → {"anchors":[{anchor_id, artifact_url, reference_urls, score_endpoint}], "bias": null}
+POST /api/v1/gate/anchors/{anchor_id}/score
+```
+
+- Chấm **đúng rubric mục 5** (cùng 5 chiều, cùng luật `hard_fail`), mở hết ảnh.
+- Body **không** có `fix_instruction`: `{"fidelity":28,"specificity":19,"continuity":19,"readability":14,"craft":14,"hard_fail":false}`
+- Khi `work/next` trả `no_work` (hoặc owner dặn): chấm tối đa **5 mẫu** còn thiếu rồi dừng.
+  `anchors` rỗng = bạn đã chấm xong bộ mẫu.
+- Chấm đúng những gì bạn thấy — đây là đo *mắt của bạn*, không phải để lấy điểm.
+
 ---
 
 ## 6. Lỗi
