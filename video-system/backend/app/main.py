@@ -4014,12 +4014,38 @@ async def post_shot_comment(item_id: str, shot_index: int, request: Request):
         raise HTTPException(404, "todo item not found")
 
 
+def _proposal_lock_reason(caller: str, scope: str) -> str | None:
+    """Đề xuất có đang bị khoá không (None = mở).
+
+    Job đang bật còn shot chưa xong ⇒ khoá đường ĐẨY/CHẤM đề xuất với mọi
+    identity không privileged. Không chỉ khoá đường phát việc (`work/next`,
+    `/muse-proposals/next`): đo trên prod 2026-12-17 sau khi khoá phát việc,
+    muse-06 vẫn gọi thẳng POST /muse-proposals và POST .../reviews (nó tự
+    liệt kê đề xuất under_review rồi chấm), tiếp tục tiêu lượt vào đề xuất
+    trong lúc pilot còn shot 2 chưa xanh.
+    """
+    if _is_board_privileged(caller, scope):
+        return None
+    return "production_first" if _active_item_has_shot_work() else None
+
+
+def _require_proposal_not_locked(caller: str, scope: str) -> None:
+    if _proposal_lock_reason(caller, scope):
+        raise ApiError(
+            409,
+            "Job đang bật còn shot chưa xong — đề xuất tạm khoá. "
+            "Gọi GET /api/v1/work/next để nhận việc sản xuất.",
+            "production_first",
+        )
+
+
 @app.post("/api/v1/muse-proposals")
 async def post_muse_proposal(request: Request):
     """Muse agent đẩy đề xuất ý tưởng short (tự schedule mỗi giờ). Trùng ý
     trong 72h → gộp vào đề xuất cũ (deduped=true), không tạo mới."""
     auth.require(request, "ingest")
-    caller, _ = auth.identity_for(request)
+    caller, scope = auth.identity_for(request)
+    _require_proposal_not_locked(caller, scope)
     try:
         payload = await request.json()
     except Exception:
@@ -4115,7 +4141,8 @@ def get_muse_proposal(proposal_id: str, request: Request = None):
 @app.post("/api/v1/muse-proposals/{proposal_id}/reviews")
 async def post_proposal_review(proposal_id: str, request: Request):
     auth.require(request, "ingest")
-    caller, _ = auth.identity_for(request)
+    caller, scope = auth.identity_for(request)
+    _require_proposal_not_locked(caller, scope)
     try:
         payload = await request.json()
     except Exception:

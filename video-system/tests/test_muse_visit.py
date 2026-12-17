@@ -350,3 +350,32 @@ def test_work_next_does_not_hand_out_proposals_while_active_job_has_open_shot(
         assert r2.json()["reason"] == "signal_pitch"
     finally:
         q.set_enabled(store_fixture, item_id, False, "test")
+
+
+def test_proposal_endpoints_return_409_while_active_job_has_open_shot(
+        client, clean_work, store_fixture, make_item_fn, monkeypatch):
+    """Khoá cả đường ghi: POST /muse-proposals và POST .../reviews trả 409.
+
+    Sau khi chỉ khoá phát việc, muse-06 vẫn gọi thẳng POST /muse-proposals rồi
+    tự liệt kê đề xuất under_review để chấm (đo prod 2026-12-17 08:05).
+    """
+    name = _muse(store_fixture, monkeypatch)
+    item_id, q = _prod_item_with_red_shot(clean_work, make_item_fn, title="prop-lock")
+    headers = {"Authorization": f"Bearer {name}"}
+    try:
+        r = client.post("/api/v1/muse-proposals", headers=headers, json={})
+        assert r.status_code == 409, r.text
+        assert r.json()["code"] == "production_first"
+
+        r2 = client.post("/api/v1/muse-proposals/prop_x/reviews", headers=headers, json={})
+        assert r2.status_code == 409, r2.text
+        assert r2.json()["code"] == "production_first"
+
+        # Không còn job mở ⇒ hết khoá (rơi xuống validate body như bình thường).
+        store_fixture.execute(
+            "UPDATE shots SET board_status='green', video_hash='vh1' WHERE item_id=?",
+            (item_id,))
+        r3 = client.post("/api/v1/muse-proposals", headers=headers, json={})
+        assert r3.status_code != 409, r3.text
+    finally:
+        q.set_enabled(store_fixture, item_id, False, "test")
