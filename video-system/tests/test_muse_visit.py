@@ -275,3 +275,78 @@ def test_work_next_leaves_non_muse_callers_alone(
     assert r.status_code == 200, r.text
     assert store_fixture.query_one(
         "SELECT 1 FROM muse_presence WHERE identity='test-ingest'") is None
+
+
+# --------------------------------------------------------------------------- #
+# Khoá Nhà Máy Kịch Bản khi job đang bật còn shot chưa xong
+# --------------------------------------------------------------------------- #
+def _prod_item_with_red_shot(store, make_item_fn, *, title="prod-first",
+                             board_status="red", video_hash="vh1"):
+    from backend.app import service_production_queue as q
+
+    item_id = make_item_fn(title)
+    now = time.time()
+    store.execute(
+        "INSERT OR REPLACE INTO shots (id,item_id,index_num,status,board_status,"
+        "video_hash,prompt_status,keyframe_status,held_reason,updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (f"sh_{item_id}_1", item_id, 1, "pending", board_status, video_hash,
+         "needs_owner", "approved", "HUMAN_REJECT", now),
+    )
+    q.set_enabled(store, item_id, True, "test", force=True)
+    return item_id, q
+
+
+def test_visit_locks_factory_sources_while_active_job_has_open_shot(
+        clean_work, store_fixture, make_item_fn):
+    """Job đang bật còn shot đỏ ⇒ visit không được mời muse đi viết đề xuất.
+
+    Đo trên prod 2026-12-17: shot 2 kẹt HUMAN_REJECT, muse-04 ngồi
+    `long_proposal_review`, muse-06 giữ `signal_pitch` — visit vẫn báo có
+    signal_pitch trong khi job đang chờ gỡ.
+    """
+    item_id, q = _prod_item_with_red_shot(clean_work, make_item_fn)
+    _signal(clean_work, title="Signal bị khoá")
+    try:
+        snap = visit.snapshot(store_fixture, "muse-z")
+        src = {s["kind"]: s for s in snap["sources"]}
+        assert src["signal_pitch"]["available"] == 0
+        assert src["signal_pitch"]["gated_by"] == "production_first"
+        assert snap["production_first"] is True
+
+        clean_work.execute(
+            "UPDATE shots SET board_status='green', video_hash='vh1' WHERE item_id=?",
+            (item_id,))
+        snap2 = visit.snapshot(store_fixture, "muse-z")
+        src2 = {s["kind"]: s for s in snap2["sources"]}
+        assert src2["signal_pitch"]["available"] == 1
+        assert src2["signal_pitch"]["gated_by"] is None
+        assert snap2["production_first"] is False
+    finally:
+        q.set_enabled(store_fixture, item_id, False, "test")
+
+
+def test_work_next_does_not_hand_out_proposals_while_active_job_has_open_shot(
+        client, clean_work, store_fixture, make_item_fn, monkeypatch):
+    """`work/next` cũng phải khoá: muse đi cửa này chứ không đi /muse-proposals/next."""
+    from backend.app import main as main_mod
+
+    name = _muse(store_fixture, monkeypatch)
+    item_id, q = _prod_item_with_red_shot(clean_work, make_item_fn, title="work-next-lock")
+    clean_work.execute(
+        "INSERT OR REPLACE INTO todo_images (id,item_id,kind,seq_num,image_asset_id) "
+        "VALUES (?,?,'thumbnail',1,'ast_thumb')", (f"img_{item_id}", item_id))
+    _signal(clean_work, title="Signal bị khoá")
+    headers = {"Authorization": f"Bearer {name}"}
+    try:
+        r = client.get("/api/v1/work/next", headers=headers)
+        assert r.status_code == 200, r.text
+        assert r.json()["reason"] != "signal_pitch"
+
+        # Gỡ khoá (giả lập job đã xanh hết) ⇒ signal_pitch lộ ra như cũ.
+        monkeypatch.setattr(main_mod, "_active_item_has_shot_work", lambda: False)
+        r2 = client.get("/api/v1/work/next", headers=headers)
+        assert r2.status_code == 200, r2.text
+        assert r2.json()["reason"] == "signal_pitch"
+    finally:
+        q.set_enabled(store_fixture, item_id, False, "test")

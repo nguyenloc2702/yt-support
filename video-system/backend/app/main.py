@@ -3778,8 +3778,14 @@ def get_work_next(request: Request = None):
                    if thumb_failed else {}),
             },
         })
-    # Hết việc sản xuất chính -> kiểm tra Nhà Máy Kịch Bản (buffer-capped <= 2)
-    factory_task = script_factory.next_factory_task(store, caller, proposals_svc=proposals)
+    # Hết việc sản xuất chính -> kiểm tra Nhà Máy Kịch Bản (buffer-capped <= 2).
+    # KHOÁ khi job đang bật còn shot chưa xong: muse không được tiêu lượt vào
+    # đề xuất/scout trong lúc pilot còn shot đỏ chờ gỡ (đo 2026-12-17: shot 2
+    # kẹt HUMAN_REJECT, muse-04 ngồi long_proposal_review, muse-06 giữ
+    # signal_pitch suốt). Cùng luật với `/muse-proposals/next`.
+    factory_task = None
+    if not _active_item_has_shot_work():
+        factory_task = script_factory.next_factory_task(store, caller, proposals_svc=proposals)
     if factory_task:
         return done(factory_task)
     return done(dispatched)

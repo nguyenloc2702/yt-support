@@ -297,23 +297,38 @@ def available(store, caller: str, t: float | None = None) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         critique = revision = write = research = 0
 
-    add("script_critique", critique, "script_critique",
-        "Phản biện kịch bản của muse khác; nêu chỗ hụt dẫn chứng, không viết lại.")
-    add("script_revision", revision, "script_revision", "Sửa kịch bản theo finding.")
-    add("script_write", write, "script_write", "Viết kịch bản từ research đã có.")
-    add("script_research", 0 if buffer_full else research, "script_research",
+    # Job đang bật còn shot chưa xong ⇒ khoá Nhà Máy Kịch Bản (critique, viết,
+    # research, signal_pitch). `work/next` chặn y hệt; visit phải nói cùng một
+    # sự thật, nếu không muse tin visit rồi gọi work/next chỉ để nhận no_work.
+    prod_first = bool(item_id and _safe_one(
+        store,
+        "SELECT COUNT(*) FROM shots WHERE item_id=? AND status != 'superseded' "
+        "AND (video_hash IS NULL OR video_hash = '' "
+        "OR COALESCE(board_status, '') != 'green')",
+        (item_id,),
+    ))
+
+    add("script_critique", 0 if prod_first else critique, "script_critique",
+        "Phản biện kịch bản của muse khác; nêu chỗ hụt dẫn chứng, không viết lại.",
+        gated_by="production_first" if prod_first else None)
+    add("script_revision", 0 if prod_first else revision, "script_revision", "Sửa kịch bản theo finding.",
+        gated_by="production_first" if prod_first else None)
+    add("script_write", 0 if prod_first else write, "script_write", "Viết kịch bản từ research đã có.",
+        gated_by="production_first" if prod_first else None)
+    add("script_research", 0 if (buffer_full or prod_first) else research, "script_research",
         "Thu thập dẫn chứng cho đề tài đã duyệt.",
-        gated_by="buffer_full" if buffer_full else None)
+        gated_by=("production_first" if prod_first else ("buffer_full" if buffer_full else None)))
 
     pitch_total, pitch_sample = _signal_pitch(store, t)
-    add("signal_pitch", 0 if buffer_full else pitch_total, "signal_pitch",
+    add("signal_pitch", 0 if (buffer_full or prod_first) else pitch_total, "signal_pitch",
         "Viết đề xuất long_video từ signal: cần paradox + ≥2 key_numbers có nguồn "
         "+ ≥2 visual_scenes, target_seconds ≥ 600.",
-        gated_by="buffer_full" if buffer_full else None,
+        gated_by=("production_first" if prod_first else ("buffer_full" if buffer_full else None)),
         sample=pitch_sample)
 
     total = sum(s["available"] for s in sources)
-    return {"sources": sources, "total": total, "buffer_full": buffer_full}
+    return {"sources": sources, "total": total, "buffer_full": buffer_full,
+            "production_first": prod_first}
 
 
 def _next_action(sources: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -362,6 +377,7 @@ def snapshot(store, caller: str, t: float | None = None) -> dict[str, Any]:
         "sources": work["sources"],
         "holdings": holdings,
         "buffer_full": work["buffer_full"],
+        "production_first": work.get("production_first", False),
     }
 
 
