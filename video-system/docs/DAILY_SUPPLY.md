@@ -59,9 +59,12 @@ round `open`, caller là scout, còn quota và `submitted_today < target_per_day
 - `muse_claimed` chỉ lưu audit trong `topic_signals.metrics_json`, **không cộng điểm** — heat do server
   tự tính từ nguồn của server (`service_heat`).
 - Signal tạo mới: `source_kind='muse_scout'`, `source_name=<caller>`, `origin='muse_scout'`,
-  `submitted_by=<caller>`, `priority_score=0`. Nếu có signal `status='new'` trùng `url` hoặc
-  `title_norm` → tái dùng signal đó.
+  `submitted_by=<caller>`, `priority_score=0`; `metrics_json.muse_claimed` giữ `observed`,
+  `source_name` gốc của evidence, `observed_at`, `extra_sources`. Nếu có signal `status='new'`
+  trùng `url` hoặc `title_norm` **và không bị muse khác giữ lease** → tái dùng signal đó.
 - Dedupe 72h của proposal chạy trước quota: trùng title/source_url → `deduped=true`, không tiêu quota.
+- Kill-switch: tắt `daily_supply` giữa chừng → proposal daily cũ quay về hành vi thường
+  (gửi tin lẻ Telegram trở lại, `expire_stale` dùng hạn `decided_at + 12h`) — không bị kẹt.
 
 ## Quota & error codes
 
@@ -71,10 +74,11 @@ round `open`, caller là scout, còn quota và `submitted_today < target_per_day
 | 403 | `not_a_scout` | Caller không nằm trong `scouts` (khi danh sách không rỗng). |
 | 422 | `evidence_invalid` | `evidence` không phải object; thiếu/sai `source_url` (không phải http/https có host), thiếu `source_name`, `observed` không phải object, `extra_sources` sai dạng. |
 | 422 | `evidence_unverifiable` | `verify_url=true` và HEAD/GET không trả 200–399 (timeout 6s). |
-| 429 | `daily_quota_exceeded` | `quota_used(caller, hôm nay) >= quota_per_muse` (chỉ đếm proposal `origin='muse_scout'`). Reset lúc `open_at` ngày kế. |
+| 429 | `daily_quota_exceeded` | `quota_used(caller, hôm nay) >= quota_per_muse` (chỉ đếm proposal `origin='muse_scout'`). Quota reset lúc 00:00 ngày kế (giờ local). |
 | 409 | `daily_round_closed` | Round hôm nay đã `cutoff`/`delivered` (scheduler chốt sau 17:00) — không nhận proposal daily mới. |
 | 429 | `scout_cooldown` | Giữ nguyên cooldown 20 phút/proposal như cũ (kiểm sau quota). |
 | 422 | `invalid_date` | Route owner nhận `date` sai `YYYY-MM-DD`. |
+| 422 | `future_day` | `deliver` cho ngày tương lai (so với ngày local hiện tại). |
 
 ## Schema thêm (idempotent qua `service_daily_supply.ensure`)
 
