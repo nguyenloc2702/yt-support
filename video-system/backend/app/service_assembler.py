@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -26,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from . import domain
+from . import service_final_qc as final_qc
 from . import service_overlays as overlays
 from . import service_prompt_authoring as prompt_authoring
 from .config import RENDER_SPEC, data_dir
@@ -37,6 +39,96 @@ from .storage_gdrive import cleanup_item_intermediates, sync_item_to_gdrive
 from .store import Store, new_id, now
 
 logger = logging.getLogger(__name__)
+
+
+class FinalQCBlockedError(RuntimeError):
+    """Phase B: bản ráp cuối trượt Final QC — giữ item ở assembling, không FAILED."""
+
+
+def _pad_joined_video(src: Path, dst: Path, pad_sec: float, crf: str = "20") -> bool:
+    """Kéo dài video đã concat bằng tpad clone frame cuối (phủ gap giữa các layer).
+
+    ISS v9: joined video ngắn hơn audio 1.105s vì tpad per-shot chỉ phủ trong
+    từng layer, gap giữa các layer không ai phủ. Pad ở đây, không sửa pad_dur
+    per-shot.
+    """
+    if pad_sec <= 0.0:
+        return False
+    cmd = [
+        "ffmpeg", "-y", "-v", "error", "-i", str(src),
+        "-vf", f"tpad=stop_mode=clone:stop_duration={pad_sec:.3f}",
+        "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf),
+        "-pix_fmt", "yuv420p", str(dst),
+    ]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+    except Exception:  # noqa: BLE001
+        return False
+    return res.returncode == 0 and dst.exists()
+
+
+def _loudnorm_fix_audio(
+    src_audio: Path, dst_audio: Path, target_i: float = -14.0,
+    tp: float = -1.0, lra: float = 11.0,
+) -> bool:
+    """Loudness auto-fix 1 lần: loudnorm 2-pass (I=-14:TP=-1:LRA=11)."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return False
+    try:
+        r1 = subprocess.run(
+            [ffmpeg, "-hide_banner", "-nostats", "-i", str(src_audio), "-af",
+             f"loudnorm=I={target_i}:TP={tp}:LRA={lra}:print_format=json",
+             "-f", "null", "-"],
+            capture_output=True, text=True, timeout=300,
+        )
+    except Exception:  # noqa: BLE001
+        return False
+    text = (r1.stderr or "") + "\n" + (r1.stdout or "")
+    m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", text, re.S)
+    if not m:
+        return False
+    try:
+        stats = json.loads(m.group(0))
+    except (TypeError, ValueError):
+        return False
+    af = (
+        f"loudnorm=I={target_i}:TP={tp}:LRA={lra}:measured_I={stats.get('input_i')}:"
+        f"measured_TP={stats.get('input_tp')}:measured_LRA={stats.get('input_lra')}:"
+        f"measured_thresh={stats.get('input_thresh')}:offset={stats.get('target_offset')}:"
+        "linear=true"
+    )
+    try:
+        r2 = subprocess.run(
+            [ffmpeg, "-y", "-v", "error", "-i", str(src_audio), "-af", af,
+             "-ar", "48000", "-c:a", "pcm_s16le", str(dst_audio)],
+            capture_output=True, text=True, timeout=600,
+        )
+    except Exception:  # noqa: BLE001
+        return False
+    return r2.returncode == 0 and dst_audio.exists()
+
+
+def _verify_final_export(final_path: Path, audio_dur: float | None = None) -> dict[str, Any]:
+    """Đo duration TỪNG STREAM của file cuối; fail-closed nếu thiếu ffprobe."""
+    probe = final_qc.probe_streams(final_path)
+    if probe is None:
+        return {"ok": False, "reason": "probe_unavailable",
+                "video_duration_sec": None, "audio_duration_sec": None, "av_delta_sec": None}
+    v = (probe.get("video") or {}).get("duration")
+    a = (probe.get("audio") or {}).get("duration")
+    if v is None or a is None:
+        return {"ok": False, "reason": "missing_stream",
+                "video_duration_sec": v, "audio_duration_sec": a, "av_delta_sec": None}
+    delta = round(abs(float(v) - float(a)), 3)
+    ok = delta <= 0.30
+    return {
+        "ok": ok,
+        "reason": None if ok else "av_duration_mismatch",
+        "video_duration_sec": float(v),
+        "audio_duration_sec": float(a),
+        "av_delta_sec": delta,
+    }
 
 
 def _gdrive_sync_worker(
@@ -761,6 +853,8 @@ class AssemblerService:
         norm_dir.mkdir(parents=True, exist_ok=True)
 
         assembled_ok = False
+        final_qc_report: dict[str, Any] | None = None
+        export_qc: dict[str, Any] | None = None
         try:
             v_spec = RENDER_SPEC["video"]
             width = int(v_spec["width"])
@@ -951,6 +1045,17 @@ class AssemblerService:
                 ]
                 subprocess.run(cmd_concat, check=True, timeout=concat_timeout)
 
+                # P0-3: joined video có thể ngắn hơn audio (gap giữa các layer
+                # không được tpad per-shot phủ) → kéo dài bằng clone frame cuối.
+                try:
+                    joined_dur = probe_media_duration(joined_video)
+                except Exception:  # noqa: BLE001
+                    joined_dur = 0.0
+                if joined_dur > 0 and audio_dur - joined_dur > 0.05:
+                    padded = norm_dir / "joined_video_padded.mp4"
+                    if _pad_joined_video(joined_video, padded, audio_dur - joined_dur + 0.25, crf_str):
+                        joined_video = padded
+
                 # Optional subtitle burn-in + moving anti-theft watermark + final mux
                 wm_png = norm_dir / "watermark.png"
                 wm_ready = bool(wm_active and _render_watermark_png(wm_text, wm_png, opacity=wm_opacity, font_size=wm_font_size))
@@ -1044,6 +1149,50 @@ class AssemblerService:
                     ]
                     subprocess.run(cmd_mux, check=True, timeout=mux_timeout)
                 final_dur = probe_media_duration(final_path)
+                # P0-3: verify stream-level A/V + loudness auto-fix 1 lần.
+                verify = _verify_final_export(final_path, audio_dur)
+                lufs, tp = final_qc.measure_loudness(final_path)
+                loud_fix_applied = False
+                loud_ok = lufs is not None and abs(lufs - final_qc.LOUDNESS_TARGET_LUFS) <= final_qc.LOUDNESS_TOL_LUFS
+                if not loud_ok:
+                    fixed_audio = norm_dir / "audio_loudnorm.wav"
+                    if _loudnorm_fix_audio(Path(audio_path), fixed_audio):
+                        tmp_final = norm_dir / "final_en_loudfix.mp4"
+                        try:
+                            r_fix = subprocess.run([
+                                "ffmpeg", "-y", "-v", "error",
+                                "-i", str(final_path), "-i", str(fixed_audio),
+                                "-map", "0:v:0", "-map", "1:a:0",
+                                "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                                "-movflags", "+faststart", "-t", f"{audio_dur:.3f}",
+                                str(tmp_final),
+                            ], capture_output=True, text=True, timeout=max(600, mux_timeout))
+                        except Exception:  # noqa: BLE001
+                            r_fix = None
+                        if r_fix is not None and r_fix.returncode == 0 and tmp_final.exists():
+                            tmp_final.replace(final_path)
+                            loud_fix_applied = True
+                            lufs, tp = final_qc.measure_loudness(final_path)
+                            verify = _verify_final_export(final_path, audio_dur)
+                            loud_ok = lufs is not None and abs(lufs - final_qc.LOUDNESS_TARGET_LUFS) <= final_qc.LOUDNESS_TOL_LUFS
+                export_qc = {
+                    "verify": verify,
+                    "loudness_lufs": lufs,
+                    "true_peak_dbfs": tp,
+                    "loudness_ok": bool(loud_ok),
+                    "loudness_autofix_applied": loud_fix_applied,
+                }
+                if not verify.get("ok") or not loud_ok:
+                    self.items.event(item_id, None, "todo.export_qc_warning", actor, export_qc)
+                    if final_qc.FINAL_QC_BLOCK:
+                        raise FinalQCBlockedError(f"Final export QC failed: {export_qc}")
+                if verify.get("video_duration_sec"):
+                    final_dur = float(verify["video_duration_sec"])
+                # P1-3: Final QC report-only (Phase A) trước khi chuyển COMPLETED.
+                final_qc_report = final_qc.run_final_qc(
+                    final_path, expected_audio_dur=audio_dur, deep=False
+                )
+                self.items.event(item_id, None, "todo.final_qc", actor, final_qc_report)
             else:
                 # Deterministic container output when running unit tests with synthetic byte fixtures
                 final_dur = round(plan["total_planned_ms"] / 1000.0, 3) if allow_shortfall else min(audio_dur, round(plan["covered_planned_ms"] / 1000.0, 3))
@@ -1074,6 +1223,10 @@ class AssemblerService:
                 "cumulative_duration_sec=?, error_detail=NULL, updated_at=? WHERE id=?",
                 (ast_id, 1 if subtitles_actually_burned else 0, final_dur, t, item_id),
             )
+            if final_qc_report is not None and final_qc.FINAL_QC_BLOCK and not final_qc_report.get("ok"):
+                raise FinalQCBlockedError(
+                    f"Final QC không đạt (Phase B): issues={final_qc_report.get('issues')}"
+                )
             self.items.transition(
                 item_id, domain.ItemStatus.COMPLETED.value, actor=actor,
                 reason=(
@@ -1098,6 +1251,8 @@ class AssemblerService:
                     "watermark_text": wm_text if watermark_actually_burned else "",
                     "final_sha256": final_sha,
                     "gate_report": gate_report,
+                    "export_qc": export_qc,
+                    "final_qc": final_qc_report,
                 },
             )
 
@@ -1140,6 +1295,13 @@ class AssemblerService:
                 "gate_report": gate_report,
             }
 
+        except FinalQCBlockedError as exc:
+            # Phase B: giữ item ở assembling + error_detail, KHÔNG rơi vào FAILED.
+            self.store.execute(
+                "UPDATE items SET error_detail=?, updated_at=? WHERE id=?",
+                (str(exc), now(), item_id),
+            )
+            raise
         except Exception as exc:
             self.store.execute(
                 "UPDATE items SET error_detail=?, updated_at=? WHERE id=?",

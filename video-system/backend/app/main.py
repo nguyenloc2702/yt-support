@@ -46,6 +46,7 @@ from . import service_shadow_prompt as shadow_prompt
 from . import service_show_bible as show_bible
 from . import service_prompt_authoring as prompt_authoring
 from . import service_overlays as overlays
+from . import service_final_qc as final_qc
 from . import service_video_qc as video_qc
 from . import service_script_factory as script_factory
 from . import service_daily_supply
@@ -4677,6 +4678,45 @@ def confirm_assemble_todo(
     except domain.TransitionError as e:
         raise HTTPException(409, str(e))
     return _idempotent(request, result, 200)
+
+
+@app.get("/api/v1/todos/{item_id}/final-qc")
+def get_todo_final_qc(item_id: str, deep: int = 0, request: Request = None):
+    """P0-2 — QC bản ráp cuối: A/V duration, loudness, true peak, black/freeze/silence."""
+    auth.require(request, "read")
+    try:
+        p = todos.get_final_video_path(item_id)
+    except KeyError:
+        raise HTTPException(404, "todo item not found")
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    expected = None
+    try:
+        item = items.get(item_id) or {}
+        audio_path = todos.resolve_audio_path(item_id)
+        if audio_path and Path(audio_path).exists():
+            from .pipeline_en.audio_generator_en import probe_media_duration
+            expected = probe_media_duration(Path(audio_path))
+    except Exception:  # noqa: BLE001 — thiếu audio thì bỏ đối chiếu, không chặn QC
+        expected = None
+    return final_qc.run_final_qc(p, expected_audio_dur=expected, deep=bool(deep))
+
+
+@app.get("/api/v1/todos/{item_id}/final-qc/contact-sheet")
+def get_todo_final_qc_contact_sheet(item_id: str, request: Request = None):
+    """Contact sheet 6×5 (1 frame/10s) của bản ráp cuối — chạy tay, trả file JPEG."""
+    auth.require(request, "read")
+    try:
+        p = todos.get_final_video_path(item_id)
+    except KeyError:
+        raise HTTPException(404, "todo item not found")
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    out = data_dir() / "objects" / item_id / "exports" / "final_contact_sheet.jpg"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if not final_qc.contact_sheet(p, out):
+        raise HTTPException(500, "Không tạo được contact sheet (thiếu ffmpeg?)")
+    return FileResponse(out, media_type="image/jpeg", filename=f"{item_id}_contact_sheet.jpg")
 
 
 @app.api_route("/api/v1/todos/{item_id}/final-video", methods=["GET", "HEAD"])
