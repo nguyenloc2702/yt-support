@@ -99,8 +99,8 @@ daily_supply:
   open_at: "07:00"
   cutoff_at: "17:00"
   deliver_at: "20:00"
-  quota_per_muse: 2
-  target_per_day: 6
+  quota_per_muse: 4        # owner chốt 20/12 17:17: 3 scout × 4 = 12/ngày
+  target_per_day: 12
   digest_max_items: 10
   notify_mode: daily        # daily | instant | both
   notify_empty: true

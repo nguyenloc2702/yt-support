@@ -167,3 +167,9 @@ Trả về cho muse biết hôm nay làm gì:
   khi truy vấn HN/Google News (title proposal là hook sáng tạo nên trước đây đếm thiếu heat, vd. tin 556 điểm
   trên HN chỉ ra 10 điểm). Cập nhật `brief_md` + `sources_hint` yaml: chọn chủ đề HN ≥300 điểm / ≥25 outlet /
   YouTube outlier, gửi URL gốc + tiêu đề gốc.
+
+## 13. Chốt 20/12 17:17 — tăng quota daily
+
+- Owner yêu cầu 3 scout nộp nhiều hơn 2/muse → `daily_supply.quota_per_muse: 4`, `target_per_day: 12`
+  (3 scout × 4 = 12/ngày). Cooldown 20 phút/proposal giữ nguyên (mỗi muse nộp 4 cái trong ~1h10m).
+  Áp dụng từ ngày kế (round 20/12 đã cutoff 17:00).
