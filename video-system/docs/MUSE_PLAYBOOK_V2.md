@@ -30,7 +30,8 @@
 | `script_critique` | Phản biện mù `fact_ledger` & nhịp giữ chân >= 90/100 (khác Writer). | `POST /api/v1/script-factory/jobs/{id}/critique` |
 | `script_revision` / `script_write` | Viết/sửa kịch bản từ `fact_ledger` + `>= 4` chương + `callout_spec`. | `POST /api/v1/script-factory/jobs/{id}/script` |
 | `script_research` | Thu `>= 5` fact (2 nguồn hoặc 1 nguồn `.gov`/NASA/CSB/SEC) + `>= 3` ảnh thật. | `POST /api/v1/script-factory/jobs/{id}/research` |
-| `long_proposal_review` | Chấm mù pitch video dài trên 4 trục (`>= 9.0/10`). Comment bắt buộc ≥ 40 ký tự, nêu chứng cứ, và phải nêu rõ đồng ý hay phản đối comment của người chấm trước (đọc `reviews[].comment` trong payload). | `POST /api/v1/muse-proposals/{id}/reviews` |
+| `long_proposal_review` | Chấm mù pitch video dài trên 4 trục (`>= 9.0/10`). Comment bắt buộc ≥ 40 ký tự, nêu chứng cứ, và phải nêu rõ đồng ý hay phản đối comment của người chấm trước (đọc `reviews[].comment` trong payload). **Bắt buộc gửi `heat_check: "hot"` nếu `evidence.heat.tier == "hot"`, ngược lại `"not_hot"`** — thiếu/lệch tier → `422`; `not_hot` không ép fail nhưng đủ 2 phiếu pass mà heat không hot thì proposal bị `parked` (không tới owner). | `POST /api/v1/muse-proposals/{id}/reviews` |
+| `daily_scout` | Tự cào nguồn theo `script_factory.brief` (quota 2/muse/ngày, cutoff 17:00) → nộp proposal kèm `evidence` (`source_url`, `source_name`, `observed`, `observed_at`). | `POST /api/v1/muse-proposals` |
 | `signal_pitch` | Nhặt `topic_signals` viết Pitch nghịch lý (`mode="long_video"`). | `POST /api/v1/muse-proposals` |
 
 ## 3. Hai Style Rạch Ròi & Show Bible
