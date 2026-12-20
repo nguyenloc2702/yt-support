@@ -1,0 +1,117 @@
+# Daily Proposal Supply — Phase 0
+
+Ngày: 2026-12-20 · Trạng thái: **Phase 0 (web-only, chưa gửi Telegram, mặc định tắt)**
+Plan: `plans/2026-12-20-daily-proposal-supply.md` · Liên quan: heat gate `plans/2026-12-20-signal-heat-gate.md`
+
+## Luồng một ngày (giờ local, mặc định `Asia/Ho_Chi_Minh`)
+
+```
+07:00  mở round (proposal_supply_days.status='open')
+  │  muse GET /api/v1/muse/daily-supply → brief: quota còn lại, cutoff, nguồn gợi ý, checklist evidence
+  │  muse tự cào data → POST /api/v1/muse-proposals kèm `evidence`
+  │  server: validate evidence (URL http/https + verify 200) → tạo/khớp topic_signals origin=muse_scout
+  │          → heat server tự tính (service_heat.refresh_heat) → snapshot heat_score vào proposal
+  │          → proposal origin='muse_scout', supply_day=YYYY-MM-DD, status='proposed'
+  │          → chấm blind 3 reviewer như cũ (heat gate hot-only là Phase 1/2 của heat gate plan)
+17:00  cutoff: hết nhận proposal, chốt funnel (submitted/passed_review/hot/parked/rejected)
+20:00  deliver: gom awaiting_owner chưa giao (kể cả backlog ngày trước) → digest web
+  │  item nhận delivered_at=now, expire_at=now + expire_hours (mặc định 12h)
+  │  proposal daily chưa được giao digest KHÔNG bị expire_stale
+```
+
+Phase 0 **không gửi Telegram**; `notify_mode: daily` chỉ tắt tin lẻ của proposal daily trong
+`_notify_owner()` (proposal radar vẫn gửi như cũ). Digest web lưu `proposal_supply_days.digest_json`.
+Web inbox (`owner_daily`) trả **toàn bộ** item `awaiting_owner` của ngày; chỉ digest bị cắt
+`digest_max_items`. Proposal daily settle sau giờ deliver của ngày cũ sẽ được gom vào lần deliver
+kế tiếp (backlog `supply_day <= day AND delivered_at IS NULL`).
+
+## Endpoints
+
+| Method | Path | Scope | Mô tả |
+|---|---|---|---|
+| GET | `/api/v1/muse/daily-supply` | read | Brief cho muse: `day, status, quota_per_muse, quota_used_today, quota_left, cutoff_at, deliver_at, cutoff_ts, deliver_ts, hot_so_far, target_per_day, submitted_today, brief_md, sources_hint, evidence_required, is_scout`. Tắt tính năng → 409 `daily_supply_disabled`. |
+| GET | `/api/v1/owner/daily-proposals?date=YYYY-MM-DD` | admin | `{day, status, enabled, opened_at, cutoff_at, deliver_at, delivered_at, funnel:{submitted,passed_review,hot,parked,rejected,approved}, items:[...], digest}`. `date` trống = hôm nay; sai định dạng → 422 `invalid_date`. |
+| POST | `/api/v1/owner/daily-proposals/{date}/deliver?force=0|1` | admin | Chốt digest (idempotent theo `delivered_at`; `force=1` soạn lại digest, không reset `delivered_at/expire_at` của item đã giao). Phase 0 chỉ ghi DB/web. |
+
+Task dispatch: `GET /api/v1/work/next` (via `service_script_factory.next_factory_task`) có step 4.5
+`daily_scout` giữa `long_proposal_review` và `signal_pitch`, chỉ khi `daily_supply.enabled=true`,
+round `open`, caller là scout, còn quota và `submitted_today < target_per_day`:
+`{"reason":"daily_scout","script_factory":{"brief":{...},"submit_endpoint":"/api/v1/muse-proposals"}}`.
+
+## Evidence format (gửi kèm `POST /api/v1/muse-proposals`)
+
+```json
+{
+  "title": "...", "hook": "...", "mode": "news|long_video", "lang": "en",
+  "evidence": {
+    "source_url": "https://...",
+    "source_name": "Hacker News / Smithsonian / Reddit r/space / YouTube …",
+    "observed": {"points": 412, "comments": 148, "views": 1200000, "upvotes": 900},
+    "observed_at": "2026-12-20T08:10:00+07:00",
+    "extra_sources": [{"source_url": "https://...", "source_name": "..."}]
+  }
+}
+```
+
+- `observed` / `observed_at` / `extra_sources` không bắt buộc; `source_url` + `source_name` bắt buộc.
+- `verify_url` chỉ cho `http/https` và chặn SSRF: IP private/loopback/link-local/reserved (kể cả
+  `localhost`, `10.x`, `169.254.169.254`, `::1`) và redirect sang các đích đó.
+- `muse_claimed` chỉ lưu audit trong `topic_signals.metrics_json`, **không cộng điểm** — heat do server
+  tự tính từ nguồn của server (`service_heat`).
+- Signal tạo mới: `source_kind='muse_scout'`, `source_name=<caller>`, `origin='muse_scout'`,
+  `submitted_by=<caller>`, `priority_score=0`. Nếu có signal `status='new'` trùng `url` hoặc
+  `title_norm` → tái dùng signal đó.
+- Dedupe 72h của proposal chạy trước quota: trùng title/source_url → `deduped=true`, không tiêu quota.
+
+## Quota & error codes
+
+| HTTP | code | Khi nào |
+|---|---|---|
+| 409 | `daily_supply_disabled` | Gửi `evidence` hoặc gọi brief khi `enabled=false`. |
+| 403 | `not_a_scout` | Caller không nằm trong `scouts` (khi danh sách không rỗng). |
+| 422 | `evidence_invalid` | `evidence` không phải object; thiếu/sai `source_url` (không phải http/https có host), thiếu `source_name`, `observed` không phải object, `extra_sources` sai dạng. |
+| 422 | `evidence_unverifiable` | `verify_url=true` và HEAD/GET không trả 200–399 (timeout 6s). |
+| 429 | `daily_quota_exceeded` | `quota_used(caller, hôm nay) >= quota_per_muse` (chỉ đếm proposal `origin='muse_scout'`). Reset lúc `open_at` ngày kế. |
+| 409 | `daily_round_closed` | Round hôm nay đã `cutoff`/`delivered` (scheduler chốt sau 17:00) — không nhận proposal daily mới. |
+| 429 | `scout_cooldown` | Giữ nguyên cooldown 20 phút/proposal như cũ (kiểm sau quota). |
+| 422 | `invalid_date` | Route owner nhận `date` sai `YYYY-MM-DD`. |
+
+## Schema thêm (idempotent qua `service_daily_supply.ensure`)
+
+- `muse_proposals`: `origin TEXT NOT NULL DEFAULT 'radar'`, `supply_day TEXT`, `expire_at REAL`,
+  `heat_score REAL`, `delivered_at REAL`.
+- `topic_signals`: `origin TEXT NOT NULL DEFAULT 'radar'`, `submitted_by TEXT`.
+- Bảng `proposal_supply_days(day PK, status open|cutoff|delivered, opened_at, cutoff_at, deliver_at,
+  delivered_at, target_n, submitted_n, passed_review_n, hot_n, parked_n, rejected_n, digest_json, updated_at)`.
+
+## Config (`config/script_factory.yaml` → `daily_supply:`)
+
+```yaml
+daily_supply:
+  enabled: false            # Phase 1 pilot mới bật (env VIDEO_DAILY_SUPPLY=1 override)
+  timezone: "Asia/Ho_Chi_Minh"
+  open_at: "07:00"
+  cutoff_at: "17:00"
+  deliver_at: "20:00"
+  quota_per_muse: 2
+  target_per_day: 6
+  digest_max_items: 10
+  notify_mode: daily        # daily | instant | both
+  notify_empty: true
+  verify_url: true
+  scouts: ["muse-01", "muse-02", "muse-03"]
+  brief_md: "..."
+  sources_hint: [...]
+```
+
+Env override: `VIDEO_DAILY_SUPPLY` (1/0 → `enabled`), `VIDEO_DAILY_SUPPLY_QUOTA` (int),
+`VIDEO_DAILY_SUPPLY_TARGET` (int), `VIDEO_DAILY_SUPPLY_VERIFY_URL` (1/0),
+`VIDEO_DAILY_SUPPLY_SCHEDULER` (0 để tắt thread scheduler). Giá trị env sai định dạng bị bỏ qua.
+
+## Trạng thái Phase 0 & Phase sau
+
+- Đã có: schema, config (mặc định tắt), evidence branch + quota, brief, `owner_daily`,
+  `deliver_daily_supply` (web-only), `expire_at`/`notify_mode: daily`, scheduler thread,
+  step 4.5 `daily_scout`, test `tests/test_daily_supply.py`.
+- Chưa có (Phase 1/2): Telegram digest + callback `pd:ok`/`pd:no`, `parked`/heat gate `hot`-only
+  trong `_settle`, `GET /api/v1/muse/supply-stats`, frontend tab Daily, log `heat_mismatch`.

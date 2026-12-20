@@ -30,6 +30,8 @@ import yaml
 
 logger = logging.getLogger("video_system.script_factory")
 
+from . import service_heat
+from . import service_daily_supply
 from . import service_overlays as overlays
 from . import service_lease
 from . import service_prompt_authoring as prompt_authoring
@@ -111,6 +113,7 @@ def ensure(store: Store) -> None:
     cols = {r["name"] for r in store.query("PRAGMA table_info(topic_signals)")}
     if "priority_score" not in cols:
         store.execute("ALTER TABLE topic_signals ADD COLUMN priority_score REAL NOT NULL DEFAULT 0.0")
+    service_heat.ensure_heat_columns(store)
     store.execute(
         "CREATE INDEX IF NOT EXISTS idx_topic_signals_status "
         "ON topic_signals(status, priority_score DESC, created_at DESC)"
@@ -365,28 +368,92 @@ def scan_sources(store: Store, config_path: Path | None = None, timeout_sec: flo
                 source_results.append({"name": s_name, "ok": False, "error": str(exc)[:140]})
 
     res = ingest_signals(store, collected)
+    heat_enriched = 0
+    heat_failed = 0
+    try:
+        heat_cfg = service_heat.load_heat_config(cfg)
+    except Exception:  # noqa: BLE001 — lỗi đọc config heat không làm hỏng scan
+        heat_cfg = {"enrich_on_scan": False}
+    if heat_cfg.get("enrich_on_scan"):
+        # Tối đa 40 signal/scan để lỗi mạng/rate-limit không kéo dài scheduler.
+        for sig in res["signals"][:40]:
+            try:
+                service_heat.refresh_heat(store, sig["id"], cfg=heat_cfg)
+                heat_enriched += 1
+            except Exception as exc:  # noqa: BLE001 — enrich lỗi không làm sập scan
+                heat_failed += 1
+                logger.warning("heat enrich failed for signal %s: %s", sig.get("id"), exc)
     return {
         "added": res["added"],
         "skipped": res["skipped"],
         "sources": source_results,
+        "heat_enriched": heat_enriched,
+        "heat_failed": heat_failed,
     }
 
 
-def list_signals(store: Store, status: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+def list_signals(
+    store: Store,
+    status: str | None = None,
+    limit: int = 50,
+    tier: str | None = None,
+) -> list[dict[str, Any]]:
     """Liệt kê signal; `status` lọc theo SIGNAL_STATUSES
-    (new | proposed | in_production | rejected). Không truyền = tất cả."""
+    (new | proposed | in_production | rejected). Không truyền = tất cả.
+    `tier` lọc theo heat (hot | warm | cold) dùng ngưỡng từ heat_gate config.
+
+    Mỗi row trả kèm: `heat_score` (float), `heat_tier` (hot/warm/cold),
+    `heat_json` (chuỗi JSON gốc trong DB, giữ nguyên) và `heat` (dict đã parse
+    hoặc None) để client không phải tự parse.
+    """
     ensure(store)
+    if tier is not None and tier not in service_heat.HEAT_TIERS:
+        raise ValueError(f"tier phải là 1 trong {service_heat.HEAT_TIERS}.")
+    heat_cfg = service_heat.load_heat_config()
+    hot_t = float(heat_cfg.get("hot_threshold", service_heat.HOT_THRESHOLD))
+    warm_t = float(heat_cfg.get("warm_threshold", service_heat.WARM_THRESHOLD))
+
+    where: list[str] = []
+    params: list[Any] = []
     if status:
-        rows = store.query(
-            "SELECT * FROM topic_signals WHERE status=? ORDER BY priority_score DESC, created_at DESC LIMIT ?",
-            (status, int(limit)),
-        )
-    else:
-        rows = store.query(
-            "SELECT * FROM topic_signals ORDER BY priority_score DESC, created_at DESC LIMIT ?",
-            (int(limit),),
-        )
-    return rows
+        where.append("status=?")
+        params.append(status)
+    if tier == "hot":
+        where.append("heat_score >= ?")
+        params.append(hot_t)
+    elif tier == "warm":
+        where.append("heat_score >= ? AND heat_score < ?")
+        params.extend([warm_t, hot_t])
+    elif tier == "cold":
+        where.append("heat_score < ?")
+        params.append(warm_t)
+    sql = "SELECT * FROM topic_signals"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY priority_score DESC, created_at DESC LIMIT ?"
+    params.append(int(limit))
+    rows = store.query(sql, tuple(params))
+
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        try:
+            score = float(item.get("heat_score") or 0.0)
+        except (TypeError, ValueError):
+            score = 0.0
+        item["heat_score"] = score
+        item["heat_tier"] = service_heat.heat_tier(score, hot=hot_t, warm=warm_t)
+        raw_json = item.get("heat_json")
+        parsed: dict[str, Any] | None = None
+        if raw_json:
+            try:
+                val = json.loads(raw_json)
+                parsed = val if isinstance(val, dict) else None
+            except (TypeError, ValueError):
+                parsed = None
+        item["heat"] = parsed
+        out.append(item)
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -1082,6 +1149,35 @@ def next_factory_task(store: Store, caller: str, proposals_svc: Any = None) -> d
                 }
         except Exception:
             pass
+
+    # 4.5 Daily scout (chỉ khi daily supply bật): giao brief để muse tự cào.
+    # Không đổi hành vi khi disabled (mặc định Phase 0) — rơi thẳng xuống signal_pitch.
+    try:
+        daily_enabled = bool(service_daily_supply.load_daily_config().get("enabled"))
+    except Exception:  # noqa: BLE001 — config lỗi không làm hỏng dispatch
+        daily_enabled = False
+    if daily_enabled:
+        try:
+            brief = service_daily_supply.muse_brief(store, caller)
+        except Exception:  # noqa: BLE001 — DailySupplyError/DB lỗi → bỏ qua bước này
+            brief = None
+        if (
+            brief
+            and brief.get("status") == "open"
+            and brief.get("is_scout")
+            and int(brief.get("quota_left") or 0) > 0
+            and int(brief.get("submitted_today") or 0) < int(brief.get("target_per_day") or 0)
+        ):
+            return {
+                "shot": None,
+                "reason": "daily_scout",
+                "item_id": None,
+                "claim_lease_until": None,
+                "script_factory": {
+                    "brief": brief,
+                    "submit_endpoint": "/api/v1/muse-proposals",
+                },
+            }
 
     # 5. Signal Pitch (ưu tiên Outlier cao nhất trước)
     for sig in store.query(

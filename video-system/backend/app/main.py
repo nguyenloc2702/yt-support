@@ -48,6 +48,7 @@ from . import service_prompt_authoring as prompt_authoring
 from . import service_overlays as overlays
 from . import service_video_qc as video_qc
 from . import service_script_factory as script_factory
+from . import service_daily_supply
 from . import service_janitor as janitor
 from . import service_contract as contract
 from . import service_rate_limit as ratelimit
@@ -187,6 +188,8 @@ def _start_news_scheduler() -> None:
     start_telegram_bot(store, shorts, youtube_svc=youtube, proposals_svc=proposals)
     # Muse proposals: quét awaiting_owner quá hạn mỗi giờ (mặc định bật)
     proposals.start_expire_scheduler()
+    # Daily supply: round ngày (cutoff/deliver); chỉ chạy khi daily_supply.enabled
+    service_daily_supply.start_daily_supply_scheduler(store)
     # Bảng chat agent: dọn tin cũ theo retention (mặc định 30 ngày)
     chat.start_retention_worker()
     # Brief: tự duyệt objection-window trong giờ làm việc (scheduler, không read-path)
@@ -3514,7 +3517,12 @@ async def post_script_factory_scan_signals(request: Request):
 
 
 @app.get("/api/v1/script-factory/signals")
-def get_script_factory_signals(status: str | None = None, limit: int = 50, request: Request = None):
+def get_script_factory_signals(
+    status: str | None = None,
+    limit: int = 50,
+    tier: str | None = None,
+    request: Request = None,
+):
     auth.require(request, "read")
     if status and status not in script_factory.SIGNAL_STATUSES:
         raise ApiError(
@@ -3522,7 +3530,15 @@ def get_script_factory_signals(status: str | None = None, limit: int = 50, reque
             f"status phải là 1 trong {script_factory.SIGNAL_STATUSES}.",
             "invalid_status",
         )
-    return {"signals": script_factory.list_signals(store, status=status, limit=limit)}
+    if tier and tier not in script_factory.service_heat.HEAT_TIERS:
+        raise ApiError(
+            422,
+            f"tier phải là 1 trong {script_factory.service_heat.HEAT_TIERS}.",
+            "invalid_tier",
+        )
+    return {"signals": script_factory.list_signals(
+        store, status=status, limit=limit, tier=tier or None
+    )}
 
 
 @app.get("/api/v1/script-factory/jobs")
@@ -3622,7 +3638,7 @@ def get_maintenance_purge(request: Request = None):
 _WORK_REASONS = {
     "blind_gate", "shadow_prompt_review", "needs_thumbnail",
     "script_critique", "script_revision", "script_write", "script_research",
-    "long_proposal_review", "signal_pitch",
+    "long_proposal_review", "signal_pitch", "daily_scout",
 }
 
 
@@ -4059,6 +4075,38 @@ async def post_muse_proposal(request: Request):
             201, replay_status_200=True, add_replay_flag=True, reject_cross_caller=True,
         )
     except ProposalError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.get("/api/v1/muse/daily-supply")
+def get_muse_daily_supply(request: Request = None):
+    """Brief daily supply cho muse: quota, cutoff, nguồn gợi ý, checklist evidence."""
+    auth.require(request, "read")
+    caller, _ = auth.identity_for(request)
+    try:
+        return service_daily_supply.muse_brief(store, caller)
+    except service_daily_supply.DailySupplyError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.get("/api/v1/owner/daily-proposals")
+def get_owner_daily_proposals(date: str = "", request: Request = None):
+    """Bảng daily cho owner: funnel + proposal awaiting_owner của ngày (mặc định hôm nay)."""
+    auth.require(request, "admin")
+    day = date or service_daily_supply.local_day()
+    try:
+        return service_daily_supply.owner_daily(store, day)
+    except service_daily_supply.DailySupplyError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.post("/api/v1/owner/daily-proposals/{date}/deliver")
+def post_owner_daily_deliver(date: str, force: bool = False, request: Request = None):
+    """Chốt digest daily (web). Phase 0 chưa gửi Telegram; force=1 soạn lại digest."""
+    auth.require(request, "admin")
+    try:
+        return service_daily_supply.deliver_daily_supply(store, date, force=force)
+    except service_daily_supply.DailySupplyError as e:
         raise ApiError(e.status_code, e.message, e.code)
 
 

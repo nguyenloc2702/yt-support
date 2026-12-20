@@ -72,3 +72,38 @@ primary_feeds:
   - name: "Hacker News Best"
     url: "https://hnrss.org/best"
     style_profile: "stick_hero"
+
+# Heat gate (Phase 0 — chỉ đo, chưa enforce). Xem plans/2026-12-20-signal-heat-gate.md
+heat_gate:
+  mode: shadow            # off | shadow | on (Phase 0 chỉ đọc, chưa enforce)
+  hot_threshold: 55
+  warm_threshold: 35
+  cache_ttl_sec: 7200
+  # Phase 0: TẮT enrich lúc scan (enrich tuần tự 40 signal × 3 nguồn có thể kéo dài
+  # scan ~34 phút worst-case — QA finding M1). Bật lại ở Phase 1 sau khi bound/parallel.
+  enrich_on_scan: false
+  timeout_sec: 6
+  weights:
+    yt_outlier: 40
+    hn: 20
+    reddit: 15
+    gdelt: 15
+    freshness: 10
+
+# Daily Proposal Supply (Phase 0 — web-only, chưa gửi Telegram; mặc định tắt).
+# Xem plans/2026-12-20-daily-proposal-supply.md và docs/DAILY_SUPPLY.md
+daily_supply:
+  enabled: false            # Phase 1 pilot mới bật (env VIDEO_DAILY_SUPPLY=1 override)
+  timezone: "Asia/Ho_Chi_Minh"
+  open_at: "07:00"
+  cutoff_at: "17:00"
+  deliver_at: "20:00"
+  quota_per_muse: 2
+  target_per_day: 6
+  digest_max_items: 10
+  notify_mode: daily        # daily | instant | both
+  notify_empty: true
+  verify_url: true
+  scouts: ["muse-01", "muse-02", "muse-03"]
+  brief_md: "Hôm nay ưu tiên chủ đề có bài báo/sự kiện lớn trong 48h; nộp kèm evidence: source_url + source_name + số liệu quan sát được (points/views/upvotes) + observed_at. Không trùng title với 72h qua; phải có nghịch lý rõ, hình ảnh hóa được, >= 2 số liệu có nguồn, >= 2 visual_scenes."
+  sources_hint: ["Hacker News Best", "Reddit r/space + r/science", "Smithsonian Magazine", "NASA", "Ars Technica", "Wikipedia Featured", "13 kênh YouTube trong config"]

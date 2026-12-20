@@ -27,6 +27,7 @@ from typing import Any
 import httpx
 
 from . import new_id, now
+from . import service_daily_supply
 from .config import resolve_style_profile
 from .store import Store
 
@@ -191,6 +192,13 @@ class ProposalService:
                     self.store.execute(f"ALTER TABLE muse_proposals ADD COLUMN {col} {col_def}")
         except Exception:
             pass
+        # Cột/bảng daily supply (origin, supply_day, expire_at, heat_score,
+        # delivered_at, proposal_supply_days) — ensure idempotent, bỏ qua nếu
+        # bảng chưa tồn tại (giống _ensure_long_columns ở trên).
+        try:
+            service_daily_supply.ensure(self.store)
+        except Exception:
+            pass
 
     # -- helpers ---------------------------------------------------------------
 
@@ -326,6 +334,11 @@ class ProposalService:
             "key_numbers": _json_list(row.get("key_numbers_json")),
             "visual_scenes": _json_list(row.get("visual_scenes_json")),
             "signal_id": row.get("signal_id"),
+            "origin": row.get("origin") or "radar",
+            "supply_day": row.get("supply_day"),
+            "expire_at": row.get("expire_at"),
+            "heat_score": row.get("heat_score"),
+            "delivered_at": row.get("delivered_at"),
             "status": row["status"],
             "priority": int(row["priority"] or 3),
             "signals": int(row["signals"] or 1),
@@ -349,7 +362,81 @@ class ProposalService:
     def create_proposal(self, caller: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Muse đẩy đề xuất. Trùng ý (title chuẩn hóa hoặc source_url) trong 72h
         → gộp: signals +1 trên proposal cũ, trả deduped=true — cho thấy nhiều
-        muse cùng nghĩ một ý thay vì tạo trùng."""
+        muse cùng nghĩ một ý thay vì tạo trùng.
+
+        Daily supply (Phase 0): nếu payload có `evidence` → bắt buộc là scout,
+        kiểm tra bằng chứng + quota ngày, tạo/khớp signal `muse_scout`, snapshot
+        `heat_score` server-side vào proposal (`origin='muse_scout'`, `supply_day`).
+        """
+        # -- Daily supply evidence branch (chạy trước validate nội dung) --------
+        evidence = payload.get("evidence")
+        daily_cfg: dict[str, Any] | None = None
+        evidence_url: str | None = None
+        evidence_name: str | None = None
+        evidence_observed: dict[str, Any] = {}
+        evidence_extra: list[Any] | None = None
+        if evidence is not None:
+            if not isinstance(evidence, dict):
+                raise ProposalError(422, "evidence phải là object JSON.", "evidence_invalid")
+            daily_cfg = service_daily_supply.load_daily_config()
+            if not daily_cfg.get("enabled"):
+                raise ProposalError(
+                    409, "Tính năng daily supply đang tắt.", "daily_supply_disabled"
+                )
+            scouts = daily_cfg.get("scouts") or []
+            if scouts and caller not in scouts:
+                raise ProposalError(
+                    403,
+                    "Chỉ muse trong danh sách scout được nộp proposal daily.",
+                    "not_a_scout",
+                )
+            ev_url = evidence.get("source_url")
+            if not service_daily_supply.is_valid_http_url(ev_url):
+                raise ProposalError(
+                    422,
+                    "evidence.source_url phải là URL http/https hợp lệ.",
+                    "evidence_invalid",
+                )
+            ev_name = evidence.get("source_name")
+            if not isinstance(ev_name, str) or not ev_name.strip():
+                raise ProposalError(
+                    422, "evidence.source_name là bắt buộc.", "evidence_invalid"
+                )
+            observed = evidence.get("observed")
+            if observed is not None and not isinstance(observed, dict):
+                raise ProposalError(422, "evidence.observed phải là object.", "evidence_invalid")
+            extra_sources = evidence.get("extra_sources")
+            if extra_sources is not None:
+                if not isinstance(extra_sources, list):
+                    raise ProposalError(
+                        422, "evidence.extra_sources phải là list.", "evidence_invalid"
+                    )
+                for idx, item in enumerate(extra_sources):
+                    if not isinstance(item, dict):
+                        raise ProposalError(
+                            422,
+                            f"evidence.extra_sources[{idx}] phải là object.",
+                            "evidence_invalid",
+                        )
+                    if not service_daily_supply.is_valid_http_url(item.get("source_url")):
+                        raise ProposalError(
+                            422,
+                            f"evidence.extra_sources[{idx}].source_url phải là URL "
+                            "http/https hợp lệ.",
+                            "evidence_invalid",
+                        )
+                    item_name = item.get("source_name")
+                    if not isinstance(item_name, str) or not item_name.strip():
+                        raise ProposalError(
+                            422,
+                            f"evidence.extra_sources[{idx}].source_name là bắt buộc.",
+                            "evidence_invalid",
+                        )
+            evidence_url = str(ev_url).strip()
+            evidence_name = ev_name.strip()
+            evidence_observed = observed if isinstance(observed, dict) else {}
+            evidence_extra = extra_sources
+
         title = (payload.get("title") or "").strip()
         hook = (payload.get("hook") or "").strip()
         if not title or not hook:
@@ -381,7 +468,9 @@ class ProposalService:
         angle = (payload.get("angle") or "").strip() or None
         source_note = (payload.get("source_note") or "").strip() or None
         paradox = (payload.get("paradox") or "").strip() or None
-        signal_id = (payload.get("signal_id") or "").strip() or None
+        raw_signal_id = (payload.get("signal_id") or "").strip() or None
+        # Có evidence → server tự tạo/khớp signal muse_scout, bỏ qua signal_id client gửi.
+        signal_id = None if evidence is not None else raw_signal_id
         raw_sp = (payload.get("style_profile") or "").strip() or None
         style_profile = resolve_style_profile(raw_sp)["id"] if (raw_sp or mode == "long_video") else None
         key_numbers = payload.get("key_numbers")
@@ -393,6 +482,35 @@ class ProposalService:
                 raise ProposalError(422, "long_video proposal cần ít nhất 2 `key_numbers` có nguồn.", "validation_error")
             if not isinstance(visual_scenes, list) or len(visual_scenes) < 2:
                 raise ProposalError(422, "long_video proposal cần ít nhất 2 `visual_scenes`.", "validation_error")
+
+        if evidence is not None and daily_cfg is not None:
+            # Round đã cutoff/delivered → không nhận proposal daily mới nữa
+            # (plan §2: 17:00 chốt sổ; tránh proposal rơi sau giờ deliver).
+            today_local = service_daily_supply.local_day(tz=daily_cfg.get("timezone"))
+            try:
+                round_row = self.store.query_one(
+                    "SELECT status FROM proposal_supply_days WHERE day=?", (today_local,)
+                )
+            except Exception:  # noqa: BLE001 — bảng chưa có (DB cũ) → coi như chưa chốt
+                round_row = None
+            if round_row and str(round_row.get("status") or "open") in {"cutoff", "delivered"}:
+                raise ProposalError(
+                    409,
+                    "Round daily hôm nay đã chốt (cutoff/delivered), không nhận proposal mới.",
+                    "daily_round_closed",
+                )
+            # source_url hiệu lực: payload.source_url nếu có, không thì evidence.source_url.
+            if source_url is not None and not service_daily_supply.is_valid_http_url(source_url):
+                raise ProposalError(
+                    422, "source_url phải là URL http/https hợp lệ.", "evidence_invalid"
+                )
+            source_url = source_url or evidence_url
+            if daily_cfg.get("verify_url") and not service_daily_supply.verify_url(source_url):
+                raise ProposalError(
+                    422,
+                    f"Không kiểm chứng được source_url: {source_url}",
+                    "evidence_unverifiable",
+                )
 
         cutoff = now() - DEDUPE_WINDOW_SEC
         title_norm = _normalize_title(title)
@@ -423,6 +541,19 @@ class ProposalService:
                 "signals": int(existing["signals"]) + 1,
             }
 
+        # Quota daily chạy SAU dedupe (gộp trùng không tiêu quota) và TRƯỚC
+        # cooldown để thông báo đúng lý do khi đã hết lượt trong ngày.
+        if evidence is not None and daily_cfg is not None:
+            used = service_daily_supply.quota_used(self.store, caller, cfg=daily_cfg)
+            quota = int(daily_cfg.get("quota_per_muse", 2))
+            if used >= quota:
+                raise ProposalError(
+                    429,
+                    f"Hôm nay {caller} đã nộp {used}/{quota} proposal daily. "
+                    "Quota reset lúc 00:00 ngày mai (giờ local của hệ thống).",
+                    "daily_quota_exceeded",
+                )
+
         # Giãn cách giữa hai đề xuất MỚI của cùng một muse. Đặt sau nhánh dedupe
         # để gộp trùng vẫn chạy — chỉ chặn việc đẻ thêm ý mới liên tục. Không có
         # luật này thì một muse đẩy 12 đề xuất/15 phút trong khi khâu chấm không
@@ -445,26 +576,65 @@ class ProposalService:
                         "scout_cooldown",
                     )
 
+        heat_score = 0.0
+        origin = "radar"
+        supply_day: str | None = None
+        new_signal_id: str | None = None
+        if evidence is not None and daily_cfg is not None:
+            res = service_daily_supply.create_muse_signal(
+                self.store,
+                caller=caller,
+                title=title,
+                source_url=source_url or evidence_url or "",
+                source_name=evidence_name or caller,
+                observed=evidence_observed,
+                observed_at=evidence.get("observed_at"),
+                extra_sources=evidence_extra,
+                style_profile=style_profile or "stick_hero",
+                summary=source_note or hook,
+                cfg=daily_cfg,
+            )
+            signal_id = res["signal"]["id"]
+            if not res.get("reused"):
+                new_signal_id = signal_id
+            heat_score = float((res.get("heat") or {}).get("score") or 0.0)
+            origin = "muse_scout"
+            supply_day = service_daily_supply.local_day(tz=daily_cfg.get("timezone"))
+
         pid = new_id("prop")
         t = now()
-        with self.store.transaction() as conn:
-            conn.execute(
-                "INSERT INTO muse_proposals (id,proposer,title,title_norm,hook,angle,"
-                "source_url,source_note,mode,lang,target_seconds,style_profile,paradox,"
-                "key_numbers_json,visual_scenes_json,signal_id,status,priority,"
-                "signals,created_at,updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'proposed',3,1,?,?)",
-                (
-                    pid, caller, title, title_norm, hook, angle, source_url, source_note,
-                    mode, lang, target_seconds, style_profile, paradox,
-                    json.dumps(key_numbers, ensure_ascii=False) if key_numbers else None,
-                    json.dumps(visual_scenes, ensure_ascii=False) if visual_scenes else None,
-                    signal_id, t, t,
-                ),
-            )
-            # Một signal chỉ thuộc một proposal. CAS hỏng → raise → rollback insert.
-            if signal_id:
-                self._claim_signal(signal_id, pid, t)
+        try:
+            with self.store.transaction() as conn:
+                conn.execute(
+                    "INSERT INTO muse_proposals (id,proposer,title,title_norm,hook,angle,"
+                    "source_url,source_note,mode,lang,target_seconds,style_profile,paradox,"
+                    "key_numbers_json,visual_scenes_json,signal_id,status,priority,"
+                    "signals,origin,supply_day,heat_score,created_at,updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'proposed',3,1,?,?,?,?,?)",
+                    (
+                        pid, caller, title, title_norm, hook, angle, source_url, source_note,
+                        mode, lang, target_seconds, style_profile, paradox,
+                        json.dumps(key_numbers, ensure_ascii=False) if key_numbers else None,
+                        json.dumps(visual_scenes, ensure_ascii=False) if visual_scenes else None,
+                        signal_id, origin, supply_day, heat_score, t, t,
+                    ),
+                )
+                # Một signal chỉ thuộc một proposal. CAS hỏng → raise → rollback insert.
+                if signal_id:
+                    self._claim_signal(signal_id, pid, t)
+        except Exception:
+            # Signal vừa tạo mà proposal insert/claim hỏng → dọn để không mồ côi.
+            # Chỉ xoá signal còn 'new' + chưa gắn proposal (không đụng signal đã bị claim).
+            if new_signal_id:
+                try:
+                    self.store.execute(
+                        "DELETE FROM topic_signals WHERE id=? AND status='new' "
+                        "AND proposal_id IS NULL",
+                        (new_signal_id,),
+                    )
+                except Exception as exc:  # noqa: BLE001 — dọn best-effort
+                    logger.warning("khong don duoc signal moi %s: %s", new_signal_id, exc)
+            raise
         return {"deduped": False, "proposal": self.get_proposal(pid, caller=caller)}
 
     # -- review dispatch ---------------------------------------------------------
@@ -827,14 +997,49 @@ class ProposalService:
     def expire_stale(self) -> dict[str, Any]:
         """Scheduler gọi: awaiting_owner quá hạn → expired (owner không phản hồi).
         Mỗi proposal hết hạn được báo Telegram (Q4) — hết hạn im lặng là lỗ hổng
-        quan sát: owner không biết pipeline đã ngừng chờ mình."""
-        cutoff = now() - expire_hours() * 3600.0
-        rows = self.store.query(
-            "SELECT * FROM muse_proposals WHERE status='awaiting_owner' AND decided_at < ?",
-            (cutoff,),
-        )
+        quan sát: owner không biết pipeline đã ngừng chờ mình.
+
+        Hạn chờ: `expire_at` nếu có (daily: delivered_at + expire_hours), còn lại
+        radar dùng `decided_at + expire_hours`. Proposal daily chưa được giao
+        digest (supply_day có, delivered_at NULL, expire_at NULL) KHÔNG bị expire
+        trước khi owner kịp nhận bản tin.
+        """
         t = now()
+        expire_sec = expire_hours() * 3600.0
+        # Miễn trừ "daily chưa giao digest" chỉ áp khi daily supply đang bật;
+        # tắt tính năng giữa chừng → proposal daily cũ quay về hạn decided_at+12h
+        # để không kẹt vĩnh viễn (QA finding M2).
+        try:
+            daily_enabled = bool(service_daily_supply.load_daily_config().get("enabled"))
+        except Exception:  # noqa: BLE001
+            daily_enabled = False
+        rows = self.store.query(
+            "SELECT * FROM muse_proposals WHERE status='awaiting_owner'"
+        )
+        due: list[dict[str, Any]] = []
         for r in rows:
+            exp = r.get("expire_at")
+            if (
+                daily_enabled
+                and r.get("supply_day") is not None
+                and r.get("delivered_at") is None
+                and exp is None
+            ):
+                continue
+            deadline: float | None = None
+            if exp is not None:
+                try:
+                    deadline = float(exp)
+                except (TypeError, ValueError):
+                    deadline = None
+            elif r.get("decided_at") is not None:
+                try:
+                    deadline = float(r["decided_at"]) + expire_sec
+                except (TypeError, ValueError):
+                    deadline = None
+            if deadline is not None and deadline < t:
+                due.append(r)
+        for r in due:
             with self.store.transaction() as conn:
                 conn.execute(
                     "UPDATE muse_proposals SET status='expired', decided_at=?, updated_at=? WHERE id=?",
@@ -900,7 +1105,7 @@ class ProposalService:
                 )
         if stale_expired:
             logger.info("expire_stale: %d de xuat chua chot qua han", stale_expired)
-        return {"expired": len(rows), "stale_expired": stale_expired}
+        return {"expired": len(due), "stale_expired": stale_expired}
 
     # -- queries -----------------------------------------------------------------
 
@@ -1016,12 +1221,31 @@ class ProposalService:
 
     def _notify_owner(self, proposal_id: str) -> None:
         """Gửi Telegram cho owner khi proposal đủ 2/3 pass. Telegram chưa cấu
-        hình → log và bỏ qua (không làm hỏng flow chấm)."""
+        hình → log và bỏ qua (không làm hỏng flow chấm).
+
+        notify_mode='daily' (mặc định) → proposal thuộc round daily (supply_day
+        khác NULL) không gửi tin lẻ; owner nhận digest lúc deliver. Proposal
+        radar (supply_day NULL) vẫn gửi tin lẻ như cũ.
+        """
         try:
+            row = self._get(proposal_id)
+            if row.get("supply_day") is not None:
+                try:
+                    daily_cfg = service_daily_supply.load_daily_config()
+                except Exception:  # noqa: BLE001 — config lỗi không chặn flow
+                    daily_cfg = {}
+                # Chỉ bỏ tin lẻ khi daily supply ĐANG BẬT + notify_mode='daily'.
+                # Tắt tính năng giữa chừng (kill-switch) → quay về gửi tin lẻ như
+                # cũ, tránh proposal daily cũ bị kẹt im lặng (QA finding M2).
+                if daily_cfg.get("enabled") and daily_cfg.get("notify_mode", "daily") == "daily":
+                    logger.info(
+                        "proposal %s thuộc daily supply — bỏ qua tin lẻ (notify_mode=daily)",
+                        proposal_id,
+                    )
+                    return
             if not self._telegram_configured():
                 logger.info("proposal %s awaiting_owner (telegram chưa cấu hình)", proposal_id)
                 return
-            row = self._get(proposal_id)
             reviews = self._reviews(proposal_id)
             e = html.escape
             lines = [

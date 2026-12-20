@@ -1,0 +1,667 @@
+"""Tests cho Phase 0 heat gate: chấm điểm, cache, cột DB, lọc tier, enrich scan.
+
+Không gọi mạng thật: mọi fetcher được inject giả; scan_sources dùng httpx giả.
+"""
+from __future__ import annotations
+
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from backend.app import service_heat as heat
+from backend.app import service_script_factory as sf
+from backend.app.store import SQLiteStore
+
+
+@pytest.fixture()
+def store(tmp_path):
+    st = SQLiteStore(tmp_path / "heat.db")
+    sf.ensure(st)
+    return st
+
+
+def _signal(
+    *,
+    title: str = "Why NASA Must Destroy a $150B Station",
+    source_kind: str = "primary_feed",
+    url: str | None = "https://nasa.gov/iss",
+    metrics: dict | None = None,
+    created_at: float | None = None,
+) -> dict:
+    return {
+        "id": "sig_test",
+        "source_kind": source_kind,
+        "source_name": "NASA",
+        "title": title,
+        "url": url,
+        "metrics_json": json.dumps(metrics if metrics is not None else {"source_kind": source_kind}),
+        "created_at": time.time() if created_at is None else created_at,
+        "status": "new",
+    }
+
+
+def _offline_fetchers(**overrides) -> dict:
+    """Fetcher giả mặc định trả None; override từng nguồn khi cần."""
+    base = {
+        "hn_points": lambda s: None,
+        "reddit_upvotes": lambda s: None,
+        "gdelt_outlets": lambda s: None,
+    }
+    base.update(overrides)
+    return base
+
+
+def test_heat_tier_boundaries():
+    """Biên tier: 54.99 warm, 55 hot, 35 warm, 34.99 cold (ngưỡng mặc định)."""
+    assert heat.heat_tier(54.99) == "warm"
+    assert heat.heat_tier(55) == "hot"
+    assert heat.heat_tier(55.0) == "hot"
+    assert heat.heat_tier(35) == "warm"
+    assert heat.heat_tier(35.0) == "warm"
+    assert heat.heat_tier(34.99) == "cold"
+    assert heat.heat_tier(0) == "cold"
+    assert heat.heat_tier(100) == "hot"
+
+
+def test_load_heat_config_reads_yaml_block_and_env(monkeypatch):
+    """Config đọc khối heat_gate từ yaml; env override được các ngưỡng/TTL."""
+    cfg = heat.load_heat_config()
+    assert cfg["hot_threshold"] == 55.0
+    assert cfg["warm_threshold"] == 35.0
+    assert cfg["cache_ttl_sec"] == 7200.0
+    assert cfg["weights"] == heat.HEAT_WEIGHTS
+    # Phase 0: enrich lúc scan TẮT mặc định (QA finding M1 — tránh scan kéo dài ~34 phút).
+    assert cfg["enrich_on_scan"] is False
+    monkeypatch.setenv("VIDEO_HEAT_HOT_THRESHOLD", "60")
+    monkeypatch.setenv("VIDEO_HEAT_ENRICH", "0")
+    cfg2 = heat.load_heat_config()
+    assert cfg2["hot_threshold"] == 60.0
+    assert cfg2["enrich_on_scan"] is False
+
+
+def test_compute_heat_component_thresholds():
+    """Từng thành phần đúng mốc điểm theo plan §3."""
+    now = 1_800_000_000.0
+    fresh_sig = _signal(created_at=now - 3600)
+
+    # HN: 300→20, 299→12, 99→6, 29→0
+    for raw, expected in ((300, 20), (299, 12), (99, 6), (29, 0)):
+        out = heat.compute_heat(
+            fresh_sig,
+            fetchers=_offline_fetchers(hn_points=lambda s, v=raw: v),
+            now=now,
+        )
+        assert out["breakdown"]["hn"]["points"] == expected, raw
+
+    # Reddit: 1000→15, 999→10, 299→5, 99→0
+    for raw, expected in ((1000, 15), (999, 10), (299, 5), (99, 0)):
+        out = heat.compute_heat(
+            fresh_sig,
+            fetchers=_offline_fetchers(reddit_upvotes=lambda s, v=raw: v),
+            now=now,
+        )
+        assert out["breakdown"]["reddit"]["points"] == expected, raw
+
+    # GDELT: 40→15, 39→10, 14→5, 4→0
+    for raw, expected in ((40, 15), (39, 10), (14, 5), (4, 0)):
+        out = heat.compute_heat(
+            fresh_sig,
+            fetchers=_offline_fetchers(gdelt_outlets=lambda s, v=raw: v),
+            now=now,
+        )
+        assert out["breakdown"]["gdelt"]["points"] == expected, raw
+
+    # yt_outlier: is_outlier True, ratio 2.5, views 200000 → 40
+    yt = _signal(
+        source_kind="youtube_channel",
+        metrics={"is_outlier": True, "outlier_ratio": 2.5, "views": 200000},
+        created_at=now,
+    )
+    out = heat.compute_heat(yt, fetchers=_offline_fetchers(), now=now)
+    assert out["breakdown"]["yt_outlier"]["points"] == 40
+
+    # Chuỗi "false" không phải outlier (so sánh `is True`, không truthy).
+    yt_false = _signal(
+        source_kind="youtube_channel",
+        metrics={"is_outlier": "false", "outlier_ratio": 2.5, "views": 200000},
+        created_at=now,
+    )
+    out = heat.compute_heat(yt_false, fetchers=_offline_fetchers(), now=now)
+    assert out["breakdown"]["yt_outlier"]["points"] == 0
+
+    # views < 100000 → 0 dù is_outlier true.
+    yt_low = _signal(
+        source_kind="youtube_channel",
+        metrics={"is_outlier": True, "outlier_ratio": 5.0, "views": 99999},
+        created_at=now,
+    )
+    out = heat.compute_heat(yt_low, fetchers=_offline_fetchers(), now=now)
+    assert out["breakdown"]["yt_outlier"]["points"] == 0
+
+    # Thiếu outlier_ratio nhưng có views + channel_median_views → tự tính ratio.
+    yt_calc = _signal(
+        source_kind="youtube_channel",
+        metrics={"is_outlier": True, "views": 200000, "channel_median_views": 100000},
+        created_at=now,
+    )
+    out = heat.compute_heat(yt_calc, fetchers=_offline_fetchers(), now=now)
+    assert out["breakdown"]["yt_outlier"]["points"] == 40
+
+    # freshness: 48h→10, 3 ngày→6, 10 ngày→3, 20 ngày→0
+    for age_hours, expected in ((48, 10), (72, 6), (240, 3), (480, 0)):
+        sig = _signal(created_at=now - age_hours * 3600)
+        out = heat.compute_heat(sig, fetchers=_offline_fetchers(), now=now)
+        assert out["breakdown"]["freshness"]["points"] == expected, age_hours
+
+
+def test_compute_heat_sum_tier_and_fetcher_error_isolated():
+    """Cộng tổng/tier đúng; fetcher raise → thành phần 0 + errors, không crash."""
+    now = 1_800_000_000.0
+    sig = _signal(
+        source_kind="youtube_channel",
+        metrics={"is_outlier": True, "outlier_ratio": 2.0, "views": 150000},
+        created_at=now - 48 * 3600,
+    )
+    out = heat.compute_heat(
+        sig,
+        fetchers={
+            "hn_points": lambda s: 300,      # 20
+            "reddit_upvotes": lambda s: 100,  # 5
+            "gdelt_outlets": lambda s: 5,     # 5
+        },
+        now=now,
+    )
+    # 40 + 20 + 5 + 5 + 10 = 80 → hot
+    assert out["score"] == 80.0
+    assert out["tier"] == "hot"
+    assert out["checked_at"] == now
+    assert set(out["breakdown"]["errors"].keys()) == set()
+    assert "youtube_channel" in out["sources"]
+    assert "hn_algolia" in out["sources"]
+    assert "reddit" in out["sources"]
+    assert "gdelt" in out["sources"]
+
+    def _boom(_sig):
+        raise RuntimeError("upstream down")
+
+    out2 = heat.compute_heat(
+        sig,
+        fetchers={
+            "hn_points": _boom,
+            "reddit_upvotes": lambda s: 0,
+            "gdelt_outlets": lambda s: 0,
+        },
+        now=now,
+    )
+    assert out2["breakdown"]["hn"]["points"] == 0
+    assert "hn" in out2["breakdown"]["errors"]
+    assert "upstream down" in out2["breakdown"]["errors"]["hn"]
+    # 40 yt + 0 + 0 + 0 + 10 fresh = 50 → warm
+    assert out2["score"] == 50.0
+    assert out2["tier"] == "warm"
+
+
+def test_refresh_heat_persists_and_uses_cache(store):
+    """refresh_heat lưu DB; lần 2 trong TTL không gọi fetcher lại; force gọi lại."""
+    sig = sf.ingest_signals(store, [{
+        "source_kind": "primary_feed",
+        "source_name": "NASA",
+        "title": "Why NASA Must Destroy a $150B Station",
+        "url": "https://nasa.gov/iss-deorbit",
+        "style_profile": "3d_exploded",
+    }])["signals"][0]
+
+    calls = {"hn": 0, "reddit": 0, "gdelt": 0}
+
+    def hn(_s):
+        calls["hn"] += 1
+        return 120
+
+    def reddit(_s):
+        calls["reddit"] += 1
+        return 350
+
+    def gdelt(_s):
+        calls["gdelt"] += 1
+        return 20
+
+    fetchers = {"hn_points": hn, "reddit_upvotes": reddit, "gdelt_outlets": gdelt}
+    t0 = time.time()
+    first = heat.refresh_heat(store, sig["id"], fetchers=fetchers, now=t0)
+    assert first is not None
+    # 0 yt + 12 hn + 10 reddit + 10 gdelt + 10 fresh = 42 → warm
+    assert first["score"] == 42.0
+    assert first["tier"] == "warm"
+    assert calls == {"hn": 1, "reddit": 1, "gdelt": 1}
+
+    row = store.query_one(
+        "SELECT heat_score, heat_json, heat_checked_at FROM topic_signals WHERE id=?",
+        (sig["id"],),
+    )
+    assert row["heat_score"] == 42.0
+    assert json.loads(row["heat_json"])["score"] == 42.0
+    assert row["heat_checked_at"] == t0
+
+    # Trong TTL (now + 100 < 7200) → trả cache, không gọi fetcher.
+    second = heat.refresh_heat(store, sig["id"], fetchers=fetchers, now=t0 + 100)
+    assert second is not None
+    assert second["score"] == 42.0
+    assert second["tier"] == "warm"
+    assert calls == {"hn": 1, "reddit": 1, "gdelt": 1}
+
+    # force=True → gọi lại fetcher.
+    heat.refresh_heat(store, sig["id"], force=True, fetchers=fetchers, now=t0 + 101)
+    assert calls == {"hn": 2, "reddit": 2, "gdelt": 2}
+
+    # Quá TTL tính từ lần force (t0+101) → tự tính lại.
+    heat.refresh_heat(store, sig["id"], fetchers=fetchers, now=t0 + 101 + 7201)
+    assert calls == {"hn": 3, "reddit": 3, "gdelt": 3}
+
+    # id không tồn tại → None.
+    assert heat.refresh_heat(store, "sig_missing", fetchers=fetchers) is None
+
+
+def test_ensure_heat_columns_idempotent_and_migrates_old_db(store):
+    """ensure_heat_columns: đủ 3 cột, gọi 2 lần không lỗi, DB cũ tự ALTER."""
+    cols = {r["name"] for r in store.query("PRAGMA table_info(topic_signals)")}
+    assert {"heat_score", "heat_json", "heat_checked_at"} <= cols
+    heat.ensure_heat_columns(store)
+    heat.ensure_heat_columns(store)
+    cols_again = {r["name"] for r in store.query("PRAGMA table_info(topic_signals)")}
+    assert {"heat_score", "heat_json", "heat_checked_at"} <= cols_again
+
+    # DB cũ: bảng topic_signals chưa có cột heat.
+    old = SQLiteStore(store.path.parent / "old.db")
+    old.execute(
+        "CREATE TABLE topic_signals ("
+        "id TEXT PRIMARY KEY, source_kind TEXT NOT NULL, source_name TEXT NOT NULL, "
+        "title TEXT NOT NULL, title_norm TEXT NOT NULL, url TEXT, summary TEXT, "
+        "metrics_json TEXT, style_profile TEXT NOT NULL, "
+        "priority_score REAL NOT NULL DEFAULT 0.0, status TEXT NOT NULL DEFAULT 'new', "
+        "created_at REAL NOT NULL, updated_at REAL NOT NULL)"
+    )
+    before = {r["name"] for r in old.query("PRAGMA table_info(topic_signals)")}
+    assert "heat_score" not in before
+    heat.ensure_heat_columns(old)
+    after = {r["name"] for r in old.query("PRAGMA table_info(topic_signals)")}
+    assert {"heat_score", "heat_json", "heat_checked_at"} <= after
+    heat.ensure_heat_columns(old)  # idempotent
+
+
+def test_list_signals_filters_by_tier_and_attaches_fields(store):
+    """list_signals(tier=...) lọc hot/warm/cold; không tier trả đủ kèm heat_tier."""
+    rows = sf.ingest_signals(store, [
+        {"source_kind": "primary_feed", "source_name": "A", "title": "Hot topic signal", "url": "https://a.test/1", "style_profile": "3d_exploded"},
+        {"source_kind": "primary_feed", "source_name": "B", "title": "Warm topic signal", "url": "https://b.test/2", "style_profile": "3d_exploded"},
+        {"source_kind": "primary_feed", "source_name": "C", "title": "Cold topic signal", "url": "https://c.test/3", "style_profile": "3d_exploded"},
+    ])["signals"]
+    by_title = {r["title"]: r["id"] for r in rows}
+    hot_id = by_title["Hot topic signal"]
+    warm_id = by_title["Warm topic signal"]
+    cold_id = by_title["Cold topic signal"]
+    store.execute("UPDATE topic_signals SET heat_score=? WHERE id=?", (60.0, hot_id))
+    store.execute("UPDATE topic_signals SET heat_score=? WHERE id=?", (40.0, warm_id))
+    store.execute("UPDATE topic_signals SET heat_score=? WHERE id=?", (10.0, cold_id))
+
+    hot_rows = sf.list_signals(store, tier="hot")
+    assert [r["id"] for r in hot_rows] == [hot_id]
+    warm_rows = sf.list_signals(store, tier="warm")
+    assert [r["id"] for r in warm_rows] == [warm_id]
+    cold_rows = sf.list_signals(store, tier="cold")
+    assert [r["id"] for r in cold_rows] == [cold_id]
+
+    all_rows = sf.list_signals(store)
+    assert {r["id"] for r in all_rows} == {hot_id, warm_id, cold_id}
+    tiers = {r["id"]: r["heat_tier"] for r in all_rows}
+    assert tiers[hot_id] == "hot"
+    assert tiers[warm_id] == "warm"
+    assert tiers[cold_id] == "cold"
+    for r in all_rows:
+        assert "heat_score" in r and "heat_json" in r and "heat" in r
+
+    # Kết hợp status + tier; tier sai ở tầng service raise ValueError.
+    store.execute("UPDATE topic_signals SET status='proposed' WHERE id=?", (warm_id,))
+    assert [r["id"] for r in sf.list_signals(store, status="new", tier="warm")] == []
+    assert [r["id"] for r in sf.list_signals(store, status="proposed", tier="warm")] == [warm_id]
+    with pytest.raises(ValueError):
+        sf.list_signals(store, tier="bogus")
+
+
+def test_scan_sources_enriches_and_survives_refresh_failure(tmp_path, monkeypatch):
+    """scan_sources gọi refresh_heat cho signal mới; refresh lỗi không làm hỏng scan."""
+    cfg_path = tmp_path / "script_factory.yaml"
+    cfg_path.write_text(
+        "buffer: {max_ready_scripts: 2}\n"
+        "heat_gate:\n"
+        "  enrich_on_scan: true\n"
+        "primary_feeds:\n"
+        "  - name: Test Feed\n"
+        "    url: https://feed.test/rss\n"
+        "    style_profile: 3d_exploded\n",
+        encoding="utf-8",
+    )
+    holder = {"xml": (
+        "<rss><channel><item>"
+        "<title>Why NASA Must Destroy a Station</title>"
+        "<link>https://nasa.gov/one</link>"
+        "<description>desc</description>"
+        "</item></channel></rss>"
+    )}
+
+    class _Resp:
+        def __init__(self, text: str):
+            self.text = text
+
+        def raise_for_status(self) -> None:
+            return None
+
+    class _Client:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def get(self, _url, params=None):
+            return _Resp(holder["xml"])
+
+    monkeypatch.setattr(sf, "httpx", SimpleNamespace(Client=lambda *a, **k: _Client(*a, **k)))
+
+    st1 = SQLiteStore(tmp_path / "scan1.db")
+    seen_ids: list[str] = []
+
+    def fake_refresh(_store, signal_id, **_kwargs):
+        seen_ids.append(signal_id)
+        return {"score": 0.0, "tier": "cold"}
+
+    monkeypatch.setattr(sf.service_heat, "refresh_heat", fake_refresh)
+    res1 = sf.scan_sources(st1, config_path=cfg_path)
+    assert res1["added"] == 1
+    assert res1["heat_enriched"] == 1
+    assert res1["heat_failed"] == 0
+    assert len(seen_ids) == 1
+
+    # refresh_heat raise → scan vẫn trả bình thường, heat_failed >= 1.
+    holder["xml"] = (
+        "<rss><channel><item>"
+        "<title>Different Failure Topic</title>"
+        "<link>https://nasa.gov/two</link>"
+        "<description>desc</description>"
+        "</item></channel></rss>"
+    )
+
+    def boom_refresh(_store, _signal_id, **_kwargs):
+        raise RuntimeError("heat network down")
+
+    monkeypatch.setattr(sf.service_heat, "refresh_heat", boom_refresh)
+    st2 = SQLiteStore(tmp_path / "scan2.db")
+    res2 = sf.scan_sources(st2, config_path=cfg_path)
+    assert res2["added"] == 1
+    assert res2["heat_enriched"] == 0
+    assert res2["heat_failed"] >= 1
+    assert "sources" in res2
+
+
+def test_signals_route_rejects_invalid_tier(client, admin):
+    """GET /script-factory/signals?tier=bad → 422 invalid_tier."""
+    r = client.get("/api/v1/script-factory/signals?tier=bad", headers=admin)
+    assert r.status_code == 422, r.text
+    assert r.json()["code"] == "invalid_tier"
+
+    r_ok = client.get("/api/v1/script-factory/signals?tier=hot", headers=admin)
+    assert r_ok.status_code == 200, r_ok.text
+    assert "signals" in r_ok.json()
+
+
+def test_signals_route_empty_tier_is_no_filter(client, admin):
+    """`?tier=` rỗng phải coi như không lọc (giống `?status=`), không được 500."""
+    r = client.get("/api/v1/script-factory/signals?tier=", headers=admin)
+    assert r.status_code == 200, r.text
+    assert "signals" in r.json()
+
+
+def test_load_heat_config_fallbacks_and_gate_env(monkeypatch, tmp_path):
+    """Thiếu file / YAML hỏng → default; VIDEO_HEAT_GATE override; mode lạ bị bỏ qua."""
+    cfg = heat.load_heat_config(config_path=tmp_path / "missing.yaml")
+    assert cfg["hot_threshold"] == 55.0
+    assert cfg["warm_threshold"] == 35.0
+    assert cfg["weights"] == heat.HEAT_WEIGHTS
+    assert cfg["mode"] == "shadow"
+
+    broken = tmp_path / "broken.yaml"
+    broken.write_text("heat_gate: [unclosed", encoding="utf-8")
+    assert heat.load_heat_config(config_path=broken)["hot_threshold"] == 55.0
+
+    good = tmp_path / "good.yaml"
+    good.write_text(
+        "heat_gate:\n"
+        "  mode: shadow\n"
+        "  hot_threshold: 50\n"
+        "  weights:\n"
+        "    hn: 30\n",
+        encoding="utf-8",
+    )
+    cfg2 = heat.load_heat_config(config_path=good)
+    assert cfg2["hot_threshold"] == 50.0
+    assert cfg2["weights"]["hn"] == 30
+    assert cfg2["weights"]["yt_outlier"] == 40
+
+    monkeypatch.setenv("VIDEO_HEAT_GATE", "off")
+    assert heat.load_heat_config(config_path=good)["mode"] == "off"
+    monkeypatch.setenv("VIDEO_HEAT_GATE", "bogus")
+    assert heat.load_heat_config(config_path=good)["mode"] == "shadow"
+
+
+def test_compute_heat_handles_missing_or_corrupt_metrics():
+    """metrics_json None/hỏng/không phải dict → không crash, yt_outlier = 0."""
+    now = 1_800_000_000.0
+    for raw in (None, "", "{not-json", "[1,2]", "123"):
+        sig = {
+            "id": "sig_x",
+            "source_kind": "youtube_channel",
+            "title": "Topic",
+            "url": None,
+            "metrics_json": raw,
+            "created_at": now,
+        }
+        out = heat.compute_heat(sig, fetchers=_offline_fetchers(), now=now)
+        assert out["breakdown"]["yt_outlier"]["points"] == 0, raw
+        assert out["score"] == 10.0, raw
+        assert out["tier"] == "cold", raw
+
+
+def test_compute_heat_default_fetchers_error_never_raises(monkeypatch):
+    """Adapter mặc định raise → nuốt an toàn, ghi errors, không raise khỏi compute_heat."""
+    def boom(*_a, **_k):
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(heat, "fetch_hn_points", boom)
+    monkeypatch.setattr(heat, "fetch_reddit_upvotes", boom)
+    monkeypatch.setattr(heat, "fetch_gdelt_outlets", boom)
+    now = 1_800_000_000.0
+    out = heat.compute_heat(_signal(created_at=now), fetchers={}, now=now)
+    assert out["score"] == 10.0
+    assert out["tier"] == "cold"
+    assert set(out["breakdown"]["errors"]) == {"hn", "reddit", "gdelt"}
+    assert out["breakdown"]["hn"]["points"] == 0
+
+
+def test_refresh_heat_recomputes_when_cache_json_corrupt(store):
+    """heat_json hỏng dù còn TTL → phải tính lại, không trả cache rác."""
+    sig = sf.ingest_signals(store, [{
+        "source_kind": "primary_feed",
+        "source_name": "NASA",
+        "title": "Cache corruption topic",
+        "url": "https://nasa.gov/corrupt",
+        "style_profile": "3d_exploded",
+    }])["signals"][0]
+    now = time.time()
+    store.execute(
+        "UPDATE topic_signals SET heat_score=99.0, heat_json=?, heat_checked_at=? WHERE id=?",
+        ("{broken", now, sig["id"]),
+    )
+    calls = {"n": 0}
+
+    def hn(_s):
+        calls["n"] += 1
+        return 100
+
+    out = heat.refresh_heat(
+        store,
+        sig["id"],
+        fetchers={
+            "hn_points": hn,
+            "reddit_upvotes": lambda s: None,
+            "gdelt_outlets": lambda s: None,
+        },
+        now=now,
+    )
+    assert calls["n"] == 1
+    assert out["score"] == 22.0  # 12 hn + 10 fresh
+    assert out["tier"] == "cold"
+
+
+def test_fetch_adapters_parse_without_network(monkeypatch):
+    """Adapter HN/Reddit/GDELT lọc kết quả đúng; mọi HTTP đều bị mock."""
+    sig = {
+        "title": "Why NASA Must Destroy a $150B Station",
+        "url": "https://nasa.gov/iss",
+    }
+
+    def fake_hn(url, **_k):
+        assert "hn.algolia.com" in url
+        return {"hits": [
+            {"title": "Completely unrelated story about cooking", "url": "https://other.test/x", "points": 900},
+            {"title": "Why NASA Must Destroy a $150B Station", "url": "https://mirror.test/iss", "points": 120},
+            {"title": "Why NASA Must Destroy a $150B Station (update)", "url": "https://nasa.gov/iss", "points": 340},
+        ]}
+
+    monkeypatch.setattr(heat, "_http_get_json", fake_hn)
+    assert heat.fetch_hn_points(sig, timeout_sec=1.0) == 340
+
+    now = time.time()
+
+    def fake_reddit(url, **_k):
+        assert "reddit.com" in url
+        return {"data": {"children": [
+            {"data": {"title": sig["title"], "is_video": True, "ups": 5000, "created_utc": now - 3600}},
+            {"data": {"title": sig["title"], "is_self": False, "domain": "i.redd.it",
+                      "url": "https://i.redd.it/a.jpg", "ups": 4000, "created_utc": now - 3600}},
+            {"data": {"title": sig["title"], "is_self": True, "ups": 450, "created_utc": now - 3600}},
+            {"data": {"title": sig["title"], "is_self": True, "ups": 2000, "created_utc": now - 20 * 86400}},
+        ]}}
+
+    monkeypatch.setattr(heat, "_http_get_json", fake_reddit)
+    assert heat.fetch_reddit_upvotes(sig, timeout_sec=1.0) == 450
+
+    def fake_gdelt(url, **_k):
+        assert "gdeltproject.org" in url
+        return {"articles": [
+            {"domain": "www.reuters.com"},
+            {"domain": "reuters.com"},
+            {"domain": "apnews.com"},
+            {"url": "https://www.bbc.co.uk/news/1"},
+            {"domain": ""},
+            "bad-entry",
+        ]}
+
+    monkeypatch.setattr(heat, "_http_get_json", fake_gdelt)
+    assert heat.fetch_gdelt_outlets(sig, timeout_sec=1.0) == 3
+
+
+def test_scan_sources_respects_heat_gate_config(tmp_path, monkeypatch):
+    """heat_gate.enrich_on_scan=false trong config_path truyền vào → không enrich."""
+    cfg_path = tmp_path / "script_factory.yaml"
+    cfg_path.write_text(
+        "primary_feeds:\n"
+        "  - name: Test Feed\n"
+        "    url: https://feed.test/rss\n"
+        "    style_profile: 3d_exploded\n"
+        "heat_gate:\n"
+        "  enrich_on_scan: false\n",
+        encoding="utf-8",
+    )
+
+    class _Resp:
+        text = (
+            "<rss><channel><item>"
+            "<title>Config Disabled Heat Topic</title>"
+            "<link>https://nasa.gov/disabled</link>"
+            "</item></channel></rss>"
+        )
+
+        def raise_for_status(self) -> None:
+            return None
+
+    class _Client:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def get(self, _url, params=None):
+            return _Resp()
+
+    monkeypatch.setattr(sf, "httpx", SimpleNamespace(Client=lambda *a, **k: _Client(*a, **k)))
+    called: list[str] = []
+    monkeypatch.setattr(sf.service_heat, "refresh_heat", lambda _st, sid, **_k: called.append(sid))
+    st = SQLiteStore(tmp_path / "scan_off.db")
+    res = sf.scan_sources(st, config_path=cfg_path)
+    assert res["added"] == 1
+    assert res["heat_enriched"] == 0
+    assert res["heat_failed"] == 0
+    assert called == []
+
+
+def test_heat_score_clamped_and_bad_inputs_sanitized():
+    """QA: trọng số âm/khổng lồ, ratio NaN/inf không tạo điểm âm hoặc vượt 100."""
+    now = 1_800_000_000.0
+    sig = _signal(
+        created_at=now - 3600,
+        source_kind="youtube_channel",
+        metrics={
+            "is_outlier": True, "views": 500000,
+            "outlier_ratio": float("nan"), "channel_median_views": 0,
+        },
+    )
+    # Ratio NaN + median 0 → không được cộng 40; trọng số âm bị clamp về 0.
+    out = heat.compute_heat(
+        sig,
+        cfg={"weights": {"yt_outlier": -50, "hn": 0, "reddit": 0, "gdelt": 0, "freshness": 0}},
+        fetchers=_offline_fetchers(),
+        now=now,
+    )
+    assert out["score"] == 0.0
+    assert out["tier"] == "cold"
+
+    # Trọng số khổng lồ + nguồn khổng lồ → điểm từng thành phần vẫn bị cap theo
+    # base (HN 20 + Reddit 15 + GDELT 15 + freshness 10 = 60), không vượt 100.
+    hot_sig = _signal(created_at=now - 3600)
+    out2 = heat.compute_heat(
+        hot_sig,
+        cfg={"weights": {"yt_outlier": 999, "hn": 999, "reddit": 999, "gdelt": 999, "freshness": 999}},
+        fetchers=_offline_fetchers(
+            hn_points=lambda s: 10**9,
+            reddit_upvotes=lambda s: 10**9,
+            gdelt_outlets=lambda s: 10**9,
+        ),
+        now=now,
+    )
+    assert out2["score"] == 60.0 and out2["tier"] == "hot"
+    assert 0.0 <= out2["score"] <= 100.0
+
+    # Config trọng số/ngưỡng bị kẹp: âm → 0, >100 → 100, NaN → default.
+    cfg_w = heat.load_heat_config({"weights": {"hn": 999, "yt_outlier": -5}})
+    assert cfg_w["weights"]["hn"] == 100 and cfg_w["weights"]["yt_outlier"] == 0
+    cfg_n = heat.load_heat_config({"hot_threshold": float("nan"), "warm_threshold": -5})
+    assert cfg_n["hot_threshold"] == heat.HOT_THRESHOLD
+    assert cfg_n["warm_threshold"] == 0.0
