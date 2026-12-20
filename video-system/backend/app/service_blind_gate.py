@@ -1399,6 +1399,101 @@ def _approve_clip(store, row: dict[str, Any]) -> None:
     _reset_shot_fail(store, row["item_id"], shot_indexes)
 
 
+def _red_defect_code(reasons: list[str]) -> str:
+    blob = " ".join(reasons).upper()
+    if any(k in blob for k in ("STATIC", "KEN BURNS", "FROZEN", "ANIMATION")):
+        return "STATIC_OR_FROZEN"
+    if any(k in blob for k in ("MUST_NOT_SHOW", "TEXT", "WRITING", "LETTER")):
+        return "TEXT_IN_IMAGE"
+    if "CONTINUITY" in blob:
+        return "CONTINUITY"
+    return "BLIND_GATE_FAIL"
+
+
+def ensure_red_review_brief(
+    store, row: dict[str, Any], shot_index: int | None = None
+) -> str | None:
+    """Ghi `shot_reviews` fail brief cho shot vừa bị cổng mù loại (clip).
+
+    Vì sao: `preflight_upload` của shot đỏ đòi `addresses_review_id` trỏ vào
+    một phiếu `shot_reviews.verdict='fail'` còn hiệu lực đúng `video_hash`.
+    Cổng mù v3 chỉ set `board_status='red'` mà không ghi phiếu đó → shot đỏ
+    không thể upload lại (422 brief_required) dù `last_gate_feedback` đã có
+    hướng dẫn sửa. Hàm này ghi brief tất định từ phiếu chấm mù (idempotent
+    theo item + shot + video_hash) để mở khoá upload lại.
+    """
+    if not shot_index:
+        return None
+    idx = int(shot_index)
+    shot = store.query_one(
+        "SELECT id, video_hash, video_version FROM shots "
+        "WHERE item_id=? AND index_num=? AND status != 'superseded'",
+        (row["item_id"], idx),
+    )
+    if not shot or not shot.get("video_hash"):
+        return None
+    v_hash = str(shot["video_hash"])
+    exists = store.query_one(
+        "SELECT id FROM shot_reviews WHERE item_id=? AND shot_index=? "
+        "AND video_hash=? AND verdict='fail' AND stale=0 LIMIT 1",
+        (row["item_id"], idx, v_hash),
+    )
+    if exists:
+        return str(exists["id"])
+    scores = store.query(
+        "SELECT hard_fail, hard_fail_reason, fix_instruction, total "
+        "FROM blind_gate_scores WHERE task_id=? ORDER BY hard_fail DESC, created_at DESC",
+        (row["task_id"],),
+    )
+    reasons = [
+        str(s.get("hard_fail_reason") or "").strip()
+        for s in scores if s.get("hard_fail_reason")
+    ]
+    # Ưu tiên hướng dẫn của giám khảo đã chấm trượt/hard_fail; fix của phiếu
+    # pass chỉ là "optional polish", không dùng làm brief regen.
+    failing_fixes = [
+        str(s.get("fix_instruction") or "").strip()
+        for s in scores
+        if (s.get("hard_fail") or int(s.get("total") or 0) < PASS_THRESHOLD)
+        and (s.get("fix_instruction") or "").strip()
+    ]
+    fixes = failing_fixes or [
+        str(s.get("fix_instruction") or "").strip()
+        for s in scores if (s.get("fix_instruction") or "").strip()
+    ]
+    code = _red_defect_code(reasons)
+    brief = {
+        "source": "blind_gate",
+        "gate_task_id": row.get("task_id"),
+        "final_score": int(row.get("final_score") or 0),
+        "defect_code": code,
+        "hard_fail_reasons": reasons[:3],
+        "fix_instructions": fixes[:3],
+    }
+    note = (
+        f"Cổng mù loại clip (score {row.get('final_score')}): "
+        + ("; ".join(reasons)[:300] if reasons else "dưới ngưỡng/không đạt")
+    )
+    rv_id = "rv_" + uuid.uuid4().hex[:12]
+    try:
+        store.execute(
+            "INSERT INTO shot_reviews (id,item_id,shot_id,shot_index,video_hash,"
+            "video_version,reviewer,defect_codes_json,disclose_notes_json,note,"
+            "pairing_ok,score,verdict,regen_brief_json,recurring_defect,stale,created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                rv_id, row["item_id"], shot["id"], idx, v_hash,
+                int(shot.get("video_version") or 1), "blind-gate",
+                json.dumps([code], ensure_ascii=False), "[]", note, 0,
+                int(row.get("final_score") or 0), "fail",
+                json.dumps(brief, ensure_ascii=False), 0, 0, time.time(),
+            ),
+        )
+    except Exception:  # noqa: BLE001 — thiếu bảng thì để board xử lý như cũ
+        return None
+    return rv_id
+
+
 def _reject_clip(store, row: dict[str, Any]) -> None:
     """Unified Blind Gate v3 (Component 5): clip FAIL trả shot về làm lại."""
     if row.get("artifact_kind") != "clip":
@@ -1428,6 +1523,12 @@ def _reject_clip(store, row: dict[str, Any]) -> None:
                         "WHERE item_id=? AND index_num=? AND status != 'superseded'",
                         (t, row["item_id"], int(idx)),
                     )
+                    # Mở khoá upload lại: thiếu brief thì preflight trả 422
+                    # brief_required/stale_brief dù cổng đã cho fix_instruction.
+                    try:
+                        ensure_red_review_brief(store, row, idx)
+                    except Exception:  # noqa: BLE001
+                        pass
             elif is_audit:
                 for idx in shot_indexes:
                     store.execute(
