@@ -1367,6 +1367,33 @@ class BoardService:
                     )
                     if pctx.get("last_prompt_rejection"):
                         payload["last_prompt_rejection"] = pctx["last_prompt_rejection"]
+                    if reason == "script_pending":
+                        req_n = max(1, min(10, int(item.get("script_approvals_required") or 2)))
+                        fb_req = bool(int(item.get("script_feedback_required") or 0))
+                        payload["script_review_endpoint"] = (
+                            f"/api/v1/todos/{item_id}/shots/{shot['index_num']}/script-reviews"
+                        )
+                        payload["script_edit_endpoint"] = (
+                            f"/api/v1/todos/{item_id}/shots/{shot['index_num']}/script"
+                        )
+                        payload["script_review_policy"] = {
+                            "approvals_required": req_n,
+                            "feedback_required": fb_req,
+                        }
+                        if fb_req:
+                            payload["script_review_instruction"] = (
+                                "Chấm nội dung shot này (5 muse khác nhau chấm chéo): gửi "
+                                "`verdict: \"approve\"` kèm `score` (0..100) và `suggestion` "
+                                "(>=20 ký tự góp ý chỉnh nội dung), hoặc `verdict: \"reject\"` kèm "
+                                "`defect_code` (TEXT_MISMATCH|AUDIO_MISMATCH|MISSING_BEAT) + "
+                                "`reason` >=40 + `suggestion` >=40. Cần "
+                                f"{req_n} phiếu approve khác nhau để chốt script."
+                            )
+                        else:
+                            payload["script_review_instruction"] = (
+                                "Duyệt script shot này: gửi `verdict: \"approve\"` hoặc reject kèm "
+                                "defect_code + reason >=40 + suggestion >=40."
+                            )
                 if reason in {"needs_keyframe", "empty_ready", "red_regen", "red_unclaimed",
                               "feedback_regen", "needs_prompt_revision"}:
                     fb_kind = (
