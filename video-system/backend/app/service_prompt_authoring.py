@@ -590,7 +590,9 @@ def submit_prompt_draft(
         )
 
     try:
-        validated_callout = overlays.validate_callout_spec(body.get("callout_spec"))
+        validated_callout = overlays.validate_callout_spec(
+            body.get("callout_spec"), strict=overlays.STRICT_CALLOUT_RULES
+        )
     except overlays.OverlayError as exc:
         raise PromptAuthoringError(exc.status_code, exc.message, exc.code)
 

@@ -10,6 +10,7 @@ import io
 import json
 import math
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,17 @@ ALLOWED_POSITIONS = frozenset({
     "center_left", "center_right",
 })
 MAX_ITEMS_PER_SHOT = 3
+# Strict callout (D1 — 2026-12-20): mặc định 1 card/shot, tối đa 2; value ngắn để
+# hộp 310px (scale 1080p = 465px) chứa đủ ở font đầy đủ, không phải co/cắt.
+STRICT_CALLOUT_RULES = True
+STRICT_MAX_ITEMS_PER_SHOT = 2
+STRICT_VALUE_MAX_WORDS = 4
+STRICT_VALUE_MAX_CHARS = 16
+STRICT_LABEL_MAX_CHARS = 32
+STRICT_UNIT_MAX_CHARS = 8
+STRICT_MIN_DUR_SEC = 1.5
+STRICT_MAX_DUR_SEC = 4.0
+FONT_MIN_RATIO = 0.85
 DEFAULT_ACCENT = "#F59E0B"
 _HEX_RE = re.compile(r"^#?[0-9a-fA-F]{6}$")
 
@@ -45,8 +57,13 @@ def _hex_to_rgb(color: str | None, fallback: tuple[int, int, int] = (245, 158, 1
     return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
 
 
-def validate_callout_spec(raw: Any) -> dict[str, Any]:
-    """Chuẩn hóa và kiểm lỗi `callout_spec`. Chấp nhận None/{} -> {'items': []}."""
+def validate_callout_spec(raw: Any, *, strict: bool = False) -> dict[str, Any]:
+    """Chuẩn hóa và kiểm lỗi `callout_spec`. Chấp nhận None/{} -> {'items': []}.
+
+    `strict=True` (D1, mặc định cho prompt mới): ≤2 card/shot, value 1..4 từ và
+    ≤16 ký tự, label ≤32, unit ≤8, mỗi card 1.5–4.0s, không chồng thời gian.
+    `strict=False` giữ luật cũ (3 card, truncate 40/64/20) cho job cũ/render lại.
+    """
     if raw is None or raw == "" or raw == {}:
         return {"items": []}
     if isinstance(raw, str):
@@ -65,9 +82,13 @@ def validate_callout_spec(raw: Any) -> dict[str, Any]:
 
     if not isinstance(items_in, list):
         raise OverlayError(422, "callout_spec.items phải là list.")
-    if len(items_in) > MAX_ITEMS_PER_SHOT:
+    max_items = STRICT_MAX_ITEMS_PER_SHOT if strict else MAX_ITEMS_PER_SHOT
+    if len(items_in) > max_items:
         raise OverlayError(
-            422, f"Tối đa {MAX_ITEMS_PER_SHOT} callout trên 1 shot (nhận {len(items_in)})."
+            422,
+            f"Tối đa {max_items} callout trên 1 shot (nhận {len(items_in)})."
+            + (" Mặc định chỉ 1 card/shot; 2 chỉ khi thật cần so sánh hai số." if strict else ""),
+            "too_many_callouts" if strict else "invalid_callout_spec",
         )
 
     out_items: list[dict[str, Any]] = []
@@ -81,8 +102,38 @@ def validate_callout_spec(raw: Any) -> dict[str, Any]:
             )
         value = str(it.get("value") or "").strip()
         label = str(it.get("label") or "").strip()
-        if not value and not label:
-            raise OverlayError(422, f"callout #{i} phải có ít nhất `value` hoặc `label`.")
+        unit = str(it.get("unit") or "").strip()
+        if strict:
+            if not value:
+                raise OverlayError(
+                    422,
+                    f"callout #{i} thiếu `value` — value phải là số/cụm chữ ngắn (≤4 từ, ≤16 ký tự); "
+                    "chữ mô tả dài đặt ở `label`.",
+                    "callout_value_missing",
+                )
+            if len(value.split()) > STRICT_VALUE_MAX_WORDS or len(value) > STRICT_VALUE_MAX_CHARS:
+                raise OverlayError(
+                    422,
+                    f"callout #{i} value={value!r} quá dài: tối đa {STRICT_VALUE_MAX_WORDS} từ và "
+                    f"{STRICT_VALUE_MAX_CHARS} ký tự (nhận {len(value.split())} từ / {len(value)} ký tự). "
+                    "Rút gọn, vd 'first · last'.",
+                    "callout_value_too_long",
+                )
+            if len(label) > STRICT_LABEL_MAX_CHARS:
+                raise OverlayError(
+                    422,
+                    f"callout #{i} label dài {len(label)} ký tự > {STRICT_LABEL_MAX_CHARS}.",
+                    "callout_label_too_long",
+                )
+            if len(unit) > STRICT_UNIT_MAX_CHARS:
+                raise OverlayError(
+                    422,
+                    f"callout #{i} unit dài {len(unit)} ký tự > {STRICT_UNIT_MAX_CHARS}.",
+                    "callout_unit_too_long",
+                )
+        else:
+            if not value and not label:
+                raise OverlayError(422, f"callout #{i} phải có ít nhất `value` hoặc `label`.")
         position = str(it.get("position") or "top_right").strip().lower()
         if position not in ALLOWED_POSITIONS:
             raise OverlayError(
@@ -97,6 +148,22 @@ def validate_callout_spec(raw: Any) -> dict[str, Any]:
             raise OverlayError(
                 422, f"callout #{i}: cần 0 <= start_sec < end_sec (nhận {start_sec}..{end_sec})."
             )
+        if strict:
+            dur = end_sec - start_sec
+            if dur < STRICT_MIN_DUR_SEC - 1e-6:
+                raise OverlayError(
+                    422,
+                    f"callout #{i}: hiển thị {dur:.2f}s < tối thiểu {STRICT_MIN_DUR_SEC}s — "
+                    "khán giả không kịp đọc.",
+                    "callout_too_short",
+                )
+            if dur > STRICT_MAX_DUR_SEC + 1e-6:
+                raise OverlayError(
+                    422,
+                    f"callout #{i}: hiển thị {dur:.2f}s > tối đa {STRICT_MAX_DUR_SEC}s — "
+                    "rút cửa sổ lại (1.5–4.0s).",
+                    "callout_too_long",
+                )
         gauge_pct = it.get("gauge_pct")
         if gauge_pct is not None:
             try:
@@ -116,15 +183,26 @@ def validate_callout_spec(raw: Any) -> dict[str, Any]:
 
         out_items.append({
             "kind": kind,
-            "value": value[:40],
-            "unit": str(it.get("unit") or "").strip()[:20],
-            "label": label[:64],
+            "value": value if strict else value[:40],
+            "unit": unit if strict else unit[:20],
+            "label": label if strict else label[:64],
             "accent": accent_raw.upper(),
             "position": position,
             "start_sec": round(start_sec, 3),
             "end_sec": round(end_sec, 3),
             "gauge_pct": round(gp, 3) if gp is not None else None,
         })
+
+    if strict and len(out_items) > 1:
+        ordered = sorted(out_items, key=lambda x: x["start_sec"])
+        for prev, cur in zip(ordered, ordered[1:]):
+            if cur["start_sec"] < prev["end_sec"] - 1e-6:
+                raise OverlayError(
+                    422,
+                    f"Hai callout chồng thời gian ({prev['start_sec']}–{prev['end_sec']}s và "
+                    f"{cur['start_sec']}–{cur['end_sec']}s). Nối tiếp nhau, không chồng.",
+                    "callout_overlap",
+                )
     return {"items": out_items}
 
 
@@ -271,38 +349,118 @@ def _with_word_window(
     return items
 
 
-def _load_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    candidates = (
-        [
+@lru_cache(maxsize=256)
+def _load_font(
+    size: int, bold: bool = True, mono: bool = False
+) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    if mono:
+        candidates = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+            "C:/Windows/Fonts/consolab.ttf",
+            "DejaVuSansMono-Bold.ttf",
+        ]
+    elif bold:
+        candidates = [
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
             "C:/Windows/Fonts/segoeuib.ttf",
             "C:/Windows/Fonts/arialbd.ttf",
             "DejaVuSans-Bold.ttf",
         ]
-        if bold
-        else [
+    else:
+        candidates = [
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
             "C:/Windows/Fonts/segoeui.ttf",
             "C:/Windows/Fonts/arial.ttf",
             "DejaVuSans.ttf",
         ]
-    )
     for path in candidates:
         try:
-            return ImageFont.truetype(path, size=size)
+            return ImageFont.truetype(path, size=max(6, int(size)))
         except Exception:
             continue
     return ImageFont.load_default()
+
+
+def _text_width(draw: ImageDraw.ImageDraw, text: str, font: Any) -> int:
+    """Bề rộng chuỗi (px) — fallback an toàn nếu font không có textlength."""
+    try:
+        return int(round(draw.textlength(text, font=font)))
+    except Exception:
+        try:
+            bbox = draw.textbbox((0, 0), text, font=font)
+            return int(bbox[2] - bbox[0])
+        except Exception:
+            return len(text) * 8
+
+
+def _fit_text(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    base_size: int,
+    max_w: int,
+    bold: bool = True,
+    mono: bool = False,
+    min_ratio: float = FONT_MIN_RATIO,
+) -> tuple[str, Any, int]:
+    """Co font từ base_size tới sàn min_ratio*base_size; vẫn rộng thì truncate `…`.
+
+    Trả (text_hiển_thị, font, width). Không bao giờ trả chuỗi rộng hơn max_w
+    (trừ khi max_w quá nhỏ so với 1 ký tự + `…`).
+    """
+    raw = str(text or "")
+    base = max(8, int(base_size))
+    floor = max(8, int(round(base * max(0.1, min(1.0, min_ratio)))))
+    if not raw:
+        font = _load_font(floor, bold, mono)
+        return "", font, 0
+    size = base
+    font = _load_font(size, bold, mono)
+    w = _text_width(draw, raw, font)
+    while w > max_w and size > floor:
+        size -= 1
+        font = _load_font(size, bold, mono)
+        w = _text_width(draw, raw, font)
+    if w <= max_w:
+        return raw, font, w
+    ell = "…"
+    lo, hi, best = 0, len(raw), ell
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        cand = raw[:mid].rstrip() + ell
+        if _text_width(draw, cand, font) <= max_w:
+            best = cand
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best, font, _text_width(draw, best, font)
+
+
+def _draw_fit_line(
+    draw: ImageDraw.ImageDraw,
+    xy: tuple[int, int],
+    text: str,
+    base_size: int,
+    max_w: int,
+    *,
+    bold: bool = True,
+    mono: bool = False,
+    fill: tuple[int, int, int, int] = (248, 250, 252, 255),
+    min_ratio: float = FONT_MIN_RATIO,
+) -> tuple[str, int]:
+    shown, font, w = _fit_text(draw, text, base_size, max_w, bold, mono, min_ratio)
+    if shown:
+        draw.text(xy, shown, font=font, fill=fill)
+    return shown, w
 
 
 def _safe_box_xy(
     position: str, box_w: int, box_h: int, frame_w: int, frame_h: int, slot_offset: int = 0
 ) -> tuple[int, int]:
     """Tính tọa độ góc trên-trái an toàn: luôn né 18% đáy khung hình (vùng phụ đề)."""
-    margin_x = max(24, int(frame_w * 0.032))
-    margin_top = max(24, int(frame_h * 0.045))
+    margin_x = max(24, int(frame_w * 0.05))
+    margin_top = max(24, int(frame_h * 0.06))
     subtitle_safe_bottom = int(frame_h * 0.80)
 
     if position.endswith("left"):
@@ -356,32 +514,50 @@ def _draw_card(
         fill=(*accent, 255),
     )
 
-    f_val = _load_font(int((30 if kind != "label_tag" else 22) * scale), bold=True)
-    f_unit = _load_font(int(14 * scale), bold=True)
-    f_lbl = _load_font(int(13 * scale), bold=False)
+    base_val = int((30 if kind != "label_tag" else 22) * scale)
+    base_unit = int(14 * scale)
+    base_lbl = int(13 * scale)
 
     pad_x = x0 + int(18 * scale)
+    pad_r = int(16 * scale)
+    # Gauge chiếm 78*scale bên phải → chữ chỉ được dùng phần còn lại.
+    right_reserve = int(78 * scale) if kind == "gauge" else 0
+    max_w = max(40, box_w - int(18 * scale) - pad_r - right_reserve)
+
     label_txt = (item.get("label") or "").upper()
-    val_txt = item.get("value") or ""
+    val_txt = str(item.get("value") or "")
     unit_txt = (item.get("unit") or "").upper()
+    # Value rỗng + có label → label thành value chính (không vẽ hộp trống).
+    if not val_txt.strip() and label_txt.strip():
+        val_txt, label_txt = label_txt, ""
+
+    label_fill = (148, 163, 184, 245)
+    value_fill = (248, 250, 252, 255)
 
     if kind == "timeline_badge":
-        draw.text((pad_x, y0 + int(12 * scale)), val_txt or label_txt, font=f_val, fill=(*accent, 255))
+        _draw_fit_line(draw, (pad_x, y0 + int(12 * scale)), val_txt or label_txt, base_val, max_w,
+                       bold=True, fill=(*accent, 255))
         if val_txt and label_txt:
-            draw.text((pad_x, y0 + int(46 * scale)), label_txt, font=f_lbl, fill=(226, 232, 240, 240))
+            _draw_fit_line(draw, (pad_x, y0 + int(46 * scale)), label_txt, base_lbl, max_w,
+                           bold=False, fill=(226, 232, 240, 240))
     elif kind == "label_tag":
         draw.ellipse(
             [pad_x, y0 + int(24 * scale), pad_x + int(10 * scale), y0 + int(34 * scale)],
             fill=(*accent, 255),
         )
-        draw.text((pad_x + int(18 * scale), y0 + int(16 * scale)), val_txt or label_txt, font=f_val, fill=(248, 250, 252, 255))
+        tx = pad_x + int(18 * scale)
+        tag_w = max(30, box_w - int(18 * scale) - pad_r - int(18 * scale))
+        _draw_fit_line(draw, (tx, y0 + int(16 * scale)), val_txt or label_txt, base_val, tag_w,
+                       bold=True, fill=value_fill)
         if val_txt and label_txt:
-            draw.text((pad_x + int(18 * scale), y0 + int(46 * scale)), label_txt, font=f_lbl, fill=(148, 163, 184, 245))
+            _draw_fit_line(draw, (tx, y0 + int(46 * scale)), label_txt, base_lbl, tag_w,
+                           bold=False, fill=label_fill)
     elif kind == "gauge":
         pct = float(item.get("gauge_pct") if item.get("gauge_pct") is not None else 0.72)
-        draw.text((pad_x, y0 + int(12 * scale)), label_txt, font=f_lbl, fill=(148, 163, 184, 245))
-        draw.text((pad_x, y0 + int(34 * scale)), f"{val_txt} {unit_txt}".strip(), font=f_val, fill=(248, 250, 252, 255))
-        # Vẽ cung đo góc bán nguyệt ở bên phải / đáy
+        _draw_fit_line(draw, (pad_x, y0 + int(12 * scale)), label_txt, base_lbl, max_w,
+                       bold=False, fill=label_fill)
+        _draw_fit_line(draw, (pad_x, y0 + int(34 * scale)), f"{val_txt} {unit_txt}".strip(),
+                       base_val, max_w, bold=True, fill=value_fill)
         cx = x1 - int(58 * scale)
         cy = y1 - int(24 * scale)
         r = int(34 * scale)
@@ -392,11 +568,13 @@ def _draw_card(
         ang = math.radians(end_deg)
         nx = cx + int((r - 4) * math.cos(ang))
         ny = cy + int((r - 4) * math.sin(ang))
-        draw.line([(cx, cy), (nx, ny)], fill=(248, 250, 252, 255), width=max(2, int(2 * scale)))
+        draw.line([(cx, cy), (nx, ny)], fill=value_fill, width=max(2, int(2 * scale)))
     elif kind == "progress_bar":
         pct = float(item.get("gauge_pct") if item.get("gauge_pct") is not None else 0.72)
-        draw.text((pad_x, y0 + int(12 * scale)), label_txt, font=f_lbl, fill=(148, 163, 184, 245))
-        draw.text((pad_x, y0 + int(34 * scale)), f"{val_txt} {unit_txt}".strip(), font=f_val, fill=(248, 250, 252, 255))
+        _draw_fit_line(draw, (pad_x, y0 + int(12 * scale)), label_txt, base_lbl, max_w,
+                       bold=False, fill=label_fill)
+        _draw_fit_line(draw, (pad_x, y0 + int(34 * scale)), f"{val_txt} {unit_txt}".strip(),
+                       base_val, max_w, bold=True, fill=value_fill)
         bar_x0 = pad_x
         bar_x1 = x1 - int(16 * scale)
         bar_y0 = y1 - int(26 * scale)
@@ -405,10 +583,13 @@ def _draw_card(
         fill_x1 = bar_x0 + int((bar_x1 - bar_x0) * max(0.04, min(1.0, pct)))
         draw.rounded_rectangle([bar_x0, bar_y0, fill_x1, bar_y1], radius=4, fill=(*accent, 255))
     else:  # stat_card
-        draw.text((pad_x, y0 + int(14 * scale)), label_txt or "DATA", font=f_lbl, fill=(148, 163, 184, 245))
-        draw.text((pad_x, y0 + int(38 * scale)), val_txt, font=f_val, fill=(248, 250, 252, 255))
+        _draw_fit_line(draw, (pad_x, y0 + int(14 * scale)), label_txt or "DATA", base_lbl, max_w,
+                       bold=False, fill=label_fill)
+        _draw_fit_line(draw, (pad_x, y0 + int(38 * scale)), val_txt, base_val, max_w,
+                       bold=True, fill=value_fill)
         if unit_txt:
-            draw.text((pad_x, y0 + int(80 * scale)), unit_txt, font=f_unit, fill=(*accent, 255))
+            _draw_fit_line(draw, (pad_x, y0 + int(80 * scale)), unit_txt, base_unit, max_w,
+                           bold=True, fill=(*accent, 255))
 
 
 def render_overlay_assets(

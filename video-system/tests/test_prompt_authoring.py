@@ -65,8 +65,8 @@ def test_prompt_draft_validation_and_2judge_cross_review(store):
         "motion_prompt": "Main truss rotates smoothly while thermal radiators expand and solar wings track sunlight.",
         "callout_spec": {
             "items": [
-                {"kind": "stat_card", "value": "420", "unit": "TONNES", "label": "TOTAL MASS", "start_sec": 0.5, "end_sec": 5.0},
-                {"kind": "stat_card", "value": "27,600", "unit": "KM/H", "label": "ORBITAL VELOCITY", "start_sec": 5.0, "end_sec": 9.0},
+                {"kind": "stat_card", "value": "420", "unit": "TONNES", "label": "TOTAL MASS", "start_sec": 0.5, "end_sec": 3.5},
+                {"kind": "stat_card", "value": "27,600", "unit": "KM/H", "label": "ORBITAL VELOCITY", "start_sec": 3.8, "end_sec": 7.2},
             ]
         },
     })
@@ -101,8 +101,8 @@ def test_prompt_draft_validation_and_2judge_cross_review(store):
         "motion_prompt": "RCS thruster plumes pulse gently as solar wings tilt and station glides over cloud layer.",
         "callout_spec": {
             "items": [
-                {"kind": "stat_card", "value": "27,600", "unit": "KM/H", "label": "ORBITAL VELOCITY"},
-                {"kind": "stat_card", "value": "420", "unit": "TONNES", "label": "TOTAL MASS"},
+                {"kind": "stat_card", "value": "27,600", "unit": "KM/H", "label": "ORBITAL VELOCITY", "start_sec": 0.5, "end_sec": 3.5},
+                {"kind": "stat_card", "value": "420", "unit": "TONNES", "label": "TOTAL MASS", "start_sec": 3.8, "end_sec": 7.0},
             ]
         },
     })
