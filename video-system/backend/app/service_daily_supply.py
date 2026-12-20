@@ -569,6 +569,12 @@ def muse_brief(
     submitted_row = store.query_one(
         "SELECT COUNT(*) AS c FROM muse_proposals WHERE supply_day=?", (day,)
     )
+    day_start, day_end = day_bounds(day, cfg_n["timezone"])
+    mine_row = store.query_one(
+        "SELECT COUNT(*) AS c FROM muse_proposals "
+        "WHERE proposer=? AND origin='muse_scout' AND created_at >= ? AND created_at < ?",
+        (caller, day_start, day_end),
+    )
     scouts = cfg_n.get("scouts") or []
     # Nhất quán với create_proposal: scouts rỗng = mở cho mọi muse ingest.
     is_scout = (not scouts) or (caller in scouts)
@@ -586,6 +592,7 @@ def muse_brief(
         "hot_so_far": int((hot_row or {}).get("c") or 0),
         "target_per_day": int(cfg_n["target_per_day"]),
         "submitted_today": int((submitted_row or {}).get("c") or 0),
+        "submitted_by_caller_today": int((mine_row or {}).get("c") or 0),
         "brief_md": cfg_n["brief_md"],
         "sources_hint": cfg_n["sources_hint"],
         "evidence_required": cfg_n["evidence_required"],

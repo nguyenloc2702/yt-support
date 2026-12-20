@@ -1375,3 +1375,59 @@ def test_backlog_delivered_on_later_day_renders_under_later_digest(store, svc, m
     assert "Backlog topic old" in rendered["text"] and "Backlog topic new" in rendered["text"]
     # Digest của ngày hôm qua không tồn tại → ok=False (không bị coi là digest rỗng).
     assert ds.render_digest_message(store, yesterday)["ok"] is False
+
+
+def test_first_daily_scout_guaranteed_before_buffer_and_review(store, svc, monkeypatch):
+    """Mỗi scout có ít nhất 1 suất daily_scout/ngày: ưu tiên trước buffer cap và
+    trước hàng chấm; nộp 1 proposal daily xong thì hết suất bảo đảm."""
+    _enable(monkeypatch)
+    _fake_heat(monkeypatch, 60.0)
+    monkeypatch.setattr(ds, "verify_url", lambda *a, **k: True)
+    # Buffer đầy giả lập → nếu không có bảo đảm thì next_factory_task trả None.
+    monkeypatch.setattr(sf, "_ready_buffer_count", lambda _st: 99)
+
+    brief = ds.muse_brief(store, "muse-01")
+    assert brief["submitted_by_caller_today"] == 0
+    task = sf.next_factory_task(store, "muse-01")
+    assert task is not None and task["reason"] == "daily_scout"
+    assert task["script_factory"]["brief"]["submitted_by_caller_today"] == 0
+
+    # Nộp 1 proposal daily → hết suất bảo đảm; buffer đầy nên không scout tiếp.
+    svc.create_proposal(
+        "muse-01", _evidence_body("Guaranteed daily topic", url="https://example.com/guar1")
+    )
+    assert ds.muse_brief(store, "muse-01")["submitted_by_caller_today"] == 1
+    assert sf.first_daily_scout_task(store, "muse-01") is None
+    assert sf.next_factory_task(store, "muse-01") is None
+
+    # Scout khác chưa nộp hôm nay vẫn có suất; không phải scout thì không.
+    assert sf.first_daily_scout_task(store, "muse-02")["reason"] == "daily_scout"
+    assert sf.first_daily_scout_task(store, "muse-99") is None
+
+
+def test_first_daily_scout_guaranteed_before_buffer_and_review(store, svc, monkeypatch):
+    """Mỗi scout có ít nhất 1 suất daily_scout/ngày: ưu tiên trước buffer cap và
+    trước hàng chấm; nộp 1 proposal daily xong thì hết suất bảo đảm."""
+    _enable(monkeypatch)
+    _fake_heat(monkeypatch, 60.0)
+    monkeypatch.setattr(ds, "verify_url", lambda *a, **k: True)
+    # Buffer đầy giả lập → nếu không có bảo đảm thì next_factory_task trả None.
+    monkeypatch.setattr(sf, "_ready_buffer_count", lambda _st: 99)
+
+    brief = ds.muse_brief(store, "muse-01")
+    assert brief["submitted_by_caller_today"] == 0
+    task = sf.next_factory_task(store, "muse-01")
+    assert task is not None and task["reason"] == "daily_scout"
+    assert task["script_factory"]["brief"]["submitted_by_caller_today"] == 0
+
+    # Nộp 1 proposal daily → hết suất bảo đảm; buffer đầy nên không scout tiếp.
+    svc.create_proposal(
+        "muse-01", _evidence_body("Guaranteed daily topic", url="https://example.com/guar1")
+    )
+    assert ds.muse_brief(store, "muse-01")["submitted_by_caller_today"] == 1
+    assert sf.first_daily_scout_task(store, "muse-01") is None
+    assert sf.next_factory_task(store, "muse-01") is None
+
+    # Scout khác chưa nộp hôm nay vẫn có suất; không phải scout thì không.
+    assert sf.first_daily_scout_task(store, "muse-02")["reason"] == "daily_scout"
+    assert sf.first_daily_scout_task(store, "muse-99") is None

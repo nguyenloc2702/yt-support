@@ -1049,6 +1049,50 @@ def _try_claim_job(store: Store, job_id: str, caller: str, lease_sec: int = DEFA
     return lease if ok else None
 
 
+def _daily_scout_ready(brief: dict[str, Any] | None) -> bool:
+    """Round daily đang mở + caller là scout + còn quota + chưa đủ target/ngày."""
+    if not brief or brief.get("status") != "open" or not brief.get("is_scout"):
+        return False
+    if int(brief.get("quota_left") or 0) <= 0:
+        return False
+    return int(brief.get("submitted_today") or 0) < int(brief.get("target_per_day") or 0)
+
+
+def _daily_scout_task(brief: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "shot": None,
+        "reason": "daily_scout",
+        "item_id": None,
+        "claim_lease_until": None,
+        "script_factory": {
+            "brief": brief,
+            "submit_endpoint": "/api/v1/muse-proposals",
+        },
+    }
+
+
+def first_daily_scout_task(store: Store, caller: str) -> dict[str, Any] | None:
+    """Bảo đảm MỖI scout có ít nhất 1 proposal daily/ngày.
+
+    Trả daily_scout khi daily supply bật, round đang mở, caller là scout, còn
+    quota, chưa đủ target VÀ caller CHƯA nộp proposal `muse_scout` nào hôm nay.
+    Được gọi ở đầu `next_factory_task` (trước buffer cap và trước vòng chấm) và
+    ở `/work/next` cả khi job sản xuất đang bận — để không có ngày nào scout
+    không có proposal daily vì kẹt hàng chấm/buffer/sản xuất.
+    """
+    try:
+        if not service_daily_supply.load_daily_config().get("enabled"):
+            return None
+        brief = service_daily_supply.muse_brief(store, caller)
+    except Exception:  # noqa: BLE001 — daily lỗi không được chặn dispatch
+        return None
+    if not _daily_scout_ready(brief):
+        return None
+    if int(brief.get("submitted_by_caller_today") or 0) > 0:
+        return None
+    return _daily_scout_task(brief)
+
+
 def next_factory_task(store: Store, caller: str, proposals_svc: Any = None) -> dict[str, Any] | None:
     """Trả 1 task Script Factory cho Muse khi dây chuyền chính đang rảnh.
 
@@ -1063,6 +1107,14 @@ def next_factory_task(store: Store, caller: str, proposals_svc: Any = None) -> d
     )
     buf_count = _ready_buffer_count(store)
     t_now = time.time()
+
+    # 0. Daily scout — ưu tiên số 1 cho scout chưa nộp proposal daily nào hôm nay
+    #    (kể cả khi buffer script đã đầy hay hàng chấm còn việc): bảo đảm mỗi
+    #    ngày mỗi scout có ít nhất 1 ý tưởng daily. Sau khi nộp 1 cái, scout trở
+    #    lại thứ tự thường (chấm đề xuất trước, rồi mới scout tiếp ở step 4.5).
+    first_scout = first_daily_scout_task(store, caller)
+    if first_scout:
+        return first_scout
 
     def _free_or_mine(row: dict[str, Any]) -> bool:
         lu = row.get("claim_lease_until")
@@ -1164,7 +1216,9 @@ def next_factory_task(store: Store, caller: str, proposals_svc: Any = None) -> d
             pass
 
     # 4.5 Daily scout (chỉ khi daily supply bật): giao brief để muse tự cào.
-    # Không đổi hành vi khi disabled (mặc định Phase 0) — rơi thẳng xuống signal_pitch.
+    # Không đổi hành vi khi disabled — rơi thẳng xuống signal_pitch. Scout đã
+    # nộp ít nhất 1 proposal daily hôm nay mới tới được đây (step 0 ở trên lo
+    # suất đầu tiên); đây là quota thứ 2 trở đi, sau khi hàng chấm đã trống.
     try:
         daily_enabled = bool(service_daily_supply.load_daily_config().get("enabled"))
     except Exception:  # noqa: BLE001 — config lỗi không làm hỏng dispatch
@@ -1174,23 +1228,8 @@ def next_factory_task(store: Store, caller: str, proposals_svc: Any = None) -> d
             brief = service_daily_supply.muse_brief(store, caller)
         except Exception:  # noqa: BLE001 — DailySupplyError/DB lỗi → bỏ qua bước này
             brief = None
-        if (
-            brief
-            and brief.get("status") == "open"
-            and brief.get("is_scout")
-            and int(brief.get("quota_left") or 0) > 0
-            and int(brief.get("submitted_today") or 0) < int(brief.get("target_per_day") or 0)
-        ):
-            return {
-                "shot": None,
-                "reason": "daily_scout",
-                "item_id": None,
-                "claim_lease_until": None,
-                "script_factory": {
-                    "brief": brief,
-                    "submit_endpoint": "/api/v1/muse-proposals",
-                },
-            }
+        if _daily_scout_ready(brief):
+            return _daily_scout_task(brief)
 
     # 5. Signal Pitch (ưu tiên Outlier cao nhất trước)
     for sig in store.query(

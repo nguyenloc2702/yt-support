@@ -3802,6 +3802,10 @@ def get_work_next(request: Request = None):
     factory_task = None
     if not _active_item_has_shot_work():
         factory_task = script_factory.next_factory_task(store, caller, proposals_svc=proposals)
+    else:
+        # Job sản xuất đang bận vẫn không chặn bảo đảm mỗi scout có 1 proposal
+        # daily/ngày (suất đầu tiên); các việc factory khác vẫn khoá như cũ.
+        factory_task = script_factory.first_daily_scout_task(store, caller)
     if factory_task:
         return done(factory_task)
     return done(dispatched)
