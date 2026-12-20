@@ -1,7 +1,8 @@
 # RUBRIC 100 — chấm mù artefact vs narration
 
 > Mục tiêu: 92/100 = 9,2/10 mới pass.
-> Chỉ chấm **nội dung**, không chấm “đẹp” hay “style”.
+> Chấm nội dung là chính; style chấm theo `style_profile` của show — lệch chất liệu rõ
+> (photoreal/NASA/raw footage thay vì matte stylized) → `continuity ≤ 12`, ghi rõ evidence.
 
 ---
 
@@ -175,9 +176,18 @@ shot,fidelity,specificity,continuity,readability,craft,total,verdict,evidence
 
 ---
 
-## Calibration
+## Style gate v2 (2026-12-20)
 
-- Chấm 10 ảnh mẫu.
-- Sai lệch cho phép: **≤ 5 điểm/ảnh** so với điểm chuẩn.
-- Không có ảnh nào lệch > 10 điểm.
+- Mỗi phiếu keyframe/clip **bắt buộc** gửi `style_verdict` ∈ `{matte, photoreal-leaning, unclear}`.
+- `style_verdict = photoreal-leaning` → server tự clamp `continuity ≤ 12` (không hard_fail,
+  giữ nguyên tắc contract). Tổng < 92 → phải kèm `fix_instruction` để regen.
+- Clip: so `style_profile` của show TRƯỚC, keyframe chỉ là tham chiếu thứ cấp.
+
+## Calibration (2026-12-20)
+
+- Bộ chuẩn: **12 anchor** (8 pass 92–96 + 2 photoreal-leaning 86–88 + 2 hard_fail 0).
+- Judge cần chấm đủ **10 mẫu** (`ANCHOR_MIN = 10`) mới được tính bias.
+- Định kỳ: quá **40 phiếu** kể từ lần chấm anchor gần nhất → chấm lại 3 anchor (≥1 fail/hard_fail).
+- Bias (trung bình điểm bạn − điểm chuẩn) được trừ vào điểm final (blind gate + final QC).
+- Sai lệch cho phép: **≤ 5 điểm/ảnh** so với điểm chuẩn; không có ảnh nào lệch > 10 điểm.
 - Không đạt → không được chấm job thật.

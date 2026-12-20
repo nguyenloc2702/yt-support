@@ -47,6 +47,7 @@ from . import service_show_bible as show_bible
 from . import service_prompt_authoring as prompt_authoring
 from . import service_overlays as overlays
 from . import service_final_qc as final_qc
+from . import service_final_qc_review as final_qc_review
 from . import service_video_qc as video_qc
 from . import service_script_factory as script_factory
 from . import service_daily_supply
@@ -3637,7 +3638,7 @@ def get_maintenance_purge(request: Request = None):
 
 
 _WORK_REASONS = {
-    "blind_gate", "shadow_prompt_review", "needs_thumbnail",
+    "blind_gate", "shadow_prompt_review", "needs_thumbnail", "final_qc_review",
     "script_critique", "script_revision", "script_write", "script_research",
     "long_proposal_review", "signal_pitch", "daily_scout",
 }
@@ -3731,6 +3732,15 @@ def get_work_next(request: Request = None):
             "item_id": sp["item_id"],
             "claim_lease_until": sp["claim_lease_until"],
             "shadow_prompt": sp["payload"],
+        })
+    fr_task = final_qc_review.next_final_review_task(store, caller)
+    if fr_task:
+        return done({
+            "shot": None,
+            "reason": "final_qc_review",
+            "item_id": fr_task["item_id"],
+            "claim_lease_until": None,
+            "final_qc_review": fr_task,
         })
     dispatched = work_dispatch.next_work(
         store, board, caller, privileged=_is_board_privileged(caller, scope))
@@ -4717,6 +4727,35 @@ def get_todo_final_qc_contact_sheet(item_id: str, request: Request = None):
     if not final_qc.contact_sheet(p, out):
         raise HTTPException(500, "Không tạo được contact sheet (thiếu ffmpeg?)")
     return FileResponse(out, media_type="image/jpeg", filename=f"{item_id}_contact_sheet.jpg")
+
+
+@app.get("/api/v1/todos/{item_id}/final-qc/review-summary")
+def get_todo_final_qc_review_summary(item_id: str, request: Request = None):
+    """P1-5 — tổng hợp phiếu chấm bản ráp cuối (2 judge + smart quorum)."""
+    auth.require(request, "read")
+    if not store.query_one("SELECT 1 FROM items WHERE id=?", (item_id,)):
+        raise HTTPException(404, "todo item not found")
+    return final_qc_review.summary(store, item_id)
+
+
+@app.post("/api/v1/todos/{item_id}/final-qc/reviews")
+async def post_todo_final_qc_review(item_id: str, request: Request):
+    """P1-5 — giám khảo nộp phiếu chấm bản final (5 chiều + evidence)."""
+    auth.require(request, "ingest")
+    _require_preflight(request)
+    caller, _ = auth.identity_for(request)
+    try:
+        body = await request.json()
+    except Exception:
+        raise ApiError(422, "Invalid JSON payload", "validation_error")
+    if not isinstance(body, dict):
+        raise ApiError(422, "Review body must be a JSON object", "validation_error")
+    try:
+        return await run_in_threadpool(
+            final_qc_review.submit_final_review, store, item_id, caller, body
+        )
+    except final_qc_review.FinalReviewError as e:
+        raise ApiError(e.status_code, e.message, e.code)
 
 
 @app.api_route("/api/v1/todos/{item_id}/final-video", methods=["GET", "HEAD"])

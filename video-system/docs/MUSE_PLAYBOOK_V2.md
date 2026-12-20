@@ -41,6 +41,9 @@
 
 ## 4. Ảnh Sạch 100% Không Chữ & Clip Animation Thật (Cấm Ken Burns)
 - **Ảnh AI (`keyframe`):** Tuyệt đối **KHÔNG chữ, KHÔNG số, KHÔNG biểu đồ vẽ tay** trong ảnh. Mọi số liệu/đồng hồ/nhãn phải khai trong `callout_spec` (`stat_card`, `gauge`, `progress_bar`, `label_tag`, `timeline_badge`) để hậu kỳ render sắc nét.
+  - **Strict callout (2026-12-20):** ≤2 card/shot (mặc định 1), value ≤4 từ & ≤16 ký tự, label ≤32, unit ≤8, 1.5–4.0s, không chồng; ngân sách job `max(4, ceil(duration/20))`.
+  - **Neo + cue:** `visual_prompt` ≥2 neo cụ thể (số/tên riêng/vật thể/hành động); cue đo lường trong thoại phải được hình hoá (baseline/cặp so sánh). Không viết photoreal/NASA photo/raw footage.
+  - **Chấm mù:** phiếu keyframe/clip bắt buộc `style_verdict` (`matte` | `photoreal-leaning` | `unclear`); photoreal-leaning → continuity ≤12.
 - **Clip MP4 (`POST /videos`):**
   - Tối thiểu `1280x720` (16:9), thời lượng nằm trong `[expected - 0.25s, expected + 0.50s]`, tắt thoại AI rác.
   - **CẤM KEN BURNS:** Phải có chuyển động vật lý/nhân vật/cơ chế thật (đầu → giữa → cuối). Server chặn cứng **HTTP 422 `clip_static_or_frozen`** nếu `diff_start_end < 6.0` và `max_step_diff < 5.0`, và gắn cờ đỏ nếu `diff_start_end < 12.0`.

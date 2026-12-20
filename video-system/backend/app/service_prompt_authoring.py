@@ -530,10 +530,28 @@ def get_prompt_context(store: Store, item_id: str, shot_index: int) -> dict[str,
         except (TypeError, ValueError):
             callout_spec = None
 
+    try:
+        dur_total = float(item.get("target_seconds") or 0.0)
+        if dur_total <= 0:
+            last_shot = store.query_one(
+                "SELECT MAX(audio_end_sec) AS t FROM shots WHERE item_id=? AND status != 'superseded'",
+                (item_id,),
+            )
+            dur_total = float((last_shot or {}).get("t") or 0.0)
+        budget_used = overlays.count_job_callouts(store, item_id)
+        budget_max = overlays.max_cards_per_job(dur_total)
+    except Exception:  # noqa: BLE001
+        budget_used, budget_max = 0, 0
+
     return {
         "item_id": item_id,
         "shot_index": idx,
         "narration": shot.get("narration") or "",
+        "callout_budget": {
+            "used": budget_used,
+            "budget": budget_max,
+            "remaining": max(0, budget_max - budget_used),
+        },
         "prev_narration": (prev_row or {}).get("narration"),
         "next_narration": (next_row or {}).get("narration"),
         "style_profile": profile["id"],
@@ -841,6 +859,23 @@ def submit_prompt_draft(
             ),
         )
 
+    budget_warnings: list[str] = []
+    try:
+        last_shot = store.query_one(
+            "SELECT MAX(audio_end_sec) AS t FROM shots WHERE item_id=? AND status != 'superseded'",
+            (item_id,),
+        )
+        dur_total = float((last_shot or {}).get("t") or 0.0)
+        if dur_total > 0:
+            chk = overlays.check_callout_budget(store, item_id, dur_total)
+            if not chk["ok"]:
+                budget_warnings.append(
+                    f"Job đã dùng {chk['used']}/{chk['budget']} card callout (ngân sách "
+                    f"max(4, ceil(duration/20))). Cắt bớt card ở các shot khác."
+                )
+    except Exception:  # noqa: BLE001
+        pass
+
     return {
         "ok": True,
         "item_id": item_id,
@@ -852,6 +887,7 @@ def submit_prompt_draft(
         "anchors_count": len(anchors_found),
         "anchor_warnings": anchor_warnings,
         "cue_warnings": cue_warnings,
+        "budget_warnings": budget_warnings,
     }
 
 

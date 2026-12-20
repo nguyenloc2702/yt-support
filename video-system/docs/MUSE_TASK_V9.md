@@ -281,7 +281,27 @@ Không viết đoạn văn. Không xin phép. Một dòng, rồi làm tiếp.
 | 1 beat | 4–6 cut (mặc định 5) |
 | Thứ tự trong beat | `WIDE → DETAIL → DETAIL → DETAIL → WIDE` |
 | Tổng | ~90 cut / ~4,5 phút (pilot hiện tại: 5 shot / 17,19 s) |
-| Text card | tối đa 8–10 |
+| Text card | `max(4, ceil(duration/20))` (13 phút = 40 card) — thay 8–10 cũ; ≤2 card/shot, value ≤4 từ & ≤16 ký tự, 1.5–4.0s |
 | Dialogue | 10–20% tổng thời lượng |
 | Audio | −14,0 ± 0,5 LUFS |
 | Ngưỡng duyệt | 92 cho cả keyframe và clip · thumbnail 90 (trung bình cộng của các giám khảo) |
+
+
+---
+
+## 11. CẬP NHẬT 2026-12-20 — strict callout / style gate / neo
+
+- **Callout strict:** ≤2 card/shot (mặc định 1); `value` ≤4 từ & ≤16 ký tự; `label` ≤32;
+  `unit` ≤8; mỗi card 1.5–4.0s; không chồng thời gian; value không rỗng.
+  Mã lỗi 422: `too_many_callouts`, `callout_value_missing`, `callout_value_too_long`,
+  `callout_label_too_long`, `callout_unit_too_long`, `callout_too_short`,
+  `callout_too_long`, `callout_overlap`.
+- **Neo + cue:** `visual_prompt` phải có **≥2 neo cụ thể** (con số/tên riêng/vật thể/hành động);
+  cue đo lường trong thoại ("twice", "2×", "%") phải được hình hoá (baseline/cặp so sánh).
+  Phase A: warn + telemetry; Phase B: 422 `insufficient_anchors` / `missing_visual_cue`.
+- **Photoreal guard:** không viết photoreal/NASA photo/raw footage trong visual_prompt
+  (câu phủ định "no/not/avoid ... photoreal" được bỏ qua) → 422 `photoreal_requested`.
+- **Chấm mù:** phiếu keyframe/clip **bắt buộc** gửi `style_verdict` = `matte` |
+  `photoreal-leaning` | `unclear` (thiếu → 422 `style_verdict_required`).
+  `photoreal-leaning` → server clamp `continuity ≤ 12` (không hard_fail) → total tụt,
+  có thể fail và cần `fix_instruction`.

@@ -1192,6 +1192,15 @@ class AssemblerService:
                 final_qc_report = final_qc.run_final_qc(
                     final_path, expected_audio_dur=audio_dur, deep=False
                 )
+                try:
+                    budget_chk = overlays.check_callout_budget(self.store, item_id, audio_dur)
+                    final_qc_report["callout_budget"] = budget_chk
+                    if not budget_chk["ok"]:
+                        final_qc_report["issues"] = list(final_qc_report.get("issues") or []) + [
+                            "callout_budget_exceeded"
+                        ]
+                except Exception:  # noqa: BLE001
+                    pass
                 self.items.event(item_id, None, "todo.final_qc", actor, final_qc_report)
             else:
                 # Deterministic container output when running unit tests with synthetic byte fixtures
@@ -1223,10 +1232,12 @@ class AssemblerService:
                 "cumulative_duration_sec=?, error_detail=NULL, updated_at=? WHERE id=?",
                 (ast_id, 1 if subtitles_actually_burned else 0, final_dur, t, item_id),
             )
-            if final_qc_report is not None and final_qc.FINAL_QC_BLOCK and not final_qc_report.get("ok"):
-                raise FinalQCBlockedError(
-                    f"Final QC không đạt (Phase B): issues={final_qc_report.get('issues')}"
-                )
+            if final_qc_report is not None and final_qc.FINAL_QC_BLOCK:
+                budget_bad = (final_qc_report.get("callout_budget") or {}).get("ok") is False
+                if not final_qc_report.get("ok") or budget_bad:
+                    raise FinalQCBlockedError(
+                        f"Final QC không đạt (Phase B): issues={final_qc_report.get('issues')}"
+                    )
             self.items.transition(
                 item_id, domain.ItemStatus.COMPLETED.value, actor=actor,
                 reason=(

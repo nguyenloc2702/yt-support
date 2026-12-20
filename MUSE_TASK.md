@@ -280,7 +280,7 @@ Không viết đoạn văn. Không xin phép. Một dòng, rồi làm tiếp.
 | 1 beat            | 4–6 cut (mặc định 5)                                   |
 | Thứ tự trong beat | `WIDE → DETAIL → DETAIL → DETAIL → WIDE`               |
 | Tổng              | ~90 cut / ~4,5 phút (pilot hiện tại: 5 shot / 17,19 s) |
-| Text card         | tối đa 8–10                                            |
+| Text card         | `max(4, ceil(duration/20))` (13 phút = 40 card) — thay 8–10 cũ; ≤2 card/shot, value ≤4 từ & ≤16 ký tự, 1.5–4.0s |
 | Dialogue          | 10–20% tổng thời lượng                                 |
 | Audio             | −14,0 ± 0,5 LUFS                                       |
 | Ngưỡng duyệt      | 92 cho cả keyframe và clip · thumbnail 90 (trung bình cộng) |

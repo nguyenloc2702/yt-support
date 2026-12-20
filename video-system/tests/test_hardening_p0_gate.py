@@ -255,3 +255,49 @@ def test_anchor_summary_exposes_last_calibrated_and_needs_calibration(store):
     assert summ["muse-y"]["calibrated"] is True
     assert summ["muse-y"]["last_calibrated_at"]
     assert summ["muse-y"]["needs_calibration"] is False
+
+
+# --------------------------------------------------------------------------- #
+# P1-4 — ngân sách callout theo job: max(4, ceil(dur/20))
+# --------------------------------------------------------------------------- #
+def test_callout_budget_formula():
+    from backend.app import service_overlays as ov
+    assert ov.max_cards_per_job(17) == 4        # pilot 17s → 4
+    assert ov.max_cards_per_job(784) == 40      # 13 phút → 40
+    assert ov.max_cards_per_job(60) == 4
+    assert ov.max_cards_per_job(0) == 4
+
+
+def test_prompt_context_shows_budget_and_draft_warns_when_exceeded(store):
+    from backend.app import service_overlays as ov
+    prefix = _style_prefix()
+    _seed_item(store)
+    # thêm 4 shot, mỗi shot 2 card → tổng 8 card; duration 10s → budget 4
+    card = {"items": [
+        {"kind": "stat_card", "value": "1", "unit": "", "label": "A", "start_sec": 0.5, "end_sec": 2.0},
+        {"kind": "stat_card", "value": "2", "unit": "", "label": "B", "start_sec": 2.2, "end_sec": 3.7},
+    ]}
+    for i in range(2, 5):
+        store.execute(
+            "INSERT INTO shots (id,item_id,script_version,index_num,shot_type,narration,"
+            "audio_start_sec,audio_end_sec,status,prompt_status,callout_spec_json) "
+            "VALUES (?,?,1,?,'scene','More numbers 420 tonnes here.',0.0,10.0,'pending','needs_draft',?)",
+            (f"s{i}", "itm_h", i, __import__("json").dumps(card)),
+        )
+    for i in range(1, 5):
+        store.execute(
+            "UPDATE shots SET callout_spec_json=? WHERE item_id=? AND index_num=?",
+            (__import__("json").dumps(card), "itm_h", i),
+        )
+    ctx = pa.get_prompt_context(store, "itm_h", 1)
+    assert ctx["callout_budget"]["budget"] == 4
+    assert ctx["callout_budget"]["used"] == 8
+    assert ctx["callout_budget"]["remaining"] == 0
+    draft = pa.submit_prompt_draft(store, "itm_h", 1, "muse-01", {
+        "visual_prompt": prefix + " Microsoft tower with 27% stake and Sam Altman at 0 shares.",
+        "motion_prompt": "Solar arrays rotate while the station drifts over the cloud layer.",
+        "callout_spec": {"items": [{"kind": "stat_card", "value": "420", "unit": "TONNES",
+                                    "label": "MASS", "start_sec": 0.5, "end_sec": 3.0}]},
+        "no_callout_reason": "x",
+    })
+    assert draft["budget_warnings"], "vượt ngân sách card → phải warn ở Phase A"

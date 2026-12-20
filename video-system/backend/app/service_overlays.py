@@ -49,6 +49,50 @@ class OverlayError(Exception):
         self.code = code
 
 
+def max_cards_per_job(duration_sec: float) -> int:
+    """Ngân sách card theo độ dài phim (D3): max(4, ceil(duration/20)).
+
+    13 phút → 40 card; pilot 17s → 4 card. Là chuẩn chính thức thay mọi con số
+    8–10 card/phim cũ trong RETENTION_SPEC/MUSE_TASK.
+    """
+    try:
+        dur = max(0.0, float(duration_sec or 0.0))
+    except (TypeError, ValueError):
+        dur = 0.0
+    return max(4, int(math.ceil(dur / 20.0)))
+
+
+def count_job_callouts(store: Any, item_id: str) -> int:
+    """Tổng số card callout của item (đếm từ callout_spec_json các shot active)."""
+    try:
+        rows = store.query(
+            "SELECT callout_spec_json FROM shots WHERE item_id=? AND status != 'superseded'",
+            (item_id,),
+        )
+    except Exception:  # noqa: BLE001
+        return 0
+    total = 0
+    for r in rows:
+        raw = r.get("callout_spec_json")
+        if not raw:
+            continue
+        try:
+            data = json.loads(raw) if isinstance(raw, str) else raw
+            if isinstance(data, dict):
+                total += len(data.get("items") or [])
+            elif isinstance(data, list):
+                total += len(data)
+        except (TypeError, ValueError):
+            continue
+    return total
+
+
+def check_callout_budget(store: Any, item_id: str, duration_sec: float) -> dict[str, Any]:
+    used = count_job_callouts(store, item_id)
+    budget = max_cards_per_job(duration_sec)
+    return {"used": used, "budget": budget, "ok": used <= budget}
+
+
 def _hex_to_rgb(color: str | None, fallback: tuple[int, int, int] = (245, 158, 11)) -> tuple[int, int, int]:
     raw = str(color or "").strip()
     if not _HEX_RE.match(raw):

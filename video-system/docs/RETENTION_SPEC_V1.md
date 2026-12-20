@@ -61,7 +61,11 @@ Không dùng dialogue cho cả phim. Tỷ lệ: **10–20% tổng thời lượn
 
 ## 3. Text card + in-scene lettering
 
-- Tối đa **8–10 card/phim**, mỗi card **≤ 4 chữ**.
+- **Ngân sách card theo độ dài phim (chuẩn mới 2026-12-20):** `max(4, ceil(duration_sec / 20))`
+  — 13 phút = **40 card**, pilot 17s = 4 card. (Thay hoàn toàn con số 8–10 card/phim cũ.)
+- Mỗi shot tối đa **2 card** (mặc định **1**); mỗi card hiển thị **1.5–4.0s**, **không chồng thời gian**.
+- `value` **≤ 4 từ VÀ ≤ 16 ký tự** (vd `first · last`), `label` ≤ 32, `unit` ≤ 8; value không rỗng.
+- Mỗi card **≤ 4 chữ** ở dòng value.
 - Chỉ dùng cho: mốc thời gian, con số không thể nói bằng hình, địa danh.
 - Chữ nằm trong cảnh (giấy tờ, biển hiệu, nhãn) phải khai:
   `in-scene lettering: "FORM S-1"`.

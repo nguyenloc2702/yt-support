@@ -87,6 +87,16 @@ Mọi số liệu/đơn vị phải khai trong `callout_spec`
 (`stat_card` | `gauge` | `progress_bar` | `label_tag` | `timeline_badge`, nền kính tối,
 toạ độ `top_right` / `top_left` / `bottom_left` / `bottom_right`).
 
+**Callout strict (2026-12-20):** ≤2 card/shot (mặc định 1); `value` ≤4 từ & ≤16 ký tự;
+`label` ≤32; `unit` ≤8; mỗi card 1.5–4.0s; không chồng thời gian; value không rỗng.
+Mã lỗi 422: `too_many_callouts`, `callout_value_missing`, `callout_value_too_long`,
+`callout_label_too_long`, `callout_unit_too_long`, `callout_too_short`, `callout_too_long`,
+`callout_overlap`. Ngân sách card/job: `max(4, ceil(duration/20))` (13 phút = 40 card).
+
+**Neo + cue:** `visual_prompt` ≥2 neo cụ thể (con số kèm đơn vị, tên riêng, vật thể/hành động);
+cue đo lường trong thoại ("twice", "2×", "%") phải được hình hoá (baseline/cặp so sánh).
+Không viết photoreal/NASA photo/raw footage (câu phủ định `no/not/avoid` được bỏ qua).
+
 **Prompt ảnh:** mở đầu bằng **nguyên văn `shot.style_block`**, mở hết `reference_urls`
 trước khi viết, bám `show_bible_excerpt` (`chapter.palette`, `era_anchor`, `cast_archetypes`).
 
@@ -129,21 +139,27 @@ Chỉ thấy narration + `must_show` / `must_not_show` + ảnh. Không thấy pr
 > `hard_fail=true` mà thiếu `fix_instruction` (>= 25 ký tự) → server trả
 > `422 fix_instruction_required`; lượt gen sau không có gì để sửa là lỗi của bạn.
 
-Body nộp:
+Body nộp (bắt buộc `style_verdict` từ 2026-12-20):
 
 ```json
 {"fidelity":28,"specificity":19,"continuity":19,"readability":14,"craft":14,
+ "style_verdict":"matte",
  "hard_fail":false,"hard_fail_reason":null,
  "evidence":"ảnh/clip: đầu → giữa → cuối, đối chiếu narration",
  "fix_instruction":"chỉ điền khi total dưới ngưỡng hoặc hard_fail"}
 ```
 
+`style_verdict` ∈ `matte` | `photoreal-leaning` | `unclear` — thiếu → `422 style_verdict_required`.
+`photoreal-leaning` → server clamp `continuity ≤ 12` (total tụt, có thể phải kèm `fix_instruction`).
+
 ### 5b. Hiệu chuẩn giám khảo — `gate/anchors` (chấm 1 lần, khi rảnh)
 
-Server có **20 mẫu chuẩn** (ảnh/clip đã có điểm chốt của owner sau review chéo).
-Mỗi muse chấm cùng bộ mẫu này **một lần**. Khi bạn chấm đủ **5 mẫu**, server lấy
-trung bình `điểm bạn cho − điểm chuẩn` làm **độ lệch hệ thống** của bạn và tự trừ
-vào mọi phiếu chấm sau của bạn (lệch dương = bạn rộng tay, âm = khắt khe).
+Server có **12 mẫu chuẩn mới (2026-12-20)**: 8 pass 92–96 + 2 photoreal-leaning 86–88
++ 2 hard_fail 0. Mỗi muse chấm cùng bộ mẫu này **một lần**. Khi bạn chấm đủ **10 mẫu**
+(`ANCHOR_MIN = 10`), server lấy trung bình `điểm bạn cho − điểm chuẩn` làm **độ lệch
+hệ thống** của bạn và tự trừ vào mọi phiếu chấm sau (kể cả final QC). Quá **40 phiếu**
+kể từ lần chấm anchor gần nhất, server sẽ yêu cầu bạn chấm lại 3 anchor (ưu tiên
+anchor fail/hard_fail). Lệch dương = bạn rộng tay, âm = khắt khe.
 
 ```http
 GET  /api/v1/gate/anchors/next            → {"anchors":[{anchor_id, artifact_url, reference_urls, score_endpoint}], "bias": null}
