@@ -699,6 +699,48 @@ class BoardService:
             })
         return out
 
+    def _script_review_fields(self, item_id: str, shot: dict[str, Any]) -> dict[str, Any]:
+        """Endpoint + policy + instruction để muse chấm/góp ý script shot này.
+
+        Dùng chung cho dispatch payload (`next_shot`), `agent_inbox` và `get_shot`.
+        Thiếu ở inbox là muse đọc inbox (muse-02 20/12) thấy shot nhưng không
+        biết POST vào đâu → đứng im dù board vẫn còn việc.
+        """
+        item = self.store.query_one(
+            "SELECT COALESCE(script_gate_enabled,0) AS ge, "
+            "COALESCE(script_approvals_required,2) AS req, "
+            "COALESCE(script_feedback_required,0) AS fb FROM items WHERE id=?",
+            (item_id,),
+        ) or {}
+        if not int(item.get("ge") or 0):
+            return {}
+        idx = shot.get("index_num")
+        req_n = max(1, min(10, int(item.get("req") or 2)))
+        fb_req = bool(int(item.get("fb") or 0))
+        out: dict[str, Any] = {
+            "script_review_endpoint": f"/api/v1/todos/{item_id}/shots/{idx}/script-reviews",
+            "script_edit_endpoint": f"/api/v1/todos/{item_id}/shots/{idx}/script",
+            "script_review_policy": {
+                "approvals_required": req_n,
+                "feedback_required": fb_req,
+            },
+        }
+        if fb_req:
+            out["script_review_instruction"] = (
+                "Chấm nội dung shot này (5 muse khác nhau chấm chéo): gửi "
+                "`verdict: \"approve\"` kèm `score` (0..100) và `suggestion` "
+                "(>=20 ký tự góp ý chỉnh nội dung), hoặc `verdict: \"reject\"` kèm "
+                "`defect_code` (TEXT_MISMATCH|AUDIO_MISMATCH|MISSING_BEAT) + "
+                "`reason` >=40 + `suggestion` >=40. Cần "
+                f"{req_n} phiếu approve khác nhau để chốt script."
+            )
+        else:
+            out["script_review_instruction"] = (
+                "Duyệt script shot này: gửi `verdict: \"approve\"` hoặc reject kèm "
+                "defect_code + reason >=40 + suggestion >=40."
+            )
+        return out
+
     def get_shot(
         self,
         item_id: str,
@@ -713,7 +755,10 @@ class BoardService:
         )
         if not shot:
             raise BoardError(404, f"Shot {shot_index} not found.", "shot_not_found")
-        return self._format_shot(shot, caller=caller, privileged=privileged)
+        out = self._format_shot(shot, caller=caller, privileged=privileged)
+        # Kèm endpoint/policy chấm script để muse đọc GET shot cũng biết POST vào đâu.
+        out.update(self._script_review_fields(item_id, shot))
+        return out
 
     def _is_owner_of_red(self, shot: dict, caller: str) -> bool:
         return caller in {
@@ -1389,32 +1434,7 @@ class BoardService:
                     if pctx.get("last_prompt_rejection"):
                         payload["last_prompt_rejection"] = pctx["last_prompt_rejection"]
                     if reason == "script_pending":
-                        req_n = max(1, min(10, int(item.get("script_approvals_required") or 2)))
-                        fb_req = bool(int(item.get("script_feedback_required") or 0))
-                        payload["script_review_endpoint"] = (
-                            f"/api/v1/todos/{item_id}/shots/{shot['index_num']}/script-reviews"
-                        )
-                        payload["script_edit_endpoint"] = (
-                            f"/api/v1/todos/{item_id}/shots/{shot['index_num']}/script"
-                        )
-                        payload["script_review_policy"] = {
-                            "approvals_required": req_n,
-                            "feedback_required": fb_req,
-                        }
-                        if fb_req:
-                            payload["script_review_instruction"] = (
-                                "Chấm nội dung shot này (5 muse khác nhau chấm chéo): gửi "
-                                "`verdict: \"approve\"` kèm `score` (0..100) và `suggestion` "
-                                "(>=20 ký tự góp ý chỉnh nội dung), hoặc `verdict: \"reject\"` kèm "
-                                "`defect_code` (TEXT_MISMATCH|AUDIO_MISMATCH|MISSING_BEAT) + "
-                                "`reason` >=40 + `suggestion` >=40. Cần "
-                                f"{req_n} phiếu approve khác nhau để chốt script."
-                            )
-                        else:
-                            payload["script_review_instruction"] = (
-                                "Duyệt script shot này: gửi `verdict: \"approve\"` hoặc reject kèm "
-                                "defect_code + reason >=40 + suggestion >=40."
-                            )
+                        payload.update(self._script_review_fields(item_id, shot))
                 if reason in {"needs_keyframe", "empty_ready", "red_regen", "red_unclaimed",
                               "feedback_regen", "needs_prompt_revision"}:
                     fb_kind = (
@@ -1491,9 +1511,9 @@ class BoardService:
                     # Không phải việc gen lại khi script chưa duyệt; đủ text
                     # thì đây là việc duyệt script, thiếu text thì bỏ qua.
                     if self._has_info(s):
-                        script_pending_shots.append(
-                            self._format_shot(s, include_reviews=False)
-                        )
+                        item = self._format_shot(s, include_reviews=False)
+                        item.update(self._script_review_fields(s["item_id"], s))
+                        script_pending_shots.append(item)
                 elif self._is_owner_of_red(s, caller) and not int(s.get("red_open") or 0):
                     red_regen_shots.append(self._format_shot(s, include_reviews=False))
                 elif not s.get("claimed_by"):
@@ -1502,9 +1522,9 @@ class BoardService:
                 if ready:
                     empty_ready_shots.append(self._format_shot(s, include_reviews=False))
                 else:
-                    script_pending_shots.append(
-                        self._format_shot(s, include_reviews=False)
-                    )
+                    item = self._format_shot(s, include_reviews=False)
+                    item.update(self._script_review_fields(s["item_id"], s))
+                    script_pending_shots.append(item)
 
         waiting_review_shots = [
             self._format_shot(s, include_reviews=False)

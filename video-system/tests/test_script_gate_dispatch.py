@@ -180,3 +180,37 @@ def test_assemble_gate_passes_when_all_scripts_approved(
 
     # Không raise = qua cổng script (và các cổng cũ vì chưa có video).
     board.check_assemble_gate(item)
+
+
+# --------------------------------------------------------------------------
+# 5b — inbox + GET shot phải kèm endpoint/policy chấm script (muse đọc inbox
+#      như muse-02 20/12 mới biết POST vào đâu và phải gửi score + góp ý)
+# --------------------------------------------------------------------------
+def test_inbox_and_get_shot_carry_script_review_endpoint_and_policy(
+        client, admin, store_fixture, make_job):
+    item = make_job(count=2)
+    _set_gate(store_fixture, item, True)
+    store_fixture.execute(
+        "UPDATE items SET script_approvals_required=5, script_feedback_required=1 WHERE id=?",
+        (item,),
+    )
+
+    inbox = client.get("/api/v1/agent/inbox", headers=admin).json()
+    scoped = [s for s in inbox["script_pending_shots"] if s["item_id"] == item]
+    assert len(scoped) == 2
+    for s in scoped:
+        assert s["script_review_endpoint"] == (
+            f"/api/v1/todos/{item}/shots/{s['index']}/script-reviews"
+        )
+        assert s["script_edit_endpoint"] == f"/api/v1/todos/{item}/shots/{s['index']}/script"
+        assert s["script_review_policy"] == {
+            "approvals_required": 5, "feedback_required": True,
+        }
+        assert "score" in s["script_review_instruction"]
+        assert "5 phiếu" in s["script_review_instruction"]
+
+    one = client.get(f"/api/v1/todos/{item}/shots/1", headers=admin)
+    assert one.status_code == 200, one.text
+    body = one.json()
+    assert body["script_review_endpoint"] == f"/api/v1/todos/{item}/shots/1/script-reviews"
+    assert body["script_review_policy"]["approvals_required"] == 5
