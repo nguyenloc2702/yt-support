@@ -14,6 +14,7 @@ Phase 0: mọi thay đổi chỉ ghi DB/web, không gửi Telegram; config mặc
 """
 from __future__ import annotations
 
+import html
 import ipaddress
 import json
 import logging
@@ -203,6 +204,12 @@ def load_daily_config(
         "digest_max_items": _as_int(block.get("digest_max_items"), 10, min_value=1),
         "notify_mode": notify_mode,
         "notify_empty": _as_bool(block.get("notify_empty"), True),
+        "telegram": _as_bool(block.get("telegram"), True),
+        "web_url": str(
+            block.get("web_url")
+            or os.environ.get("VIDEO_PUBLIC_BASE_URL")
+            or "https://vidfac.gacdero.vn"
+        ).rstrip("/"),
         "verify_url": _as_bool(block.get("verify_url"), True),
         "scouts": _str_list(block.get("scouts"), DEFAULT_SCOUTS),
         "brief_md": str(brief_md),
@@ -229,6 +236,9 @@ def load_daily_config(
         parsed = _parse_bool(env["VIDEO_DAILY_SUPPLY_VERIFY_URL"])
         if parsed is not None:
             out["verify_url"] = parsed
+    env_base = env.get("VIDEO_PUBLIC_BASE_URL", "").strip()
+    if env_base:
+        out["web_url"] = env_base.rstrip("/")
     return out
 
 
@@ -499,6 +509,7 @@ def _awaiting_items(
             "id": r["id"],
             "title": r["title"],
             "hook": r.get("hook"),
+            "source_url": r.get("source_url"),
             "summary": r.get("source_note") or r.get("angle") or "",
             "heat_score": score,
             "heat_tier": service_heat.heat_tier(score, hot=hot_t, warm=warm_t),
@@ -618,6 +629,75 @@ def owner_daily(
         "funnel": funnel,
         "items": items,
         "digest": digest,
+    }
+
+
+def supply_stats(
+    store: Store,
+    days: int = 14,
+    *,
+    cfg: dict | None = None,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Bảng hiệu suất từng muse scout trong `days` ngày (để phân quota xứng đáng).
+
+    Chỉ tính proposal `origin='muse_scout'` có `supply_day` trong khoảng
+    [hôm nay - days + 1, hôm nay] theo timezone cấu hình.
+    """
+    ensure(store)
+    cfg_n = load_daily_config(cfg)
+    t_now = float(time.time() if now is None else now)
+    try:
+        days_n = max(1, min(90, int(days)))
+    except (TypeError, ValueError):
+        days_n = 14
+    zone = cfg_n["timezone"]
+    today = local_now(now=t_now, tz=zone).date()
+    start_day = (today - timedelta(days=days_n - 1)).isoformat()
+    end_day = today.isoformat()
+    rows = store.query(
+        "SELECT proposer, status, heat_score FROM muse_proposals "
+        "WHERE origin='muse_scout' AND supply_day IS NOT NULL "
+        "AND supply_day >= ? AND supply_day <= ?",
+        (start_day, end_day),
+    )
+    hot_t, _warm_t = _heat_thresholds()
+    by: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        proposer = str(r.get("proposer") or "?")
+        m = by.setdefault(proposer, {
+            "proposer": proposer, "submitted": 0, "hot": 0, "approved": 0,
+            "rejected": 0, "parked": 0, "pending": 0, "heat_sum": 0.0,
+        })
+        m["submitted"] += 1
+        hs = _to_float(r.get("heat_score"))
+        m["heat_sum"] += hs
+        if hs >= hot_t:
+            m["hot"] += 1
+        status = str(r.get("status") or "")
+        if status in {"needs_script", "in_production"}:
+            m["approved"] += 1
+        elif status == "rejected":
+            m["rejected"] += 1
+        elif status == "parked":
+            m["parked"] += 1
+        elif status in {"awaiting_owner", "proposed", "under_review"}:
+            m["pending"] += 1
+    muses: list[dict[str, Any]] = []
+    for m in by.values():
+        submitted = int(m["submitted"])
+        heat_sum = float(m.pop("heat_sum"))
+        m["avg_heat"] = round(heat_sum / submitted, 1) if submitted else 0.0
+        m["hot_rate"] = round(m["hot"] / submitted, 3) if submitted else 0.0
+        m["approval_rate"] = round(m["approved"] / submitted, 3) if submitted else 0.0
+        muses.append(m)
+    muses.sort(key=lambda x: (-int(x["submitted"]), str(x["proposer"])))
+    return {
+        "days": days_n,
+        "from_day": start_day,
+        "to_day": end_day,
+        "total_submitted": sum(int(m["submitted"]) for m in muses),
+        "muses": muses,
     }
 
 
@@ -883,6 +963,187 @@ def cutoff_day(
     return store.query_one("SELECT * FROM proposal_supply_days WHERE day=?", (day_s,)) or {}
 
 
+# --------------------------------------------------------------------------- #
+# Digest Telegram (Phase 2) — soạn text từ DB, gửi lúc deliver, render lại khi callback
+# --------------------------------------------------------------------------- #
+
+_DIGEST_STATUS = {
+    "awaiting_owner": ("⏳", "chờ duyệt"),
+    "needs_script": ("✅", "đã duyệt"),
+    "in_production": ("✅", "đã duyệt"),
+    "rejected": ("❌", "đã từ chối"),
+    "expired": ("⌛", "hết hạn"),
+    "parked": ("🅿️", "parked"),
+}
+
+
+def _telegram_configured() -> bool:
+    return bool(
+        os.environ.get("VIDEO_TELEGRAM_BOT_TOKEN", "").strip()
+        and os.environ.get("VIDEO_TELEGRAM_CHAT_ID", "").strip()
+    )
+
+
+def _send_telegram_digest(
+    text: str, reply_markup: dict | None = None
+) -> dict[str, Any] | None:
+    token = os.environ["VIDEO_TELEGRAM_BOT_TOKEN"].strip()
+    chat_id = os.environ["VIDEO_TELEGRAM_CHAT_ID"].strip()
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    body: dict[str, Any] = {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    if reply_markup:
+        body["reply_markup"] = reply_markup
+    with httpx.Client(timeout=20.0) as client:
+        resp = client.post(url, json=body)
+    resp.raise_for_status()
+    data = resp.json()
+    return (data.get("result") or {}) if isinstance(data, dict) else {}
+
+
+def _fmt_expire(exp: Any, tz_name: str) -> str:
+    try:
+        ts = float(exp)
+    except (TypeError, ValueError):
+        return "chưa tính"
+    try:
+        return datetime.fromtimestamp(ts, tz=_resolve_tz(tz_name)).strftime("%H:%M")
+    except Exception:  # noqa: BLE001
+        return "?"
+
+
+def _digest_day_label(day: str) -> str:
+    try:
+        return date.fromisoformat(day).strftime("%d/%m")
+    except ValueError:
+        return day
+
+
+def _format_digest(
+    day: str,
+    items: list[dict[str, Any]],
+    funnel: dict[str, int],
+    cfg_n: dict[str, Any],
+) -> tuple[str, dict[str, Any] | None]:
+    """Soạn text HTML + inline keyboard.
+
+    `items` mỗi phần tử: id, index, status, title, hook, heat_score, heat_tier,
+    avg_score, expire_at. Item còn `awaiting_owner` có nút ✅/❌ (`pd:ok:{id}` /
+    `pd:no:{id}`); item đã xử lý chỉ còn dấu trạng thái, nút biến mất.
+    """
+    e = html.escape
+    passed = int(funnel.get("passed_review", 0))
+    submitted = int(funnel.get("submitted", 0))
+    lines = [
+        f"📋 <b>Proposal hôm nay — {e(_digest_day_label(day))}</b> · "
+        f"{passed} đạt chuẩn / {submitted} nộp",
+        (
+            f"📊 Nộp {submitted} · Qua chấm {passed} · Hot {int(funnel.get('hot', 0))} · "
+            f"Parked {int(funnel.get('parked', 0))} · Loại {int(funnel.get('rejected', 0))}"
+        ),
+    ]
+    if not items:
+        lines.append("\nHôm nay không có proposal nào đạt chuẩn.")
+    else:
+        lines.append("")
+        for it in items:
+            idx = int(it.get("index") or 0)
+            status = str(it.get("status") or "awaiting_owner")
+            mark, label = _DIGEST_STATUS.get(status, ("•", status))
+            title = e(str(it.get("title") or ""))
+            score = _to_float(it.get("heat_score"))
+            tier = it.get("heat_tier") or service_heat.heat_tier(score)
+            avg = it.get("avg_score")
+            avg_part = f" · điểm {avg}" if avg is not None else ""
+            if status == "awaiting_owner":
+                exp_txt = _fmt_expire(it.get("expire_at"), cfg_n["timezone"])
+                lines.append(f"{idx}. <b>{title}</b>")
+                lines.append(
+                    f"   🔥 heat {score:g} ({e(str(tier))}){avg_part} · ⏳ hết hạn {exp_txt}"
+                )
+            else:
+                lines.append(f"{idx}. {mark} <b>{title}</b> — {e(label)}{avg_part}")
+            hook = str(it.get("hook") or "").strip()
+            if hook:
+                lines.append(f"   🎣 {e(hook[:140])}")
+    pending = [
+        it for it in items
+        if str(it.get("status") or "awaiting_owner") == "awaiting_owner"
+    ]
+    rows: list[list[dict[str, str]]] = []
+    for i in range(0, len(pending), 2):
+        row: list[dict[str, str]] = []
+        for it in pending[i:i + 2]:
+            idx = int(it.get("index") or 0)
+            pid = str(it.get("id"))
+            row.append({"text": f"✅ #{idx}", "callback_data": f"pd:ok:{pid}"})
+            row.append({"text": f"❌ #{idx}", "callback_data": f"pd:no:{pid}"})
+        rows.append(row)
+    web_url = str(cfg_n.get("web_url") or "").rstrip("/")
+    if web_url:
+        rows.append([{"text": "🌐 Mở web", "url": f"{web_url}/shorts.html#mpInboxPanel"}])
+    markup = {"inline_keyboard": rows} if rows else None
+    return "\n".join(lines), markup
+
+
+def render_digest_message(
+    store: Store,
+    day: str,
+    *,
+    cfg: dict | None = None,
+) -> dict[str, Any]:
+    """Dựng lại digest từ DB (trạng thái proposal hiện tại) — dùng khi owner bấm
+    `pd:ok:{pid}` / `pd:no:{pid}` để cập nhật đúng tin đã gửi."""
+    ensure(store)
+    cfg_n = load_daily_config(cfg)
+    day_s = _validate_day(day)
+    row = store.query_one("SELECT * FROM proposal_supply_days WHERE day=?", (day_s,)) or {}
+    digest: dict[str, Any] = {}
+    raw = row.get("digest_json")
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                digest = parsed
+        except (TypeError, ValueError):
+            digest = {}
+    funnel = _funnel(store, day_s)
+    hot_t, warm_t = _heat_thresholds()
+    items: list[dict[str, Any]] = []
+    for idx, d in enumerate(digest.get("items") or [], start=1):
+        pid = d.get("id") if isinstance(d, dict) else None
+        if not pid:
+            continue
+        pr = store.query_one("SELECT * FROM muse_proposals WHERE id=?", (pid,))
+        if not pr:
+            continue
+        score = _to_float(pr.get("heat_score"))
+        items.append({
+            "id": pr["id"],
+            "index": idx,
+            "title": pr["title"],
+            "hook": pr.get("hook"),
+            "heat_score": score,
+            "heat_tier": service_heat.heat_tier(score, hot=hot_t, warm=warm_t),
+            "avg_score": pr.get("avg_score"),
+            "expire_at": pr.get("expire_at"),
+            "status": pr.get("status"),
+        })
+    text, markup = _format_digest(day_s, items, funnel, cfg_n)
+    pending = [it["id"] for it in items if it["status"] == "awaiting_owner"]
+    return {
+        "day": day_s,
+        "text": text,
+        "reply_markup": markup,
+        "items": items,
+        "pending_ids": pending,
+    }
+
+
 def deliver_daily_supply(
     store: Store,
     day: str | None = None,
@@ -964,12 +1225,36 @@ def deliver_daily_supply(
         })
 
     funnel = _funnel(store, day_s)
+    fmt_items = [
+        {**it, "index": i, "status": "awaiting_owner"}
+        for i, it in enumerate(items, start=1)
+    ]
+    text, markup = _format_digest(day_s, fmt_items, funnel, cfg_n)
+    telegram_sent = False
+    telegram_message_id: Any = None
+    telegram_error: str | None = None
+    if (
+        cfg_n.get("telegram", True)
+        and _telegram_configured()
+        and (items or cfg_n.get("notify_empty", True))
+    ):
+        try:
+            sent = _send_telegram_digest(text, markup)
+            telegram_sent = True
+            telegram_message_id = (sent or {}).get("message_id")
+        except Exception as exc:  # noqa: BLE001 — gửi Telegram lỗi không chặn deliver web
+            telegram_error = f"{type(exc).__name__}: {str(exc)[:160]}"
+            logger.warning("daily digest telegram failed: %s", telegram_error)
     digest = {
         "day": day_s,
         "generated_at": t_now,
         "items": items,
         "funnel": funnel,
         "empty": len(items) == 0,
+        "text": text,
+        "telegram_sent": telegram_sent,
+        "telegram_message_id": telegram_message_id,
+        "telegram_error": telegram_error,
     }
     store.execute(
         "UPDATE proposal_supply_days SET status='delivered', delivered_at=?, "
@@ -993,6 +1278,11 @@ def deliver_daily_supply(
         "delivered_at": t_now,
         "items": items,
         "digest": digest,
+        "text": text,
+        "reply_markup": markup,
+        "telegram_sent": telegram_sent,
+        "telegram_message_id": telegram_message_id,
+        "telegram_error": telegram_error,
     }
 
 

@@ -46,8 +46,7 @@ def _offline_fetchers(**overrides) -> dict:
     """Fetcher giả mặc định trả None; override từng nguồn khi cần."""
     base = {
         "hn_points": lambda s: None,
-        "reddit_upvotes": lambda s: None,
-        "gdelt_outlets": lambda s: None,
+        "news_outlets": lambda s: None,
     }
     base.update(overrides)
     return base
@@ -95,23 +94,14 @@ def test_compute_heat_component_thresholds():
         )
         assert out["breakdown"]["hn"]["points"] == expected, raw
 
-    # Reddit: 1000→15, 999→10, 299→5, 99→0
-    for raw, expected in ((1000, 15), (999, 10), (299, 5), (99, 0)):
+    # News (Google News outlets 48h): 25→25, 24→15, 9→8, 2→0
+    for raw, expected in ((25, 25), (24, 15), (9, 8), (2, 0)):
         out = heat.compute_heat(
             fresh_sig,
-            fetchers=_offline_fetchers(reddit_upvotes=lambda s, v=raw: v),
+            fetchers=_offline_fetchers(news_outlets=lambda s, v=raw: v),
             now=now,
         )
-        assert out["breakdown"]["reddit"]["points"] == expected, raw
-
-    # GDELT: 40→15, 39→10, 14→5, 4→0
-    for raw, expected in ((40, 15), (39, 10), (14, 5), (4, 0)):
-        out = heat.compute_heat(
-            fresh_sig,
-            fetchers=_offline_fetchers(gdelt_outlets=lambda s, v=raw: v),
-            now=now,
-        )
-        assert out["breakdown"]["gdelt"]["points"] == expected, raw
+        assert out["breakdown"]["news"]["points"] == expected, raw
 
     # yt_outlier: is_outlier True, ratio 2.5, views 200000 → 40
     yt = _signal(
@@ -167,21 +157,19 @@ def test_compute_heat_sum_tier_and_fetcher_error_isolated():
     out = heat.compute_heat(
         sig,
         fetchers={
-            "hn_points": lambda s: 300,      # 20
-            "reddit_upvotes": lambda s: 100,  # 5
-            "gdelt_outlets": lambda s: 5,     # 5
+            "hn_points": lambda s: 300,       # 20
+            "news_outlets": lambda s: 10,     # 15
         },
         now=now,
     )
-    # 40 + 20 + 5 + 5 + 10 = 80 → hot
-    assert out["score"] == 80.0
+    # 40 + 20 + 15 + 10 = 85 → hot
+    assert out["score"] == 85.0
     assert out["tier"] == "hot"
     assert out["checked_at"] == now
     assert set(out["breakdown"]["errors"].keys()) == set()
     assert "youtube_channel" in out["sources"]
     assert "hn_algolia" in out["sources"]
-    assert "reddit" in out["sources"]
-    assert "gdelt" in out["sources"]
+    assert "google_news" in out["sources"]
 
     def _boom(_sig):
         raise RuntimeError("upstream down")
@@ -190,8 +178,7 @@ def test_compute_heat_sum_tier_and_fetcher_error_isolated():
         sig,
         fetchers={
             "hn_points": _boom,
-            "reddit_upvotes": lambda s: 0,
-            "gdelt_outlets": lambda s: 0,
+            "news_outlets": lambda s: 0,
         },
         now=now,
     )
@@ -213,51 +200,47 @@ def test_refresh_heat_persists_and_uses_cache(store):
         "style_profile": "3d_exploded",
     }])["signals"][0]
 
-    calls = {"hn": 0, "reddit": 0, "gdelt": 0}
+    calls = {"hn": 0, "news": 0}
 
     def hn(_s):
         calls["hn"] += 1
         return 120
 
-    def reddit(_s):
-        calls["reddit"] += 1
-        return 350
-
-    def gdelt(_s):
-        calls["gdelt"] += 1
+    def news(_s):
+        calls["news"] += 1
         return 20
 
-    fetchers = {"hn_points": hn, "reddit_upvotes": reddit, "gdelt_outlets": gdelt}
+    fetchers = {"hn_points": hn, "news_outlets": news}
     t0 = time.time()
     first = heat.refresh_heat(store, sig["id"], fetchers=fetchers, now=t0)
     assert first is not None
-    # 0 yt + 12 hn + 10 reddit + 10 gdelt + 10 fresh = 42 → warm
-    assert first["score"] == 42.0
+    # 0 yt + 12 hn + 15 news + 10 fresh = 37 → warm
+    assert first["score"] == 37.0
     assert first["tier"] == "warm"
-    assert calls == {"hn": 1, "reddit": 1, "gdelt": 1}
+    assert calls == {"hn": 1, "news": 1}
 
     row = store.query_one(
         "SELECT heat_score, heat_json, heat_checked_at FROM topic_signals WHERE id=?",
         (sig["id"],),
     )
-    assert row["heat_score"] == 42.0
-    assert json.loads(row["heat_json"])["score"] == 42.0
+    assert row["heat_score"] == 37.0
+    assert json.loads(row["heat_json"])["score"] == 37.0
     assert row["heat_checked_at"] == t0
 
     # Trong TTL (now + 100 < 7200) → trả cache, không gọi fetcher.
     second = heat.refresh_heat(store, sig["id"], fetchers=fetchers, now=t0 + 100)
     assert second is not None
-    assert second["score"] == 42.0
+    assert second["score"] == 37.0
     assert second["tier"] == "warm"
-    assert calls == {"hn": 1, "reddit": 1, "gdelt": 1}
+    assert calls == {"hn": 1, "news": 1}
 
     # force=True → gọi lại fetcher.
     heat.refresh_heat(store, sig["id"], force=True, fetchers=fetchers, now=t0 + 101)
-    assert calls == {"hn": 2, "reddit": 2, "gdelt": 2}
+    assert calls == {"hn": 2, "news": 2}
 
     # Quá TTL tính từ lần force (t0+101) → tự tính lại.
     heat.refresh_heat(store, sig["id"], fetchers=fetchers, now=t0 + 101 + 7201)
-    assert calls == {"hn": 3, "reddit": 3, "gdelt": 3}
+    assert calls == {"hn": 3, "news": 3}
 
     # id không tồn tại → None.
     assert heat.refresh_heat(store, "sig_missing", fetchers=fetchers) is None
@@ -481,13 +464,12 @@ def test_compute_heat_default_fetchers_error_never_raises(monkeypatch):
         raise RuntimeError("network down")
 
     monkeypatch.setattr(heat, "fetch_hn_points", boom)
-    monkeypatch.setattr(heat, "fetch_reddit_upvotes", boom)
-    monkeypatch.setattr(heat, "fetch_gdelt_outlets", boom)
+    monkeypatch.setattr(heat, "fetch_news_outlets", boom)
     now = 1_800_000_000.0
     out = heat.compute_heat(_signal(created_at=now), fetchers={}, now=now)
     assert out["score"] == 10.0
     assert out["tier"] == "cold"
-    assert set(out["breakdown"]["errors"]) == {"hn", "reddit", "gdelt"}
+    assert set(out["breakdown"]["errors"]) == {"hn", "news"}
     assert out["breakdown"]["hn"]["points"] == 0
 
 
@@ -516,8 +498,7 @@ def test_refresh_heat_recomputes_when_cache_json_corrupt(store):
         sig["id"],
         fetchers={
             "hn_points": hn,
-            "reddit_upvotes": lambda s: None,
-            "gdelt_outlets": lambda s: None,
+            "news_outlets": lambda s: None,
         },
         now=now,
     )
@@ -527,7 +508,7 @@ def test_refresh_heat_recomputes_when_cache_json_corrupt(store):
 
 
 def test_fetch_adapters_parse_without_network(monkeypatch):
-    """Adapter HN/Reddit/GDELT lọc kết quả đúng; mọi HTTP đều bị mock."""
+    """Adapter HN + Google News lọc kết quả đúng; mọi HTTP đều bị mock."""
     sig = {
         "title": "Why NASA Must Destroy a $150B Station",
         "url": "https://nasa.gov/iss",
@@ -544,34 +525,31 @@ def test_fetch_adapters_parse_without_network(monkeypatch):
     monkeypatch.setattr(heat, "_http_get_json", fake_hn)
     assert heat.fetch_hn_points(sig, timeout_sec=1.0) == 340
 
-    now = time.time()
+    rss = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><title>NASA</title>
+      <item><title>Completely unrelated cooking story</title><source url="https://x.test">Food Daily</source></item>
+      <item><title>Why NASA Must Destroy a $150B Station - Reuters</title><source url="https://reuters.com">Reuters</source></item>
+      <item><title>NASA must destroy the $150B station, experts say - Reuters</title><source url="https://reuters.com">Reuters</source></item>
+      <item><title>NASA's $150B station: why it must be destroyed - AP News</title><source url="https://apnews.com">AP News</source></item>
+      <item><title>NASA launches new mission - BBC</title><source url="https://bbc.co.uk">BBC</source></item>
+      <item><title>Station update - CNN</title><source url="https://cnn.com">CNN</source></item>
+      <item><title>No source tag item about NASA station</title></item>
+    </channel></rss>"""
 
-    def fake_reddit(url, **_k):
-        assert "reddit.com" in url
-        return {"data": {"children": [
-            {"data": {"title": sig["title"], "is_video": True, "ups": 5000, "created_utc": now - 3600}},
-            {"data": {"title": sig["title"], "is_self": False, "domain": "i.redd.it",
-                      "url": "https://i.redd.it/a.jpg", "ups": 4000, "created_utc": now - 3600}},
-            {"data": {"title": sig["title"], "is_self": True, "ups": 450, "created_utc": now - 3600}},
-            {"data": {"title": sig["title"], "is_self": True, "ups": 2000, "created_utc": now - 20 * 86400}},
-        ]}}
+    def fake_news_get(url, **_k):
+        assert "news.google.com" in url
+        return SimpleNamespace(text=rss)
 
-    monkeypatch.setattr(heat, "_http_get_json", fake_reddit)
-    assert heat.fetch_reddit_upvotes(sig, timeout_sec=1.0) == 450
+    monkeypatch.setattr(heat, "_http_get", fake_news_get)
+    # Reuters (2 bài, đếm 1 nguồn) + AP News = 2; BBC/CNN chỉ trùng 1 token → loại.
+    assert heat.fetch_news_outlets(sig, timeout_sec=1.0) == 2
 
-    def fake_gdelt(url, **_k):
-        assert "gdeltproject.org" in url
-        return {"articles": [
-            {"domain": "www.reuters.com"},
-            {"domain": "reuters.com"},
-            {"domain": "apnews.com"},
-            {"url": "https://www.bbc.co.uk/news/1"},
-            {"domain": ""},
-            "bad-entry",
-        ]}
+    def fake_news_broken(url, **_k):
+        return SimpleNamespace(text="<rss><channel><item>")
 
-    monkeypatch.setattr(heat, "_http_get_json", fake_gdelt)
-    assert heat.fetch_gdelt_outlets(sig, timeout_sec=1.0) == 3
+    monkeypatch.setattr(heat, "_http_get", fake_news_broken)
+    with pytest.raises(RuntimeError):
+        heat.fetch_news_outlets(sig, timeout_sec=1.0)
 
 
 def test_scan_sources_respects_heat_gate_config(tmp_path, monkeypatch):
@@ -636,7 +614,7 @@ def test_heat_score_clamped_and_bad_inputs_sanitized():
     # Ratio NaN + median 0 → không được cộng 40; trọng số âm bị clamp về 0.
     out = heat.compute_heat(
         sig,
-        cfg={"weights": {"yt_outlier": -50, "hn": 0, "reddit": 0, "gdelt": 0, "freshness": 0}},
+        cfg={"weights": {"yt_outlier": -50, "hn": 0, "news": 0, "freshness": 0}},
         fetchers=_offline_fetchers(),
         now=now,
     )
@@ -644,19 +622,18 @@ def test_heat_score_clamped_and_bad_inputs_sanitized():
     assert out["tier"] == "cold"
 
     # Trọng số khổng lồ + nguồn khổng lồ → điểm từng thành phần vẫn bị cap theo
-    # base (HN 20 + Reddit 15 + GDELT 15 + freshness 10 = 60), không vượt 100.
+    # base (HN 20 + news 25 + freshness 10 = 55), không vượt 100.
     hot_sig = _signal(created_at=now - 3600)
     out2 = heat.compute_heat(
         hot_sig,
-        cfg={"weights": {"yt_outlier": 999, "hn": 999, "reddit": 999, "gdelt": 999, "freshness": 999}},
+        cfg={"weights": {"yt_outlier": 999, "hn": 999, "news": 999, "freshness": 999}},
         fetchers=_offline_fetchers(
             hn_points=lambda s: 10**9,
-            reddit_upvotes=lambda s: 10**9,
-            gdelt_outlets=lambda s: 10**9,
+            news_outlets=lambda s: 10**9,
         ),
         now=now,
     )
-    assert out2["score"] == 60.0 and out2["tier"] == "hot"
+    assert out2["score"] == 55.0 and out2["tier"] == "hot"
     assert 0.0 <= out2["score"] <= 100.0
 
     # Config trọng số/ngưỡng bị kẹp: âm → 0, >100 → 100, NaN → default.
@@ -665,3 +642,209 @@ def test_heat_score_clamped_and_bad_inputs_sanitized():
     cfg_n = heat.load_heat_config({"hot_threshold": float("nan"), "warm_threshold": -5})
     assert cfg_n["hot_threshold"] == heat.HOT_THRESHOLD
     assert cfg_n["warm_threshold"] == 0.0
+
+
+# ===========================================================================
+# Phase 1 — heat gate trong luồng chấm (heat_check, mismatch, parked, recheck)
+# ===========================================================================
+from backend.app import service_preflight as preflight  # noqa: E402
+from backend.app import service_proposals as prop_mod  # noqa: E402
+from backend.app.service_proposals import ProposalError  # noqa: E402
+
+_DIMS_PASS = {"paradox_hook": 3.0, "visualizability": 3.0, "data_richness": 2.0, "evergreen_appeal": 2.0}
+_COMMENT = (
+    "Nghịch lý đứng được trong một câu, số liệu có nguồn và dựng được bằng hình thật; "
+    "người xem tò mò vì sao lại như vậy."
+)
+
+
+def _install_fake_heat(monkeypatch, state: dict) -> None:
+    """Giả lập refresh_heat theo state: {'score': float} hoặc {'sequence': [...]}."""
+
+    def fake_refresh(store, signal_id, *, force=False, cfg=None, fetchers=None, now=None):
+        calls = int(state.get("calls", 0))
+        seq = state.get("sequence")
+        score = float(seq[min(calls, len(seq) - 1)]) if seq else float(state.get("score", 0.0))
+        state["calls"] = calls + 1
+        heat_data = {
+            "score": score,
+            "tier": heat.heat_tier(score),
+            "breakdown": {
+                "yt_outlier": {"points": 0}, "hn": {"points": 0},
+                "news": {"points": 0}, "freshness": {"points": 10}, "errors": {},
+            },
+            "checked_at": time.time(),
+            "sources": ["hn_algolia", "google_news"],
+        }
+        store.execute(
+            "UPDATE topic_signals SET heat_score=?, heat_json=?, heat_checked_at=? WHERE id=?",
+            (score, json.dumps(heat_data), heat_data["checked_at"], signal_id),
+        )
+        return heat_data
+
+    monkeypatch.setattr(heat, "refresh_heat", fake_refresh)
+
+
+def _make_proposal(store, psvc, suffix: str):
+    sig = sf.ingest_signals(store, [{
+        "source_kind": "primary_feed",
+        "source_name": "Test Feed",
+        "title": f"Heat gate topic {suffix}",
+        "url": f"https://example.test/heat/{suffix}",
+        "style_profile": "3d_exploded",
+    }])["signals"][0]
+    created = psvc.create_proposal("muse-01", {
+        "title": f"Heat gate proposal {suffix}",
+        "hook": "A paradox hook that stands on its own in a single sentence.",
+        "mode": "long_video", "lang": "en", "target_seconds": 780,
+        "paradox": "Too valuable to keep, too dangerous to drop",
+        "key_numbers": ["420 tonnes", "$843 million"],
+        "visual_scenes": ["Exploded view", "Re-entry"],
+        "signal_id": sig["id"],
+    })
+    return sig, created["proposal"]["id"]
+
+
+def test_review_heat_check_required_and_mismatch_422(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIDEO_HEAT_GATE", "shadow")
+    st = SQLiteStore(tmp_path / "hg_req.db")
+    sf.ensure(st)
+    _install_fake_heat(monkeypatch, {"score": 60.0})
+    psvc = prop_mod.ProposalService(st)
+    _sig, pid = _make_proposal(st, psvc, "req")
+
+    with pytest.raises(ProposalError) as e1:
+        psvc.submit_proposal_review("muse-02", pid, _DIMS_PASS, _COMMENT)
+    assert (e1.value.status_code, e1.value.code) == (422, "heat_check_required")
+
+    with pytest.raises(ProposalError) as e2:
+        psvc.submit_proposal_review("muse-02", pid, _DIMS_PASS, _COMMENT, heat_check="not_hot")
+    assert (e2.value.status_code, e2.value.code) == (422, "heat_check_mismatch")
+    # Phiếu lỗi không được giữ claim của reviewer.
+    assert st.query_one("SELECT claimed_by FROM muse_proposals WHERE id=?", (pid,))["claimed_by"] is None
+
+    out = psvc.submit_proposal_review("muse-02", pid, _DIMS_PASS, _COMMENT, heat_check="hot")
+    assert out["status"] == "under_review"
+    assert out["reviews"][0]["verdict"] == "pass"
+    assert out["reviews"][0]["heat_check"] == "hot"
+    assert out["heat_score"] == 60.0 and out["heat_tier"] == "hot"
+
+    out2 = psvc.submit_proposal_review("muse-03", pid, _DIMS_PASS, _COMMENT, heat_check="hot")
+    assert out2["status"] == "awaiting_owner"
+    assert out2["pass_count"] == 2
+    assert out2["heat_score"] == 60.0 and out2["heat_tier"] == "hot"
+
+
+def test_review_not_hot_forces_fail_even_with_top_dimensions(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIDEO_HEAT_GATE", "shadow")
+    st = SQLiteStore(tmp_path / "hg_not.db")
+    sf.ensure(st)
+    _install_fake_heat(monkeypatch, {"score": 20.0})
+    psvc = prop_mod.ProposalService(st)
+    _sig, pid = _make_proposal(st, psvc, "not")
+
+    out = psvc.submit_proposal_review("muse-02", pid, _DIMS_PASS, _COMMENT, heat_check="not_hot")
+    assert out["status"] == "under_review"
+    assert out["reviews"][0]["verdict"] == "fail"
+    assert out["reviews"][0]["heat_check"] == "not_hot"
+
+    out2 = psvc.submit_proposal_review("muse-03", pid, _DIMS_PASS, _COMMENT, heat_check="not_hot")
+    assert out2["status"] == "rejected"
+
+
+def test_settle_on_parks_non_hot_releases_signal_and_recheck_promotes(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIDEO_HEAT_GATE", "on")
+    st = SQLiteStore(tmp_path / "hg_on.db")
+    sf.ensure(st)
+    # call1 = validate phiếu 1 (hot), call2 = validate phiếu 2 (hot),
+    # call3 = _settle recompute (tier tụt còn cold/warm) → parked.
+    state = {"sequence": [60.0, 60.0, 40.0]}
+    _install_fake_heat(monkeypatch, state)
+    psvc = prop_mod.ProposalService(st)
+    sig, pid = _make_proposal(st, psvc, "park")
+
+    psvc.submit_proposal_review("muse-02", pid, _DIMS_PASS, _COMMENT, heat_check="hot")
+    out = psvc.submit_proposal_review("muse-03", pid, _DIMS_PASS, _COMMENT, heat_check="hot")
+    assert out["status"] == "parked"
+    assert out["park_reason"] == "heat_gate"
+    assert out["heat_score"] == 40.0 and out["heat_tier"] == "warm"
+    assert out["pass_count"] == 2
+    # Signal được thả về 'new' để pitch lại khi chủ đề nóng lên.
+    srow = st.query_one("SELECT status, proposal_id FROM topic_signals WHERE id=?", (sig["id"],))
+    assert srow["status"] == "new" and srow["proposal_id"] is None
+    # Parked hiện trong list ?status=parked.
+    parked_ids = [p["id"] for p in psvc.list_proposals(status="parked")["proposals"]]
+    assert pid in parked_ids
+
+    # Admin re-check khi heat đã hot → promoted về awaiting_owner + relink signal.
+    state["sequence"] = None
+    state["score"] = 60.0
+    res = psvc.recheck_heat(pid)
+    assert res["promoted"] is True
+    assert res["proposal"]["status"] == "awaiting_owner"
+    assert res["proposal"]["park_reason"] is None
+    assert res["proposal"]["heat_score"] == 60.0
+    srow2 = st.query_one("SELECT status, proposal_id FROM topic_signals WHERE id=?", (sig["id"],))
+    assert srow2["status"] == "proposed" and srow2["proposal_id"] == pid
+
+
+def test_settle_on_hot_goes_awaiting_owner_and_shadow_logs_would_park(tmp_path, monkeypatch, caplog):
+    # on + hot → awaiting_owner
+    monkeypatch.setenv("VIDEO_HEAT_GATE", "on")
+    st = SQLiteStore(tmp_path / "hg_hot.db")
+    sf.ensure(st)
+    _install_fake_heat(monkeypatch, {"score": 60.0})
+    psvc = prop_mod.ProposalService(st)
+    _sig, pid = _make_proposal(st, psvc, "hot")
+    psvc.submit_proposal_review("muse-02", pid, _DIMS_PASS, _COMMENT, heat_check="hot")
+    out = psvc.submit_proposal_review("muse-03", pid, _DIMS_PASS, _COMMENT, heat_check="hot")
+    assert out["status"] == "awaiting_owner"
+
+    # shadow + tier tụt lúc settle → KHÔNG park, chỉ log would_park, vẫn awaiting_owner.
+    monkeypatch.setenv("VIDEO_HEAT_GATE", "shadow")
+    st2 = SQLiteStore(tmp_path / "hg_shadow.db")
+    sf.ensure(st2)
+    _install_fake_heat(monkeypatch, {"sequence": [60.0, 60.0, 40.0]})
+    psvc2 = prop_mod.ProposalService(st2)
+    _sig2, pid2 = _make_proposal(st2, psvc2, "shadow")
+    psvc2.submit_proposal_review("muse-02", pid2, _DIMS_PASS, _COMMENT, heat_check="hot")
+    with caplog.at_level("WARNING"):
+        out2 = psvc2.submit_proposal_review("muse-03", pid2, _DIMS_PASS, _COMMENT, heat_check="hot")
+    assert out2["status"] == "awaiting_owner"
+    assert out2["heat_score"] == 40.0
+    assert any("would_park" in r.getMessage() and pid2 in r.getMessage() for r in caplog.records)
+
+
+def test_next_review_proposal_exposes_heat_evidence_and_gate_info(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIDEO_HEAT_GATE", "shadow")
+    st = SQLiteStore(tmp_path / "hg_ev.db")
+    sf.ensure(st)
+    _install_fake_heat(monkeypatch, {"score": 60.0})
+    psvc = prop_mod.ProposalService(st)
+    _sig, _pid = _make_proposal(st, psvc, "ev")
+    res = psvc.next_review_proposal("muse-02")
+    assert res["reason"] == "awaiting_review"
+    assert res["evidence"]["heat"]["tier"] == "hot"
+    assert res["evidence"]["heat"]["score"] == 60.0
+    assert res["evidence"]["heat"]["breakdown"]["freshness"]["points"] == 10
+    assert res["heat_gate"] == {"mode": "shadow", "heat_check_required": True}
+
+
+def test_preflight_topic_rubric_v2_accepts_legacy_v1(tmp_path, monkeypatch):
+    st = SQLiteStore(tmp_path / "pf.db")
+    body = {"playbook": preflight.PLAYBOOK_V2, "brief": preflight.BRIEF}
+    preflight.ack(st, "muse-legacy", {**body, "topic_rubric": "TOPIC_RUBRIC@v1"})
+    preflight.require_topic_rubric(st, "muse-legacy")  # legacy v1 vẫn qua trong chu kỳ chuyển tiếp
+
+    with pytest.raises(preflight.PreflightError) as e_bad:
+        preflight.ack(st, "muse-bad", {**body, "topic_rubric": "TOPIC_RUBRIC@v9"})
+    assert (e_bad.value.status_code, e_bad.value.code) == (422, "invalid_preflight")
+
+    preflight.ack(st, "muse-v2", {**body, "topic_rubric": preflight.TOPIC_RUBRIC})
+    preflight.require_topic_rubric(st, "muse-v2")
+    assert preflight.TOPIC_RUBRIC == "TOPIC_RUBRIC@v2"
+
+    monkeypatch.setenv("VIDEO_TOPIC_RUBRIC_ACCEPT_V1", "0")
+    with pytest.raises(preflight.PreflightError) as e_off:
+        preflight.require_topic_rubric(st, "muse-legacy")
+    assert e_off.value.code == "topic_rubric_required"

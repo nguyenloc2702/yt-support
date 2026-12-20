@@ -76,6 +76,13 @@ _PROP_SEQ = {"n": 0}
 
 
 @pytest.fixture(autouse=True)
+def _heat_gate_off(monkeypatch):
+    """Bộ test này kiểm luồng proposal cũ — heat gate có test riêng ở
+    test_heat_gate.py (bật shadow/on tường minh)."""
+    monkeypatch.setenv("VIDEO_HEAT_GATE", "off")
+
+
+@pytest.fixture(autouse=True)
 def _topic_rubric_ready(store_fixture, monkeypatch):
     """Mặc định đã ack guide chấm đề tài, và tắt giãn cách scout.
 

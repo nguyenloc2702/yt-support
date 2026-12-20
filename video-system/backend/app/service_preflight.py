@@ -6,10 +6,13 @@ va upload bi chan 428.
 """
 from __future__ import annotations
 
+import logging
 import os
 import time
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger("video-system.preflight")
 
 PLAYBOOK_V2 = "MUSE_PLAYBOOK@v2"
 
@@ -23,8 +26,22 @@ BRIEF_DOC = "docs/MUSE_TASK_V9.md"
 # Guide chấm ĐỀ TÀI — tách khỏi REQUIRED có chủ ý: REQUIRED chặn MỌI việc
 # (gen ảnh, chấm artefact), còn guide này chỉ liên quan khâu chấm đề xuất. Ai chỉ
 # vẽ ảnh thì không cần đọc, và không nên bị chặn vì nó.
-TOPIC_RUBRIC = "TOPIC_RUBRIC@v1"
+TOPIC_RUBRIC = "TOPIC_RUBRIC@v2"
 TOPIC_RUBRIC_DOC = "docs/TOPIC_RUBRIC.md"
+# v1 vẫn được chấp nhận trong chu kỳ chuyển tiếp (env VIDEO_TOPIC_RUBRIC_ACCEPT_V1=0
+# để tắt hẳn) — muse đang chạy ack v1 không bị chặn 428 giữa chừng.
+TOPIC_RUBRIC_LEGACY = ("TOPIC_RUBRIC@v1",)
+_LEGACY_WARNED: set[str] = set()
+
+
+def _topic_rubric_accepted(value: Any) -> bool:
+    val = str(value or "").strip()
+    if val == TOPIC_RUBRIC:
+        return True
+    legacy_ok = os.environ.get("VIDEO_TOPIC_RUBRIC_ACCEPT_V1", "1").strip().lower() not in {
+        "0", "false", "no", "off",
+    }
+    return legacy_ok and val in TOPIC_RUBRIC_LEGACY
 
 REQUIRED = {
     "read_sop": "ops/muse-sop.md@v3",
@@ -160,7 +177,7 @@ def status(store, identity: str) -> dict[str, Any]:
     tr_acked = bool(
         row
         and float(row.get("expires_at") or 0) > now
-        and str(row.get("topic_rubric") or "") == TOPIC_RUBRIC
+        and _topic_rubric_accepted(row.get("topic_rubric"))
     )
     if row and float(row.get("expires_at") or 0) > now:
         has_v2 = row.get("playbook") == PLAYBOOK_V2
@@ -205,7 +222,7 @@ def ack(store, identity: str, body: dict[str, Any]) -> dict[str, Any]:
     pb_val = str(body.get("playbook") or "").strip()
     brief_val = str(body.get("brief") or "").strip()
     topic_val = str(body.get("topic_rubric") or "").strip() or None
-    if topic_val is not None and topic_val != TOPIC_RUBRIC:
+    if topic_val is not None and not _topic_rubric_accepted(topic_val):
         raise PreflightError(
             422,
             f"topic_rubric phải là '{TOPIC_RUBRIC}' (đọc {TOPIC_RUBRIC_DOC}).",
@@ -306,13 +323,19 @@ def require_topic_rubric(store, identity: str) -> None:
     if (
         row
         and float(row.get("expires_at") or 0) > time.time()
-        and str(row.get("topic_rubric") or "") == TOPIC_RUBRIC
+        and _topic_rubric_accepted(row.get("topic_rubric"))
     ):
+        if str(row.get("topic_rubric") or "") != TOPIC_RUBRIC and identity not in _LEGACY_WARNED:
+            _LEGACY_WARNED.add(identity)
+            logger.warning(
+                "preflight: %s còn ack %s (legacy) — cần đọc lại %s và ack %s",
+                identity, row.get("topic_rubric"), TOPIC_RUBRIC_DOC, TOPIC_RUBRIC,
+            )
         return
     raise PreflightError(
         428,
         f"Phải đọc {TOPIC_RUBRIC_DOC} rồi ack `topic_rubric: \"{TOPIC_RUBRIC}\"` "
         "(gửi kèm preflight) trước khi chấm đề xuất. Guide nêu mốc điểm từng trục, "
-        "sàn hook, cách dùng bằng chứng outlier, và luật phản biện chéo.",
+        "sàn hook, cách dùng bằng chứng outlier/heat, và luật phản biện chéo.",
         "topic_rubric_required",
     )

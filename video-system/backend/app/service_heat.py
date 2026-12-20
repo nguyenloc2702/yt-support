@@ -4,15 +4,22 @@ File này cố ý STANDALONE: chỉ import stdlib + httpx + yaml, KHÔNG import
 tương đối từ `backend.app.*` — để có thể copy sang VPS chạy báo cáo read-only
 (`tools/heat_backfill_report.py`) mà không cần cả app.
 
-Heat score 0–100 gồm đúng 5 thành phần keyless (plan §3, D3 — không có
-YouTube Data API key):
+Heat score 0–100 gồm 4 thành phần keyless (plan §3, D3 — không có
+YouTube Data API key; hiệu chỉnh 2026-12-20 sau khi đo thực tế):
   - yt_outlier (40): outlier YouTube đã có sẵn trong metrics_json
   - hn         (20): điểm Hacker News cao nhất qua HN Algolia API
-  - reddit     (15): upvotes Reddit cao nhất qua Reddit search JSON
-  - gdelt      (15): số domain khác nhau đưa tin 48h qua GDELT DOC API
+  - news       (25): số nguồn báo khác nhau đưa tin 48h qua Google News RSS
   - freshness  (10): độ tươi của signal theo created_at
 
-Ngưỡng: hot >= 55 · warm 35–54 · cold < 35. Phase 0 chỉ đo, chưa enforce.
+Vì sao đổi Reddit/GDELT → Google News (đo 20/12 từ cả VPS lẫn máy local):
+  - Reddit search JSON trả 403 "Blocked" cho mọi request (chặn IP datacenter).
+  - GDELT DOC API timeout TLS handshake qua HTTPS; qua HTTP trả 429 "one
+    request every 5 seconds" → không dùng được trong luồng chấm đồng bộ.
+  - Google News RSS trả 200 ổn định (~0.5s), đếm được số outlet khác nhau
+    đưa tin trong 48h — cùng khái niệm "độ rộng báo chí" như GDELT.
+Trọng số được chuẩn hoá lại 40 + 20 + 25 + 10 = 100, ngưỡng giữ nguyên
+hot >= 55 · warm 35–54 · cold < 35. Phase 0/1 chỉ đo + shadow, chưa chặn
+cho tới khi bật `mode: on`.
 """
 from __future__ import annotations
 
@@ -21,7 +28,7 @@ import math
 import os
 import re
 import time
-import urllib.parse
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable
 
@@ -31,8 +38,7 @@ import yaml
 HEAT_WEIGHTS: dict[str, int] = {
     "yt_outlier": 40,
     "hn": 20,
-    "reddit": 15,
-    "gdelt": 15,
+    "news": 25,
     "freshness": 10,
 }
 HOT_THRESHOLD = 55.0
@@ -54,11 +60,13 @@ _STOPWORDS = {
     "most", "very", "just", "also", "new", "says", "say", "said", "one", "two",
 }
 
-_REDDIT_UA = "VideoSystemHeatBot/1.0"
 _DEFAULT_UA = "VideoSystemHeatBot/1.0 (heat-gate measurement)"
+_NEWS_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+)
 _HN_URL = "https://hn.algolia.com/api/v1/search"
-_REDDIT_URL = "https://www.reddit.com/search.json"
-_GDELT_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
+_NEWS_URL = "https://news.google.com/rss/search"
 
 
 # --------------------------------------------------------------------------- #
@@ -232,15 +240,15 @@ def _parse_metrics(raw: Any) -> dict[str, Any]:
 # HTTP + adapters mặc định (keyless)
 # --------------------------------------------------------------------------- #
 
-def _http_get_json(
+def _http_get(
     url: str,
     *,
     params: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
     timeout_sec: float = 6.0,
     retries: int = 1,
-) -> Any:
-    """GET JSON, retry tối đa `retries` lần; raise RuntimeError nếu vẫn lỗi."""
+) -> httpx.Response:
+    """GET, retry tối đa `retries` lần; raise RuntimeError nếu vẫn lỗi."""
     last_exc: Exception | None = None
     merged_headers = {"User-Agent": _DEFAULT_UA}
     if headers:
@@ -250,12 +258,26 @@ def _http_get_json(
             with httpx.Client(timeout=timeout_sec, follow_redirects=True, headers=merged_headers) as client:
                 resp = client.get(url, params=params)
                 resp.raise_for_status()
-                return resp.json()
+                return resp
         except Exception as exc:  # noqa: BLE001 — gom mọi lỗi mạng/JSON
             last_exc = exc
             if attempt < retries:
                 time.sleep(0.4)
     raise RuntimeError(f"{type(last_exc).__name__}: {str(last_exc)[:160]}")
+
+
+def _http_get_json(
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout_sec: float = 6.0,
+    retries: int = 1,
+) -> Any:
+    """GET JSON, retry tối đa `retries` lần; raise RuntimeError nếu vẫn lỗi."""
+    return _http_get(
+        url, params=params, headers=headers, timeout_sec=timeout_sec, retries=retries
+    ).json()
 
 
 def _hn_hits_for_query(query: str, timeout_sec: float) -> list[dict[str, Any]]:
@@ -316,111 +338,42 @@ def fetch_hn_points(signal: dict[str, Any], timeout_sec: float = 6.0) -> int | N
     return best
 
 
-def fetch_reddit_upvotes(signal: dict[str, Any], timeout_sec: float = 6.0) -> int | None:
-    """Upvotes Reddit cao nhất của post link/text có title tương đồng (>= 0.45)."""
-    title = str(signal.get("title") or "")
-    url = str(signal.get("url") or "").strip()
-    sig_tokens = set(_query_tokens(title))
-    query = " ".join(_query_tokens(title)) or url
-    if not query:
-        return None
+def fetch_news_outlets(signal: dict[str, Any], timeout_sec: float = 6.0) -> int | None:
+    """Số nguồn báo khác nhau đưa tin trong 48h — Google News RSS search.
 
-    data = _http_get_json(
-        _REDDIT_URL,
-        params={"q": query, "sort": "top", "t": "week", "limit": 25},
-        headers={"User-Agent": _REDDIT_UA},
-        timeout_sec=timeout_sec,
-    )
-    children = ((data or {}).get("data") or {}).get("children") if isinstance(data, dict) else None
-    if not isinstance(children, list):
-        return None
-
-    now = time.time()
-    cutoff_recent = now - 7 * 86400
-    recent: list[int] = []
-    older: list[int] = []
-
-    for child in children:
-        post = child.get("data") if isinstance(child, dict) else None
-        if not isinstance(post, dict):
-            continue
-        # Chỉ nhận link/text post: bỏ ảnh, video, gallery.
-        if post.get("is_video"):
-            continue
-        if post.get("is_gallery"):
-            continue
-        post_hint = str(post.get("post_hint") or "").strip().lower()
-        if post_hint in {"image", "hosted:video", "rich:video"}:
-            continue
-        domain = str(post.get("domain") or "").strip().lower()
-        link = str(post.get("url") or "").strip().lower()
-        if not post.get("is_self") and (
-            domain in {"i.redd.it", "v.redd.it", "i.imgur.com"}
-            or re.search(r"\.(jpg|jpeg|png|gif|webp|mp4|webm)(\?|$)", link)
-        ):
-            continue
-
-        post_tokens = set(_tokens(str(post.get("title") or "")))
-        if _jaccard(sig_tokens, post_tokens) < 0.45:
-            continue
-        try:
-            ups = max(0, int(post.get("ups") or 0))
-        except (TypeError, ValueError):
-            ups = 0
-        created = post.get("created_utc")
-        try:
-            created_f = float(created) if created is not None else 0.0
-        except (TypeError, ValueError):
-            created_f = 0.0
-        if created_f >= cutoff_recent:
-            recent.append(ups)
-        else:
-            older.append(ups)
-
-    pool = recent or older
-    return max(pool) if pool else None
-
-
-def fetch_gdelt_outlets(signal: dict[str, Any], timeout_sec: float = 6.0) -> int | None:
-    """Số domain khác nhau đưa tin 48h gần nhất trên GDELT DOC API."""
-    tokens = _query_tokens(str(signal.get("title") or ""), limit=8)
+    Thay cho GDELT DOC API (không truy cập được từ VPS/máy local ngày 20/12:
+    HTTPS timeout TLS handshake, HTTP 429 "one request every 5 seconds").
+    Chỉ đếm item có title trùng ≥ 2 token với signal (tránh đếm nhầm bài chỉ
+    trùng một từ phổ biến); nguồn tính theo tên outlet trong thẻ <source>.
+    """
+    tokens = _query_tokens(str(signal.get("title") or ""), limit=9)
     if not tokens:
         return None
-    # Bọc từng token trong ngoặc kép, nối OR — tránh GDELT hiểu nhầm cú pháp.
-    query = " OR ".join(f'"{t}"' for t in tokens)
-    data = _http_get_json(
-        _GDELT_URL,
-        params={
-            "query": query,
-            "mode": "artlist",
-            "format": "json",
-            "timespan": "48h",
-            "maxrecords": 75,
-        },
+    sig_tokens = set(tokens)
+    query = " ".join(tokens) + " when:2d"
+    resp = _http_get(
+        _NEWS_URL,
+        params={"q": query, "hl": "en-US", "gl": "US", "ceid": "US:en"},
+        headers={"User-Agent": _NEWS_UA},
         timeout_sec=timeout_sec,
     )
-    if not isinstance(data, dict):
-        raise RuntimeError("gdelt response is not an object")
-    articles = data.get("articles")
-    if not isinstance(articles, list):
-        return 0
-    domains: set[str] = set()
-    for art in articles:
-        if not isinstance(art, dict):
+    try:
+        root = ET.fromstring(resp.text)
+    except ET.ParseError as exc:
+        raise RuntimeError(f"news rss parse error: {exc}") from exc
+    sources: set[str] = set()
+    for item in root.iter("item"):
+        src_el = item.find("source")
+        source = (src_el.text or "").strip().lower() if src_el is not None else ""
+        if not source:
             continue
-        domain = str(art.get("domain") or "").strip().lower()
-        if not domain:
-            url = str(art.get("url") or "").strip()
-            if url:
-                try:
-                    domain = (urllib.parse.urlparse(url).hostname or "").lower()
-                except Exception:
-                    domain = ""
-        if domain.startswith("www."):
-            domain = domain[4:]
-        if domain:
-            domains.add(domain)
-    return len(domains)
+        title_el = item.find("title")
+        item_title = title_el.text if (title_el is not None and title_el.text) else ""
+        item_tokens = set(_tokens(item_title))
+        overlap = len(sig_tokens & item_tokens)
+        if overlap >= 2 or (overlap >= 1 and len(sig_tokens) <= 2):
+            sources.add(source)
+    return len(sources)
 
 
 # --------------------------------------------------------------------------- #
@@ -475,29 +428,19 @@ def _hn_score_points(raw: int | None, weight: int) -> int:
     return min(weight, base)
 
 
-def _reddit_score_points(raw: int | None, weight: int) -> int:
+def _news_score_points(raw: int | None, weight: int) -> int:
+    """Số outlet báo chí (48h) → điểm. Mốc hiệu chỉnh trên 328 signal prod 20/12:
+    ≥25 outlet → 25đ (Dune Part III 34, Anthropic Rattle 40, GPT-Live 60);
+    10–24 → 15đ (Anna's Archive 13, Anthropic biology 12); 3–9 → 8đ (Roman
+    telescope 8, Notre-Dame windows 9); <3 → 0."""
     if raw is None:
         return 0
-    if raw >= 1000:
+    if raw >= 25:
+        base = 25
+    elif raw >= 10:
         base = 15
-    elif raw >= 300:
-        base = 10
-    elif raw >= 100:
-        base = 5
-    else:
-        base = 0
-    return min(weight, base)
-
-
-def _gdelt_score_points(raw: int | None, weight: int) -> int:
-    if raw is None:
-        return 0
-    if raw >= 40:
-        base = 15
-    elif raw >= 15:
-        base = 10
-    elif raw >= 5:
-        base = 5
+    elif raw >= 3:
+        base = 8
     else:
         base = 0
     return min(weight, base)
@@ -543,7 +486,7 @@ def compute_heat(
     """Tính heat score 0–100 cho một signal.
 
     `fetchers` inject cho test/report: key tuỳ chọn "hn_points",
-    "reddit_upvotes", "gdelt_outlets" — callable(signal) -> int | None.
+    "news_outlets" — callable(signal) -> int | None.
     Giá trị None = tắt nguồn đó (dùng cho --no-network). Không bao giờ raise:
     nguồn lỗi → 0 điểm + ghi breakdown["errors"][name].
     """
@@ -600,17 +543,12 @@ def compute_heat(
         "hn_algolia", _hn_score_points, "points", int(weights.get("hn", 20)),
     )
     _run_fetcher(
-        "reddit", "reddit_upvotes",
-        lambda sig: fetch_reddit_upvotes(sig, timeout_sec),
-        "reddit", _reddit_score_points, "ups", int(weights.get("reddit", 15)),
-    )
-    _run_fetcher(
-        "gdelt", "gdelt_outlets",
-        lambda sig: fetch_gdelt_outlets(sig, timeout_sec),
-        "gdelt", _gdelt_score_points, "outlets", int(weights.get("gdelt", 15)),
+        "news", "news_outlets",
+        lambda sig: fetch_news_outlets(sig, timeout_sec),
+        "google_news", _news_score_points, "outlets", int(weights.get("news", 25)),
     )
 
-    # 5. Độ tươi của peg (offline).
+    # 4. Độ tươi của peg (offline).
     fresh_pts, fresh_raw = _freshness_score_points(signal, t_now, int(weights.get("freshness", 10)))
     breakdown["freshness"] = {"points": fresh_pts, "raw": fresh_raw}
     breakdown["errors"] = errors
@@ -618,8 +556,7 @@ def compute_heat(
     total = (
         yt_pts
         + int(breakdown["hn"]["points"])
-        + int(breakdown["reddit"]["points"])
-        + int(breakdown["gdelt"]["points"])
+        + int(breakdown["news"]["points"])
         + fresh_pts
     )
     score = round(max(0.0, min(100.0, float(total))), 2)

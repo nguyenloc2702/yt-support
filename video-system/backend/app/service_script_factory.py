@@ -1137,15 +1137,28 @@ def next_factory_task(store: Store, caller: str, proposals_svc: Any = None) -> d
             rev = proposals_svc.next_review_proposal(caller)
             prop = rev.get("proposal")
             if prop and prop.get("mode") == "long_video":
+                sf_payload: dict[str, Any] = {
+                    "proposal": prop,
+                    "submit_endpoint": f"/api/v1/muse-proposals/{prop['id']}/reviews",
+                }
+                # Heat gate (Phase 1): reviewer cần evidence.heat + luật heat_check
+                # ngay trong task payload — không bắt muse gọi thêm endpoint.
+                if rev.get("evidence") is not None:
+                    sf_payload["evidence"] = rev.get("evidence")
+                if rev.get("heat_gate"):
+                    sf_payload["heat_gate"] = rev.get("heat_gate")
+                    if rev["heat_gate"].get("heat_check_required"):
+                        sf_payload["heat_check_note"] = (
+                            'Bắt buộc gửi "heat_check": "hot" nếu evidence.heat.tier == "hot", '
+                            'ngược lại "not_hot" (not_hot làm phiếu fail). '
+                            "Xem docs/TOPIC_RUBRIC.md mục 3.3."
+                        )
                 return {
                     "shot": None,
                     "reason": "long_proposal_review",
                     "item_id": None,
                     "claim_lease_until": rev.get("claim_lease_until"),
-                    "script_factory": {
-                        "proposal": prop,
-                        "submit_endpoint": f"/api/v1/muse-proposals/{prop['id']}/reviews",
-                    },
+                    "script_factory": sf_payload,
                 }
         except Exception:
             pass

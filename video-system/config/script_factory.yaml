@@ -75,19 +75,19 @@ primary_feeds:
 
 # Heat gate (Phase 0 — chỉ đo, chưa enforce). Xem plans/2026-12-20-signal-heat-gate.md
 heat_gate:
-  mode: shadow            # off | shadow | on (Phase 0 chỉ đọc, chưa enforce)
+  mode: shadow            # off | shadow | on (Phase 1 shadow: bắt buộc heat_check, chưa park)
   hot_threshold: 55
   warm_threshold: 35
   cache_ttl_sec: 7200
-  # Phase 0: TẮT enrich lúc scan (enrich tuần tự 40 signal × 3 nguồn có thể kéo dài
-  # scan ~34 phút worst-case — QA finding M1). Bật lại ở Phase 1 sau khi bound/parallel.
+  # Enrich lúc scan TẮT mặc định (enrich tuần tự có thể kéo dài scan — QA finding M1).
   enrich_on_scan: false
   timeout_sec: 6
+  # 2026-12-20: Reddit trả 403 + GDELT timeout/429 từ cả VPS lẫn local → thay
+  # bằng Google News RSS (số outlet đưa tin 48h), trọng số chuẩn hoá lại 40+20+25+10.
   weights:
     yt_outlier: 40
     hn: 20
-    reddit: 15
-    gdelt: 15
+    news: 25
     freshness: 10
 
 # Daily Proposal Supply (Phase 0 — web-only, chưa gửi Telegram; mặc định tắt).

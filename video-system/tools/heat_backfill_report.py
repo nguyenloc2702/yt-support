@@ -13,7 +13,6 @@ import argparse
 import json
 import sqlite3
 import sys
-import threading
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
@@ -111,7 +110,7 @@ def _load_signals(
 def _breakdown_summary(heat: dict[str, Any]) -> str:
     bd = heat.get("breakdown") or {}
     parts = []
-    for name in ("yt_outlier", "hn", "reddit", "gdelt", "freshness"):
+    for name in ("yt_outlier", "hn", "news", "freshness"):
         comp = bd.get(name) or {}
         parts.append(f"{name}={comp.get('points', 0)}")
     errs = bd.get("errors") or {}
@@ -153,26 +152,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.no_network:
         fetchers: dict[str, Any] = {
             "hn_points": None,
-            "reddit_upvotes": None,
-            "gdelt_outlets": None,
+            "news_outlets": None,
         }
     else:
-        reddit_lock = threading.Lock()
-        last_reddit = [0.0]
-
-        def _reddit_fetcher(sig: dict[str, Any]) -> int | None:
-            # Reddit rate limit ~1 req/2s: tuần tự hoá + giãn cách giữa các call.
-            with reddit_lock:
-                wait = 1.2 - (time.time() - last_reddit[0])
-                if wait > 0:
-                    time.sleep(wait)
-                last_reddit[0] = time.time()
-                return service_heat.fetch_reddit_upvotes(sig, timeout_sec=timeout_sec)
-
         fetchers = {
             "hn_points": lambda s: service_heat.fetch_hn_points(s, timeout_sec=timeout_sec),
-            "reddit_upvotes": _reddit_fetcher,
-            "gdelt_outlets": lambda s: service_heat.fetch_gdelt_outlets(s, timeout_sec=timeout_sec),
+            "news_outlets": lambda s: service_heat.fetch_news_outlets(s, timeout_sec=timeout_sec),
         }
 
     results: list[dict[str, Any]] = []

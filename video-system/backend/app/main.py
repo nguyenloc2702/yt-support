@@ -4102,12 +4102,19 @@ def get_owner_daily_proposals(date: str = "", request: Request = None):
 
 @app.post("/api/v1/owner/daily-proposals/{date}/deliver")
 def post_owner_daily_deliver(date: str, force: bool = False, request: Request = None):
-    """Chốt digest daily (web). Phase 0 chưa gửi Telegram; force=1 soạn lại digest."""
+    """Chốt digest daily: gom proposal awaiting_owner → web + Telegram (nếu cấu hình)."""
     auth.require(request, "admin")
     try:
         return service_daily_supply.deliver_daily_supply(store, date, force=force)
     except service_daily_supply.DailySupplyError as e:
         raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.get("/api/v1/muse/supply-stats")
+def get_muse_supply_stats(days: int = 14, request: Request = None):
+    """Admin: hiệu suất từng muse scout (nộp / hot / được duyệt) để phân quota."""
+    auth.require(request, "admin")
+    return service_daily_supply.supply_stats(store, days)
 
 
 @app.get("/api/v1/muse-proposals/queue/needs-script")
@@ -4215,9 +4222,20 @@ async def post_proposal_review(proposal_id: str, request: Request):
             _idempotent_call, request, payload,
             lambda: proposals.submit_proposal_review(
                 caller, proposal_id, payload["dimensions"], payload.get("comment"),
+                payload.get("heat_check"),
             ),
             201, replay_status_200=True, add_replay_flag=True, reject_cross_caller=True,
         )
+    except ProposalError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.post("/api/v1/muse-proposals/{proposal_id}/heat-refresh")
+def post_proposal_heat_refresh(proposal_id: str, request: Request = None):
+    """Admin: tính lại heat (force) cho signal của proposal; parked + hot → duyệt lại."""
+    auth.require(request, "admin")
+    try:
+        return proposals.recheck_heat(proposal_id)
     except ProposalError as e:
         raise ApiError(e.status_code, e.message, e.code)
 

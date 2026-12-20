@@ -28,6 +28,7 @@ import httpx
 
 from . import new_id, now
 from . import service_daily_supply
+from . import service_heat
 from .config import resolve_style_profile
 from .store import Store
 
@@ -35,7 +36,7 @@ logger = logging.getLogger("video-system.proposals")
 
 PROPOSAL_STATUSES = (
     "proposed", "under_review", "awaiting_owner", "needs_script",
-    "in_production", "rejected", "expired",
+    "in_production", "rejected", "expired", "parked",
 )
 ALLOWED_MODES = ("news", "decode", "trailer", "long_video")
 ALLOWED_LANGS = ("vi", "en")
@@ -187,6 +188,7 @@ class ProposalService:
                 ("key_numbers_json", "TEXT"),
                 ("visual_scenes_json", "TEXT"),
                 ("signal_id", "TEXT"),
+                ("park_reason", "TEXT"),
             ):
                 if col not in cols:
                     self.store.execute(f"ALTER TABLE muse_proposals ADD COLUMN {col} {col_def}")
@@ -199,6 +201,14 @@ class ProposalService:
             service_daily_supply.ensure(self.store)
         except Exception:
             pass
+        # heat_check trên phiếu chấm (Phase 1 heat gate) — audit reviewer đã khai
+        # gì so với tier server tự tính.
+        try:
+            rcols = {r["name"] for r in self.store.query("PRAGMA table_info(muse_proposal_reviews)")}
+            if rcols and "heat_check" not in rcols:
+                self.store.execute("ALTER TABLE muse_proposal_reviews ADD COLUMN heat_check TEXT")
+        except Exception:
+            pass
 
     # -- helpers ---------------------------------------------------------------
 
@@ -209,6 +219,77 @@ class ProposalService:
         if not row:
             raise ProposalError(404, f"Proposal {proposal_id} not found.", "proposal_not_found")
         return row
+
+    # -- heat gate helpers (Phase 1) -------------------------------------------
+
+    def _heat_mode(self) -> str:
+        """off | shadow | on — đọc config/env mỗi lần gọi để kill-switch tức thì."""
+        try:
+            mode = str(service_heat.load_heat_config().get("mode") or "shadow").strip().lower()
+        except Exception:  # noqa: BLE001 — config lỗi → mặc định an toàn
+            mode = "shadow"
+        return mode if mode in {"off", "shadow", "on"} else "shadow"
+
+    def _stored_heat(self, signal_id: str | None) -> dict[str, Any] | None:
+        """Heat đã lưu trong topic_signals (không gọi mạng); None nếu chưa chấm."""
+        if not signal_id:
+            return None
+        try:
+            service_heat.ensure_heat_columns(self.store)
+            row = self.store.query_one(
+                "SELECT heat_score, heat_json, heat_checked_at FROM topic_signals WHERE id=?",
+                (signal_id,),
+            )
+        except Exception:  # noqa: BLE001
+            return None
+        if not row or row.get("heat_checked_at") is None:
+            return None
+        try:
+            score = float(row.get("heat_score") or 0.0)
+        except (TypeError, ValueError):
+            score = 0.0
+        data: dict[str, Any] = {}
+        raw_json = row.get("heat_json")
+        if raw_json:
+            try:
+                parsed = json.loads(raw_json)
+                if isinstance(parsed, dict):
+                    data = parsed
+            except (TypeError, ValueError):
+                data = {}
+        cfg = service_heat.load_heat_config()
+        data["score"] = round(score, 2)
+        data["tier"] = service_heat.heat_tier(
+            score, hot=cfg.get("hot_threshold"), warm=cfg.get("warm_threshold")
+        )
+        data.setdefault("breakdown", {})
+        data.setdefault("sources", [])
+        data["checked_at"] = row.get("heat_checked_at")
+        return data
+
+    def _current_heat(self, signal_id: str | None, *, force: bool = False) -> dict[str, Any]:
+        """Heat hiện tại của signal: recompute nếu cache quá TTL (2h).
+
+        Không có signal / signal lỗi → cold 0 điểm (không bao giờ raise để
+        không làm đứt luồng chấm; lỗi mạng đã được refresh_heat trả cache cũ).
+        """
+        if signal_id:
+            try:
+                heat = service_heat.refresh_heat(self.store, signal_id, force=force)
+                if isinstance(heat, dict):
+                    return heat
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("refresh_heat(%s) loi: %s", signal_id, exc)
+                stored = self._stored_heat(signal_id)
+                if stored is not None:
+                    return stored
+        return {
+            "score": 0.0,
+            "tier": "cold",
+            "breakdown": {"errors": {"signal": "missing"}},
+            "checked_at": now(),
+            "sources": [],
+        }
 
     def _claim_signal(self, signal_id: str, proposal_id: str, t: float) -> None:
         """CAS signal `new` → `proposed` và gắn proposal_id (xoá lease).
@@ -276,6 +357,7 @@ class ProposalService:
             "dimensions": dims,
             "verdict": row["verdict"],
             "comment": row.get("comment"),
+            "heat_check": row.get("heat_check"),
             "created_at": row["created_at"],
         }
 
@@ -286,7 +368,9 @@ class ProposalService:
         đã chấm proposal đó (manager/admin thấy hết). Sau khi chốt thì verdict
         tổng hiện với tất cả — progress (review_count) luôn hiện cho UI."""
         reviews = self._reviews(row["id"])
-        settled = row["status"] in {"awaiting_owner", "needs_script", "in_production", "rejected", "expired"}
+        settled = row["status"] in {
+            "awaiting_owner", "needs_script", "in_production", "rejected", "expired", "parked",
+        }
         caller_reviewed = (
             privileged or settled
             or (caller is not None and any(r["reviewer"] == caller for r in reviews))
@@ -318,6 +402,19 @@ class ProposalService:
             except (TypeError, ValueError):
                 return []
 
+        heat_score_raw = row.get("heat_score")
+        heat_tier: str | None = None
+        if heat_score_raw is not None:
+            try:
+                hcfg = service_heat.load_heat_config()
+                heat_tier = service_heat.heat_tier(
+                    float(heat_score_raw),
+                    hot=hcfg.get("hot_threshold"),
+                    warm=hcfg.get("warm_threshold"),
+                )
+            except (TypeError, ValueError):
+                heat_tier = None
+
         return {
             "id": row["id"],
             "proposer": row["proposer"],
@@ -337,7 +434,9 @@ class ProposalService:
             "origin": row.get("origin") or "radar",
             "supply_day": row.get("supply_day"),
             "expire_at": row.get("expire_at"),
-            "heat_score": row.get("heat_score"),
+            "heat_score": heat_score_raw,
+            "heat_tier": heat_tier,
+            "park_reason": row.get("park_reason"),
             "delivered_at": row.get("delivered_at"),
             "status": row["status"],
             "priority": int(row["priority"] or 3),
@@ -680,6 +779,10 @@ class ProposalService:
                 return {
                     "proposal": self._format_proposal(row, caller=caller),
                     "evidence": self._signal_evidence(row.get("signal_id")),
+                    "heat_gate": {
+                        "mode": self._heat_mode(),
+                        "heat_check_required": self._heat_mode() != "off",
+                    },
                     "reason": "awaiting_review",
                     "claim_lease_until": lease_until,
                 }
@@ -689,9 +792,9 @@ class ProposalService:
         """Bằng chứng sức hút của chủ đề, lấy từ signal gốc.
 
         `topic_signals` giữ số liệu thật của video đối thủ (views, median kênh,
-        outlier_ratio). Đây là tín hiệu DUY NHẤT trong hệ nói về việc người xem
-        có bấm vào hay không — rubric cũ không dùng. Không tự cộng điểm: đưa ra
-        cho người chấm cân nhắc ở `hook`/`topicality` (xem docs/TOPIC_RUBRIC.md).
+        outlier_ratio) và heat score server tự tính (Phase 1). Không tự cộng
+        điểm: đưa ra cho người chấm cân nhắc + bắt buộc khai `heat_check`
+        (xem docs/TOPIC_RUBRIC.md mục 3).
         """
         if not signal_id:
             return None
@@ -707,6 +810,15 @@ class ProposalService:
             m = {}
         if not isinstance(m, dict):
             m = {}
+        heat: dict[str, Any] | None = None
+        try:
+            if self._heat_mode() != "off":
+                heat = service_heat.refresh_heat(self.store, signal_id)
+            else:
+                heat = self._stored_heat(signal_id)
+        except Exception as exc:  # noqa: BLE001 — lỗi heat không được chặn chấm
+            logger.warning("heat evidence loi cho %s: %s", signal_id, exc)
+            heat = self._stored_heat(signal_id)
         return {
             "source_kind": row.get("source_kind"),
             "source_name": row.get("source_name"),
@@ -716,6 +828,7 @@ class ProposalService:
             # `is True` chứ không `bool(...)`: bool("false") là True, và chuỗi
             # "false" trong JSON cũ sẽ biến thành bằng chứng ăn khách giả.
             "is_outlier": m.get("is_outlier") is True,
+            "heat": heat,
         }
 
     def _has_reviewed(self, proposal_id: str, caller: str | None) -> bool:
@@ -735,6 +848,7 @@ class ProposalService:
         proposal_id: str,
         dimensions: dict[str, float],
         comment: str | None = None,
+        heat_check: str | None = None,
     ) -> dict[str, Any]:
         """Bọc `_submit_proposal_review_inner` để NHẢ CLAIM khi phiếu bị từ chối.
 
@@ -744,7 +858,7 @@ class ProposalService:
         """
         try:
             return self._submit_proposal_review_inner(
-                caller, proposal_id, dimensions, comment)
+                caller, proposal_id, dimensions, comment, heat_check)
         except ProposalError:
             try:
                 self.store.execute(
@@ -762,6 +876,7 @@ class ProposalService:
         proposal_id: str,
         dimensions: dict[str, float],
         comment: str | None = None,
+        heat_check: str | None = None,
     ) -> dict[str, Any]:
         """Chấm proposal bằng 4 trục — score do SERVER tính từ tổng trục (Q3).
 
@@ -840,15 +955,56 @@ class ProposalService:
         if is_long and target_sec < min_target_seconds():
             verdict = "fail"
 
+        # -- Heat gate (Phase 1, D1/D2) ------------------------------------
+        # mode shadow/on: phiếu bắt buộc khai `heat_check`; server tự tính heat
+        # và đối chiếu — lệch → 422 (không cho đoán bừa). `not_hot` → phiếu
+        # fail bất kể 4 trục. mode off: hành vi cũ, heat_check chỉ ghi audit.
+        heat_mode = self._heat_mode()
+        heat_check_norm: str | None = None
+        raw_hc = str(heat_check or "").strip().lower()
+        if heat_mode != "off":
+            if raw_hc not in {"hot", "not_hot"}:
+                raise ProposalError(
+                    422,
+                    "Thiếu `heat_check` bắt buộc — gửi \"hot\" hoặc \"not_hot\" khớp "
+                    "với evidence.heat server đã tính (xem docs/TOPIC_RUBRIC.md mục 3).",
+                    "heat_check_required",
+                )
+            heat_check_norm = raw_hc
+            heat = self._current_heat(row.get("signal_id"))
+            server_tier = str(heat.get("tier") or "cold")
+            reviewer_hot = heat_check_norm == "hot"
+            server_hot = server_tier == "hot"
+            if reviewer_hot != server_hot:
+                raise ProposalError(
+                    422,
+                    f"heat_check='{heat_check_norm}' lệch với server "
+                    f"(tier={server_tier}, score={heat.get('score')}). "
+                    "Đọc lại evidence.heat rồi gửi lại phiếu.",
+                    "heat_check_mismatch",
+                )
+            try:
+                self.store.execute(
+                    "UPDATE muse_proposals SET heat_score=? WHERE id=?",
+                    (float(heat.get("score") or 0.0), proposal_id),
+                )
+            except Exception:  # noqa: BLE001 — snapshot không được chặn phiếu
+                pass
+            if heat_check_norm == "not_hot":
+                verdict = "fail"
+        elif raw_hc in {"hot", "not_hot"}:
+            heat_check_norm = raw_hc
+
         rv_id = new_id("prv")
         t = now()
         with self.store.transaction() as conn:
             conn.execute(
                 "INSERT INTO muse_proposal_reviews (id,proposal_id,reviewer,score,"
-                "dimensions_json,verdict,comment,created_at) VALUES (?,?,?,?,?,?,?,?)",
+                "dimensions_json,verdict,comment,heat_check,created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
                 (rv_id, proposal_id, caller, score,
                  json.dumps(clean_dims, ensure_ascii=False),
-                 verdict, cmt, t),
+                 verdict, cmt, heat_check_norm, t),
             )
         return self._settle(proposal_id, caller)
 
@@ -865,8 +1021,24 @@ class ProposalService:
 
         new_status: str | None = None
         avg = round(sum(r["score"] for r in reviews) / n, 2) if n else None
+        heat_mode = self._heat_mode()
+        heat: dict[str, Any] | None = None
         if passes >= pass_req:
-            new_status = "awaiting_owner"
+            if heat_mode == "off":
+                new_status = "awaiting_owner"
+            else:
+                # Server tự tính lại heat (cache TTL 2h) — không tin phiếu.
+                heat = self._current_heat(row.get("signal_id"))
+                tier = str(heat.get("tier") or "cold")
+                if heat_mode == "on":
+                    new_status = "awaiting_owner" if tier == "hot" else "parked"
+                else:  # shadow: chưa chặn, chỉ ghi log would_park để đo yield
+                    if tier != "hot":
+                        logger.warning(
+                            "heat_gate would_park proposal=%s tier=%s score=%s (shadow)",
+                            proposal_id, tier, heat.get("score"),
+                        )
+                    new_status = "awaiting_owner"
         elif fails > need_req - pass_req:  # mất khả năng đạt 2/3 pass → chốt sớm
             new_status = "rejected"
         elif n >= need_req:
@@ -874,14 +1046,23 @@ class ProposalService:
 
         t = now()
         if new_status:
+            heat_score = row.get("heat_score")
+            if isinstance(heat, dict) and heat.get("score") is not None:
+                try:
+                    heat_score = float(heat["score"])
+                except (TypeError, ValueError):
+                    pass
             with self.store.transaction() as conn:
                 conn.execute(
                     "UPDATE muse_proposals SET status=?, avg_score=?, review_count=?, "
                     "pass_count=?, priority=?, decided_at=?, updated_at=?, "
+                    "heat_score=COALESCE(?, heat_score), park_reason=?, "
                     "claimed_by=NULL, claim_lease_until=NULL WHERE id=?",
                     (new_status, avg, n, passes,
                      _priority_from_avg(avg) if new_status == "awaiting_owner" else row["priority"],
-                     t, t, proposal_id),
+                     t, t, heat_score,
+                     "heat_gate" if new_status == "parked" else None,
+                     proposal_id),
                 )
                 # Chấm trượt → proposal rejected: đóng signal luôn, cùng nhánh với
                 # reject_proposal. Không đóng thì signal kẹt 'proposed' và không
@@ -889,6 +1070,15 @@ class ProposalService:
                 # lại quay về — cả hai đều sai.
                 if new_status == "rejected":
                     self._close_signal_rejected(proposal_id, row.get("signal_id"), t)
+                elif new_status == "parked":
+                    # Parked vì thiếu bằng chứng nhu cầu: KHÔNG phải từ chối —
+                    # thả signal về 'new' để pitch lại khi chủ đề nóng lên.
+                    conn.execute(
+                        "UPDATE topic_signals SET status='new', proposal_id=NULL, "
+                        "claimed_by=NULL, claim_lease_until=NULL, updated_at=? "
+                        "WHERE proposal_id=? AND status='proposed'",
+                        (t, proposal_id),
+                    )
             if new_status == "awaiting_owner":
                 self._notify_owner(proposal_id)
         else:
@@ -900,6 +1090,46 @@ class ProposalService:
                     (n, passes, avg, t, proposal_id),
                 )
         return self.get_proposal(proposal_id, caller=caller)
+
+    def recheck_heat(self, proposal_id: str) -> dict[str, Any]:
+        """Admin: tính lại heat (force) cho signal của proposal.
+
+        Nếu proposal đang `parked` mà heat giờ đã `hot` → đưa lại awaiting_owner
+        (relink signal về `proposed` nếu signal còn `new`) và báo owner.
+        """
+        row = self._get(proposal_id)
+        signal_id = row.get("signal_id")
+        if not signal_id:
+            raise ProposalError(422, "Proposal không gắn signal nào để tính heat.", "no_signal")
+        heat = service_heat.refresh_heat(self.store, signal_id, force=True)
+        if not isinstance(heat, dict):
+            raise ProposalError(404, f"Signal {signal_id} không tồn tại.", "signal_not_found")
+        score = float(heat.get("score") or 0.0)
+        tier = str(heat.get("tier") or "cold")
+        t = now()
+        promoted = False
+        self.store.execute(
+            "UPDATE muse_proposals SET heat_score=?, updated_at=? WHERE id=?",
+            (score, t, proposal_id),
+        )
+        if row["status"] == "parked" and tier == "hot":
+            with self.store.transaction() as conn:
+                cur = conn.execute(
+                    "UPDATE muse_proposals SET status='awaiting_owner', decided_at=?, "
+                    "updated_at=?, park_reason=NULL WHERE id=? AND status='parked'",
+                    (t, t, proposal_id),
+                )
+                if cur.rowcount:
+                    promoted = True
+                    conn.execute(
+                        "UPDATE topic_signals SET status='proposed', proposal_id=?, "
+                        "claimed_by=NULL, claim_lease_until=NULL, updated_at=? "
+                        "WHERE id=? AND status='new'",
+                        (proposal_id, t, signal_id),
+                    )
+            if promoted:
+                self._notify_owner(proposal_id)
+        return {"proposal": self.get_proposal(proposal_id), "heat": heat, "promoted": promoted}
 
     # -- owner decisions -----------------------------------------------------------
 
@@ -1256,6 +1486,13 @@ class ProposalService:
             ]
             if row.get("source_url"):
                 lines.append(f"🔗 {e(row['source_url'])}")
+            if row.get("heat_score") is not None:
+                try:
+                    h_score = float(row["heat_score"])
+                    h_tier = service_heat.heat_tier(h_score)
+                    lines.append(f"🔥 heat {h_score:g}/100 ({e(h_tier)})")
+                except (TypeError, ValueError):
+                    pass
             lines.append(
                 f"👤 đề xuất: {e(row['proposer'])} · {e(row['mode'])}/{e(row['lang'])} "
                 f"· ~{int(row['target_seconds'] or 60)}s · avg {row['avg_score']}"

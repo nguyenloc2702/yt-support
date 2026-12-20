@@ -457,11 +457,14 @@ curl -X POST "https://vidfac.gacdero.vn/api/v1/muse-proposals" \
 # 1. Xin 1 đề xuất đủ điều kiện (loại đề xuất của chính mình, đã chấm)
 curl "https://vidfac.gacdero.vn/api/v1/muse-proposals/next?mode=review" \
   -H "Authorization: Bearer <token>"
-# 200: {"proposal": {...}, "reason": "awaiting_review"}
+# 200: {"proposal": {...}, "evidence": {..., "heat": {score, tier, breakdown, ...}},
+#       "heat_gate": {"mode": "shadow"|"on", "heat_check_required": true},
+#       "reason": "awaiting_review"}
 # Hết việc: {"proposal": null, "reason": "no_review_proposal", "retry_after_sec": 60}
 
 # 2. Chấm bằng 4 trục — KHÔNG gửi score (server tự tính tổng, gửi score bị
-#    422 client_score_rejected)
+#    422 client_score_rejected). heat_check BẮT BUỘC (mode shadow/on):
+#    "hot" nếu evidence.heat.tier == "hot", ngược lại "not_hot" (→ phiếu fail).
 curl -X POST "https://vidfac.gacdero.vn/api/v1/muse-proposals/<proposal_id>/reviews" \
   -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
   -H "Idempotency-Key: prv-<proposal_id>-<muse-id>" \
@@ -472,10 +475,27 @@ curl -X POST "https://vidfac.gacdero.vn/api/v1/muse-proposals/<proposal_id>/revi
       "freshness": 1.6,     // 0-2   chưa trùng nội dung đã làm
       "feasibility": 1.9    // 0-2   sản xuất được trong ngày (ảnh/B-roll có sẵn)
     },
+    "heat_check": "hot",    // bắt buộc: "hot" | "not_hot" khớp evidence.heat.tier
     "comment": "Hook mạnh nhưng story đã circulated - chốt góc Point Nemo."
   }'
-# 201: {"status": "under_review" | "awaiting_owner" | "rejected", ...}
+# 201: {"status": "under_review" | "awaiting_owner" | "rejected" | "parked", ...}
 # 409 proposal_settled / already_reviewed / 403 self_review → quay lại bước 1.
+# 422 heat_check_required / heat_check_mismatch → đọc lại evidence.heat rồi gửi lại.
+```
+
+### 10.2b Muse tự cào data hằng ngày (daily supply)
+
+```bash
+curl "https://vidfac.gacdero.vn/api/v1/muse/daily-supply" -H "Authorization: Bearer <token>"
+# → {day, status, quota_per_muse, quota_used_today, quota_left, cutoff_at, deliver_at,
+#    hot_so_far, target_per_day, submitted_today, brief_md, sources_hint, evidence_required, is_scout}
+# Nộp proposal kèm evidence (bắt buộc khi không có signal_id):
+# POST /api/v1/muse-proposals {"title": "...", "hook": "...", "mode": "long_video",
+#   "lang": "en", "target_seconds": 720, "paradox": "...", "key_numbers": [...],
+#   "visual_scenes": [...], "evidence": {"source_url": "https://...", "source_name": "Hacker News",
+#   "observed": {"points": 412}, "observed_at": "2026-12-20T08:10:00+07:00"}}
+# 429 daily_quota_exceeded / 409 daily_round_closed / 422 evidence_invalid|evidence_unverifiable
+# GET /api/v1/work/next có thể trả reason "daily_scout" kèm brief + submit_endpoint.
 ```
 
 Điểm tổng = tổng 4 trục (tối đa 10); **pass khi tổng ≥ 9.5** (env

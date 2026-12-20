@@ -16,6 +16,13 @@ def store(tmp_path):
     return st
 
 
+@pytest.fixture(autouse=True)
+def _heat_gate_off(monkeypatch):
+    """Luồng proposal cũ trong file này không gửi heat_check — heat gate có
+    test riêng ở test_heat_gate.py."""
+    monkeypatch.setenv("VIDEO_HEAT_GATE", "off")
+
+
 def _sample_ledger():
     return [
         {"claim": "ISS total pressurized mass", "value": "420 tonnes", "sources": ["https://www.nasa.gov/iss-facts"]},

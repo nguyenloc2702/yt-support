@@ -1,8 +1,13 @@
 # TOPIC RUBRIC — chấm đề tài trước khi sản xuất
 
-> Version: **TOPIC_RUBRIC@v1** · Áp dụng cho `POST /api/v1/muse-proposals/{id}/reviews`
-> Bắt buộc đọc trước khi chấm đề xuất. Ack bằng `{"topic_rubric": "TOPIC_RUBRIC@v1"}`
+> Version: **TOPIC_RUBRIC@v2** (2026-12-20) · Áp dụng cho `POST /api/v1/muse-proposals/{id}/reviews`
+> Bắt buộc đọc trước khi chấm đề xuất. Ack bằng `{"topic_rubric": "TOPIC_RUBRIC@v2"}`
 > trong preflight, nếu không endpoint chấm đề xuất trả **428 `topic_rubric_required`**.
+> (Ack v1 cũ vẫn được chấp nhận trong chu kỳ chuyển tiếp, có cảnh báo log — hãy ack lại v2.)
+>
+> **v2 thay đổi gì:** thêm mục 3 "Demand evidence (heat)" — người chấm nhận
+> `evidence.heat` do server tính và **bắt buộc gửi `heat_check: "hot" | "not_hot"`**
+> trong mỗi phiếu chấm. Thiếu/sai → `422`. `not_hot` → phiếu `fail` bất kể 4 trục.
 >
 > Guide này **không** áp dụng cho ảnh/clip. Artefact chấm bằng `REVIEW_RUBRIC.md`.
 
@@ -61,6 +66,7 @@ quả: **67/96 (70%) phiếu hiện có dưới sàn**. Sàn 2,5 cũ lật 0 phi
 | Ngưỡng tổng | **9,0 (long — đang dùng)** · 9,5 (short — chưa dùng) | — |
 | Tự chấm bài mình | — | `403 self_review` |
 | Chấm lại cùng đề xuất | — | `409 already_reviewed` |
+| **Khai heat check** (mode `shadow`/`on`) | gửi `heat_check: "hot"` hoặc `"not_hot"` khớp `evidence.heat.tier` server tính | thiếu/sai → `422 heat_check_required`; lệch tier → `422 heat_check_mismatch`; `"not_hot"` → phiếu thành `fail` bất kể tổng điểm |
 
 **Sàn hook là luật quan trọng nhất.** Tổng 9,7 với hook 2,8 vẫn là `fail`. Lý do:
 hook là thứ duy nhất quyết định người xem có bấm vào hay không. Một đề tài làm
@@ -169,7 +175,7 @@ tổng 9,5.
 
 `feasibility` thấp **không** phải lý do để hạ hook. Chấm độc lập từng trục.
 
-## 3. Bằng chứng từ `topic_signals`
+## 3. Bằng chứng từ `topic_signals` + Demand evidence (heat)
 
 Khi nhận việc chấm, payload có thêm khối `evidence`:
 
@@ -179,11 +185,24 @@ Khi nhận việc chấm, payload có thêm khối `evidence`:
   "views": 631657,
   "channel_median_views": 78674,
   "outlier_ratio": 8.03,
-  "is_outlier": true
+  "is_outlier": true,
+  "heat": {
+    "score": 55.0,
+    "tier": "hot",
+    "breakdown": {
+      "yt_outlier": {"points": 40, "raw": {"is_outlier": true, "views": 631657, "outlier_ratio": 8.03}},
+      "hn": {"points": 20, "raw": {"points": 412}},
+      "news": {"points": 25, "raw": {"outlets": 34}},
+      "freshness": {"points": 10, "raw": {"age_hours": 18.4}},
+      "errors": {}
+    },
+    "sources": ["youtube_channel", "hn_algolia", "google_news"],
+    "checked_at": 1797742082.4
+  }
 }
 ```
 
-Đây là số liệu thật của video đối thủ. Cách dùng:
+### 3.1 Cách dùng số liệu outlier (giữ nguyên)
 
 - `outlier_ratio >= 3` → chủ đề này **đã chứng minh** hút người xem ở một kênh
   khác. Đây là căn cứ để cho `topicality` cao, và để **không** hạ `hook` chỉ vì
@@ -196,6 +215,54 @@ Khi nhận việc chấm, payload có thêm khối `evidence`:
 
 **Không được** cộng điểm máy móc vì `outlier_ratio` cao. Nó là **căn cứ để nâng
 hoặc giữ**, không phải điểm cộng tự động.
+
+### 3.2 Heat score 0–100 — bằng chứng nhu cầu (v2)
+
+Server tự tính heat cho signal của đề tài (cache 2h, lưu trong `evidence.heat`).
+Từ 2026-12-20 nguồn gồm **4 thành phần keyless** (Reddit bị chặn 403 và GDELT
+timeout/429 từ VPS nên đã thay bằng Google News RSS):
+
+| Thành phần | Điểm tối đa | Cách tính |
+|---|---|---|
+| `yt_outlier` | 40 | Video kênh cùng ngách `is_outlier=true`, views ≥ 100k: `min(40, 20 × outlier_ratio)` |
+| `hn` | 20 | Điểm Hacker News cao nhất (Algolia): ≥300 → 20; 100–299 → 12; 30–99 → 6 |
+| `news` | 25 | Số outlet báo khác nhau đưa tin trong 48h (Google News RSS, title trùng ≥2 token): ≥25 → 25; 10–24 → 15; 3–9 → 8 |
+| `freshness` | 10 | Tuổi signal: ≤48h → 10; ≤7 ngày → 6; ≤14 ngày → 3 |
+
+Ngưỡng: **`hot` ≥ 55** · `warm` 35–54 · `cold` < 35. Nguồn lỗi → thành phần đó 0
+điểm, có ghi trong `breakdown.errors` (không chặn oan).
+
+### 3.3 Luật `heat_check` (bắt buộc khi mode `shadow`/`on`)
+
+Mỗi phiếu chấm gửi kèm:
+
+```json
+{
+  "dimensions": {"paradox_hook": 3.0, "visualizability": 2.8, "data_richness": 1.8, "evergreen_appeal": 1.8},
+  "heat_check": "hot",
+  "comment": "..."
+}
+```
+
+- `heat_check` phải khớp `evidence.heat.tier`: tier `hot` → `"hot"`, còn lại
+  (`warm`/`cold`, hoặc đề xuất không có signal) → `"not_hot"`.
+- Thiếu hoặc giá trị khác → `422 heat_check_required`.
+- Lệch với tier server tính tại thời điểm nhận phiếu → `422 heat_check_mismatch`
+  (kèm tier/score server) — đọc lại `evidence.heat` rồi gửi lại, **không đoán**.
+- `"not_hot"` → phiếu tính **`fail`** bất kể 4 trục (comment vẫn ≥ 40 ký tự, nêu
+  rõ bằng chứng nhu cầu còn thiếu). Đề tài không có bằng chứng nhu cầu thì
+  không được tới owner (owner chốt `hot`-only, 2026-12-20).
+- `"hot"` → phiếu chấm bình thường theo 4 trục + sàn hook + sàn thời lượng.
+- Server tự tính lại heat lúc chốt (`_settle`): đủ 2 phiếu pass nhưng tier không
+  còn `hot` → mode `on`: proposal sang `parked` (thả signal về `new`, không tới
+  owner, admin có thể re-check); mode `shadow`: vẫn `awaiting_owner` nhưng ghi
+  log `would_park` để đo yield.
+
+### 3.4 Bẫy outlier
+
+Outlier của đối thủ = đã có người làm → reviewer vẫn phải đối chiếu **góc khác
+video gốc** (ghi vào comment). Heat cao là điều kiện cần để đề tài được xét,
+không thay thế việc chấm 4 trục.
 
 ## 4. Phản biện chéo — bắt buộc
 
@@ -252,6 +319,8 @@ Ví dụ một phiếu **không** đạt (sẽ bị 422 hoặc bị bỏ qua khi
 | Cho `freshness` 2,0 khi chưa kiểm | 0/100 phiếu từng cho 2,0, tức không ai kiểm | Chỉ cho 2,0 khi biết chưa ai làm góc này |
 | Comment "ok", "hay", "đồng ý" | không phải chứng cứ, bị 422 | Viết đủ 3 phần mục 5 |
 | Chấm đề xuất của chính mình | `403 self_review` | Xin việc khác |
+| Quên `heat_check` hoặc gửi lệch tier | `422 heat_check_required` / `422 heat_check_mismatch` | Đọc `evidence.heat` trong payload, gửi `heat_check` đúng (`hot` chỉ khi tier `hot`) |
+| Thấy đề tài hay nhưng heat `warm`/`cold` | `not_hot` → phiếu `fail` | Không cố cho điểm cao; ghi rõ thiếu bằng chứng nhu cầu trong comment |
 | Bỏ qua comment của người trước | mất chỗ phản biện, chấm trùng lặp | Đọc hết `reviews[].comment` trước |
 
 ## 7. Nhịp làm việc

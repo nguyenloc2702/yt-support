@@ -12,6 +12,12 @@ async function mpLoadInbox() {
     const r = await apiFetch('/api/v1/muse-proposals', { timeoutMs: 20000 });
     if (!r.ok) throw new Error(await extractApiError(r, 'Không tải được inbox đề xuất'));
     MP_CACHE = await r.json();
+    if (mpIsOwner()) {
+      try {
+        const rd = await apiFetch('/api/v1/owner/daily-proposals', { timeoutMs: 20000 });
+        if (rd.ok) MP_CACHE.daily = await rd.json();
+      } catch (e) { /* daily là phần phụ — lỗi không chặn inbox */ }
+    }
     mpPaint();
   } catch (err) {
     el.innerHTML = `<div class="rb-empty">❌ ${esc(err.message)}</div>`;
@@ -22,6 +28,8 @@ function mpPaint() {
   const el = document.getElementById('mpInboxList');
   if (!el || !MP_CACHE) return;
   el.innerHTML = mpRenderInbox(MP_CACHE.proposals || []);
+  const dailyEl = document.getElementById('mpDailyList');
+  if (dailyEl) dailyEl.innerHTML = mpRenderDaily(MP_CACHE.daily);
   const props = MP_CACHE.proposals || [];
   const awaiting = props.filter(p => p.status === 'awaiting_owner').length;
   const reviewing = props.filter(p => p.status === 'under_review' || p.status === 'proposed').length;
@@ -46,6 +54,7 @@ function mpStatusPill(p) {
     in_production: ['pill-ok', 'Đang sản xuất'],
     rejected: ['pill-danger', 'Đã từ chối'],
     expired: ['pill-ghost', 'Quá hạn'],
+    parked: ['pill-warn', 'Parked — thiếu heat'],
   };
   const [cls, label] = map[p.status] || ['pill-ghost', p.status];
   return `<span class="pill ${cls}" style="font-size:10px;padding:1px 7px">${label}</span>`;
@@ -53,6 +62,75 @@ function mpStatusPill(p) {
 
 function mpCanConvert() {
   return !!(VS_ME && VS_ME.scope && VS_ME.scope !== 'read');
+}
+
+function mpHeatChip(p) {
+  if (p.heat_score == null) return '';
+  const t = p.heat_tier || '';
+  const cls = t === 'hot' ? 'pill-danger' : (t === 'warm' ? 'pill-warn' : 'pill-ghost');
+  return `<span class="pill ${cls}" style="font-size:10px;padding:1px 7px" title="Heat score server tự tính (0–100; hot ≥ 55)">🔥 heat ${Math.round(Number(p.heat_score) || 0)}${t ? ' · ' + esc(t) : ''}</span>`;
+}
+
+function mpFmtTime(ts) {
+  if (!ts) return '—';
+  try {
+    return new Date(Number(ts) * 1000).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+  } catch (e) { return '—'; }
+}
+
+function mpRenderDaily(d) {
+  if (!d) return '';
+  const f = d.funnel || {};
+  const items = d.items || [];
+  const deliverBtn = mpIsOwner()
+    ? `<button type="button" class="btn-xs" onclick="mpDeliverDaily('${esc(d.day)}', this)">📨 Gửi digest ngay</button>` : '';
+  const head = `📅 <b>Daily ${esc(d.day)}</b> — ${esc(String(d.status || ''))} · Nộp ${f.submitted || 0} · Qua chấm ${f.passed_review || 0} · Hot ${f.hot || 0} · Parked ${f.parked || 0} · Loại ${f.rejected || 0} ${deliverBtn}`;
+  const rows = items.length ? items.map(it => `
+    <div class="rb-workcard" style="margin-bottom:8px">
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:3px">
+        <span class="pill pill-accent" style="font-size:10px;padding:1px 7px">Chờ duyệt</span>
+        ${mpHeatChip(it)}
+        <span class="rb-ded">điểm ${it.avg_score != null ? it.avg_score : '—'} · hết hạn ${mpFmtTime(it.expire_at)}</span>
+        <span class="rb-ded mono">${esc(it.id)}</span>
+      </div>
+      <div style="font-weight:700;font-size:13px">${esc(it.title)}</div>
+      <div style="font-size:12px">🎣 ${esc(it.hook || '')}</div>
+      ${it.source_url ? `<div class="rb-ded">🔗 <a href="${esc(it.source_url)}" target="_blank" rel="noopener" style="color:var(--accent)">${esc(it.source_url)}</a></div>` : ''}
+      <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
+        <button type="button" class="btn-ok btn-sm" onclick="mpApprove('${esc(it.id)}', this)">✅ Duyệt</button>
+        <button type="button" class="btn-sm btn-danger" onclick="mpReject('${esc(it.id)}', this)">❌ Từ chối</button>
+      </div>
+    </div>`).join('') : '<div class="cmt-meta">— Hôm nay chưa có proposal nào đạt chuẩn —</div>';
+  return `<div style="font-weight:700;font-size:12.5px;margin:8px 0 6px">${head}</div>${rows}`;
+}
+
+async function mpDeliverDaily(day, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const r = await apiFetch(`/api/v1/owner/daily-proposals/${encodeURIComponent(day)}/deliver?force=1`, { method: 'POST', timeoutMs: 20000 });
+    if (!r.ok) throw new Error(await extractApiError(r, 'Gửi digest thất bại'));
+    const d = await r.json();
+    showToast(d.telegram_sent ? '📨 Đã gửi digest lên Telegram' : '📝 Đã chốt digest (Telegram chưa gửi)', 'ok', 4000);
+    await mpLoadInbox();
+  } catch (err) {
+    showToast(`❌ ${err.message || 'Gửi digest thất bại'}`, 'error', 5000);
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function mpRecheckHeat(pid, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang tính lại heat...'; }
+  try {
+    const r = await apiFetch(`/api/v1/muse-proposals/${pid}/heat-refresh`, { method: 'POST', timeoutMs: 30000 });
+    if (!r.ok) throw new Error(await extractApiError(r, 'Re-check heat thất bại'));
+    const d = await r.json();
+    const h = d.heat || {};
+    showToast(d.promoted ? `🔥 Heat ${h.score} — đã đưa lại chờ duyệt` : `🔥 Heat ${h.score} (${h.tier}) — chưa đủ hot`, 'ok', 5000);
+    await mpLoadInbox();
+  } catch (err) {
+    showToast(`❌ ${err.message || 'Re-check heat thất bại'}`, 'error', 5000);
+    if (btn) { btn.disabled = false; btn.textContent = '🔄 Re-check heat'; }
+  }
 }
 
 function mpPropCard(p, opts = {}) {
@@ -64,6 +142,11 @@ function mpPropCard(p, opts = {}) {
   const progress = `${p.review_count}/${p.reviews_required || 3} lượt chấm`;
   const briefLine = p.brief_id
     ? `<div class="rb-ded" style="margin-top:4px">🧾 Brief: <span class="mono">${esc(p.brief_id)}</span> — kịch bản đang được viết qua luồng brief hiện có</div>` : '';
+  const recheckBtn = mpIsOwner() && p.status === 'parked' ? `
+    <div style="margin-top:8px">
+      <button type="button" class="btn-sm btn-primary" onclick="mpRecheckHeat('${esc(p.id)}', this)">🔄 Re-check heat</button>
+      <span class="rb-ded">— tính lại heat; nếu đã hot sẽ đưa lại hàng chờ duyệt</span>
+    </div>` : '';
   const convertBtn = p.status === 'needs_script' && mpCanConvert() ? `
     <div style="margin-top:8px">
       <button type="button" class="btn-primary btn-sm" onclick="mpConvertToBrief('${esc(p.id)}', this)">🎬 Chuyển sang brief (gen kịch bản)</button>
@@ -84,6 +167,7 @@ function mpPropCard(p, opts = {}) {
   <div class="rb-workcard" id="mp-card-${esc(p.id)}" style="margin-bottom:10px">
     <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
       ${mpStatusPill(p)}
+      ${mpHeatChip(p)}
       ${p.status === 'needs_script' ? mpPriorityChip(p.priority) : ''}
       <span class="rb-ded mono">${esc(p.id)}</span>
       <span class="rb-ded">bởi ${esc(p.proposer)}${p.signals > 1 ? ` · ${p.signals} muse cùng đề xuất` : ''}</span>
@@ -97,6 +181,7 @@ function mpPropCard(p, opts = {}) {
     ${!p.reviews_visible && (p.review_count || 0) > 0 ? '<div class="rb-ded">🔒 Điểm reviewer ẩn cho tới khi bạn chấm đề xuất này</div>' : ''}
     ${briefLine}
     ${convertBtn}
+    ${recheckBtn}
     ${ownerBtns}
   </div>`;
 }
@@ -107,6 +192,7 @@ function mpRenderInbox(props) {
   const reviewing = [...by('under_review'), ...by('proposed')];
   const needs = [...by('needs_script')].sort((a, b) => a.priority - b.priority || a.created_at - b.created_at);
   const producing = by('in_production');
+  const parked = by('parked');
   const done = [...by('rejected'), ...by('expired')];
   // B3: đề xuất của chính tôi — proposer phải đọc được nhận xét reviewer khi
   // proposal đã chốt (reviews mở sau chốt) — vòng học tập không bị đứt
@@ -123,6 +209,7 @@ function mpRenderInbox(props) {
     ${sec('🧪 Đang chấm bởi các reviewer', reviewing)}
     ${sec('📋 Cần kịch bản — hàng chờ ưu tiên gen kịch bản', needs)}
     ${sec('🎬 Đang sản xuất — brief đã tạo, kịch bản đang viết', producing)}
+    ${sec('🅿️ Parked — thiếu bằng chứng nhu cầu (heat chưa đạt ngưỡng)', parked)}
     ${sec('📨 Đề xuất của tôi — kết quả & góp ý của reviewer', mine)}
     <details style="margin-top:10px">
       <summary style="font-weight:700;font-size:12.5px;cursor:pointer">🗑 Đã từ chối / Quá hạn${done.length ? ` (${done.length})` : ''}</summary>
@@ -673,6 +760,7 @@ function renderShortStudioShell() {
         <button type="button" class="btn-xs" onclick="mpLoadInbox()">🔄 Làm mới</button>
       </div>
     </div>
+    <div id="mpDailyList"></div>
     <div id="mpInboxList"><div class="cmt-meta">Đang tải inbox đề xuất...</div></div>
     <div id="mpWorkArea"></div>
   </section>

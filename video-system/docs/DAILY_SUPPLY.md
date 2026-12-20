@@ -1,6 +1,9 @@
-# Daily Proposal Supply — Phase 0
+# Daily Proposal Supply — Phase 2 (Telegram digest + callback + web tab)
 
-Ngày: 2026-12-20 · Trạng thái: **Phase 0 (web-only, chưa gửi Telegram, mặc định tắt)**
+Ngày: 2026-12-20 · Trạng thái: **Phase 2 code xong** — bật trên prod bằng env
+`VIDEO_DAILY_SUPPLY=1` (yaml repo vẫn để `enabled: false` để test/CI không đổi hành vi;
+tắt nhanh bằng cách bỏ env + restart). Heat gate chạy `mode: shadow` khi deploy
+(reviewer bắt buộc gửi `heat_check`; `_settle` chỉ log `would_park`, chưa park).
 Plan: `plans/2026-12-20-daily-proposal-supply.md` · Liên quan: heat gate `plans/2026-12-20-signal-heat-gate.md`
 
 ## Luồng một ngày (giờ local, mặc định `Asia/Ho_Chi_Minh`)
@@ -14,16 +17,22 @@ Plan: `plans/2026-12-20-daily-proposal-supply.md` · Liên quan: heat gate `plan
   │          → proposal origin='muse_scout', supply_day=YYYY-MM-DD, status='proposed'
   │          → chấm blind 3 reviewer như cũ (heat gate hot-only là Phase 1/2 của heat gate plan)
 17:00  cutoff: hết nhận proposal, chốt funnel (submitted/passed_review/hot/parked/rejected)
-20:00  deliver: gom awaiting_owner chưa giao (kể cả backlog ngày trước) → digest web
+20:00  deliver: gom awaiting_owner chưa giao (kể cả backlog ngày trước)
+  │  → soạn digest HTML + nút ✅ #i / ❌ #i (pd:ok:{pid} / pd:no:{pid}) + 🌐 Mở web
+  │  → gửi Telegram (nếu cấu hình token/chat); lỗi Telegram KHÔNG chặn deliver web
   │  item nhận delivered_at=now, expire_at=now + expire_hours (mặc định 12h)
   │  proposal daily chưa được giao digest KHÔNG bị expire_stale
+  │  owner bấm ✅/❌ trên digest → duyệt/từ chối → render lại toàn bộ digest từ DB
+  │  (item đã xử lý đổi ✅/❌ và mất nút; item còn chờ giữ nút; tin >48h fallback gửi tin mới)
 ```
 
-Phase 0 **không gửi Telegram**; `notify_mode: daily` chỉ tắt tin lẻ của proposal daily trong
-`_notify_owner()` (proposal radar vẫn gửi như cũ). Digest web lưu `proposal_supply_days.digest_json`.
-Web inbox (`owner_daily`) trả **toàn bộ** item `awaiting_owner` của ngày; chỉ digest bị cắt
-`digest_max_items`. Proposal daily settle sau giờ deliver của ngày cũ sẽ được gom vào lần deliver
-kế tiếp (backlog `supply_day <= day AND delivered_at IS NULL`).
+`notify_mode: daily` tắt tin lẻ của proposal daily trong `_notify_owner()` (proposal radar vẫn gửi
+như cũ). Digest lưu `proposal_supply_days.digest_json` (kèm `text`, `telegram_sent`,
+`telegram_message_id`, `telegram_error`). Web inbox (`owner_daily`) trả **toàn bộ** item
+`awaiting_owner` của ngày; chỉ digest bị cắt `digest_max_items`. Proposal daily settle sau giờ
+deliver của ngày cũ sẽ được gom vào lần deliver kế tiếp (backlog `supply_day <= day AND delivered_at IS NULL`).
+Frontend Short Studio → panel "Inbox đề xuất Short" có khối **Daily** (funnel + item + nút
+Duyệt/Từ chối/Gửi digest ngay) và mục **Parked** kèm nút **Re-check heat**.
 
 ## Endpoints
 
@@ -31,7 +40,8 @@ kế tiếp (backlog `supply_day <= day AND delivered_at IS NULL`).
 |---|---|---|---|
 | GET | `/api/v1/muse/daily-supply` | read | Brief cho muse: `day, status, quota_per_muse, quota_used_today, quota_left, cutoff_at, deliver_at, cutoff_ts, deliver_ts, hot_so_far, target_per_day, submitted_today, brief_md, sources_hint, evidence_required, is_scout`. Tắt tính năng → 409 `daily_supply_disabled`. |
 | GET | `/api/v1/owner/daily-proposals?date=YYYY-MM-DD` | admin | `{day, status, enabled, opened_at, cutoff_at, deliver_at, delivered_at, funnel:{submitted,passed_review,hot,parked,rejected,approved}, items:[...], digest}`. `date` trống = hôm nay; sai định dạng → 422 `invalid_date`. |
-| POST | `/api/v1/owner/daily-proposals/{date}/deliver?force=0|1` | admin | Chốt digest (idempotent theo `delivered_at`; `force=1` soạn lại digest, không reset `delivered_at/expire_at` của item đã giao). Phase 0 chỉ ghi DB/web. |
+| POST | `/api/v1/owner/daily-proposals/{date}/deliver?force=0|1` | admin | Chốt digest + gửi Telegram (idempotent theo `delivered_at`; `force=1` soạn lại digest và gửi lại, không reset `delivered_at/expire_at` của item đã giao). Trả `telegram_sent, telegram_message_id, telegram_error, text, reply_markup`. |
+| GET | `/api/v1/muse/supply-stats?days=14` | admin | Hiệu suất từng muse scout: `submitted, hot, approved, rejected, parked, pending, avg_heat, hot_rate, approval_rate` (chỉ proposal `origin='muse_scout'`). |
 
 Task dispatch: `GET /api/v1/work/next` (via `service_script_factory.next_factory_task`) có step 4.5
 `daily_scout` giữa `long_proposal_review` và `signal_pitch`, chỉ khi `daily_supply.enabled=true`,
@@ -102,6 +112,8 @@ daily_supply:
   digest_max_items: 10
   notify_mode: daily        # daily | instant | both
   notify_empty: true
+  telegram: true            # gửi digest qua Telegram khi có VIDEO_TELEGRAM_BOT_TOKEN/CHAT_ID
+  web_url: "https://vidfac.gacdero.vn"   # nút "Mở web" trong digest (env VIDEO_PUBLIC_BASE_URL override)
   verify_url: true
   scouts: ["muse-01", "muse-02", "muse-03"]
   brief_md: "..."
@@ -112,10 +124,13 @@ Env override: `VIDEO_DAILY_SUPPLY` (1/0 → `enabled`), `VIDEO_DAILY_SUPPLY_QUOT
 `VIDEO_DAILY_SUPPLY_TARGET` (int), `VIDEO_DAILY_SUPPLY_VERIFY_URL` (1/0),
 `VIDEO_DAILY_SUPPLY_SCHEDULER` (0 để tắt thread scheduler). Giá trị env sai định dạng bị bỏ qua.
 
-## Trạng thái Phase 0 & Phase sau
+## Trạng thái Phase 2
 
-- Đã có: schema, config (mặc định tắt), evidence branch + quota, brief, `owner_daily`,
-  `deliver_daily_supply` (web-only), `expire_at`/`notify_mode: daily`, scheduler thread,
-  step 4.5 `daily_scout`, test `tests/test_daily_supply.py`.
-- Chưa có (Phase 1/2): Telegram digest + callback `pd:ok`/`pd:no`, `parked`/heat gate `hot`-only
-  trong `_settle`, `GET /api/v1/muse/supply-stats`, frontend tab Daily, log `heat_mismatch`.
+- Đã có: schema, config, evidence branch + quota, brief, `owner_daily`, `deliver_daily_supply`
+  (web + Telegram digest + nút `pd:ok`/`pd:no` + `🌐 Mở web`), callback render lại digest từ DB,
+  `expire_at`/`notify_mode: daily`, scheduler thread, step 4.5 `daily_scout`,
+  `GET /api/v1/muse/supply-stats`, frontend khối Daily + mục Parked + nút Re-check heat,
+  heat gate `mode: shadow|on` (`heat_check` bắt buộc, `422 heat_check_mismatch`, `not_hot` → fail,
+  `_settle` mode `on` → `parked`), `POST /api/v1/muse-proposals/{id}/heat-refresh`.
+- Chưa có (Phase 3): log `heat_mismatch` claimed-vs-actual theo muse, phân quota tự động theo
+  `supply-stats`, báo cáo đối chiếu view/retention thật sau 30 ngày.

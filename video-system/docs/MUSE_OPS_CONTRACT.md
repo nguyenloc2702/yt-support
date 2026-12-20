@@ -389,9 +389,11 @@ curl -s -H "$H" https://vidfac.gacdero.vn/api/v1/muse-proposals/next?mode=review
 
 # Chấm: 4 trục, KHÔNG gửi score (server tính). Trần mỗi trục: hook 3,
 # topicality 3, freshness 2, feasibility 2. Đọc docs/TOPIC_RUBRIC.md trước.
+# heat_check BẮT BUỘC: "hot" nếu evidence.heat.tier == "hot", ngược lại "not_hot".
 curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
   https://vidfac.gacdero.vn/api/v1/muse-proposals/<pid>/reviews \
   -d '{"dimensions":{"hook":3,"topicality":2.8,"freshness":1.9,"feasibility":1.6},
+       "heat_check":"hot",
        "comment":"Hook có nghịch lý rõ: trạm 13 năm xây, 25 năm ở, nay có ngày chết. Nguồn NASA nêu mốc 2030 nên topicality cao. Tôi hạ feasibility vì phần deorbit chỉ có 2 ảnh tĩnh."}'
 ```
 
@@ -406,14 +408,38 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 | Hết hạn chờ owner | 12 giờ |
 | Hết hạn chưa chốt | **2 tuần** → `expired`, signal thả về `new` |
 | Nhịp đẩy đề xuất | 1 / 20 phút / muse → vượt thì `429 scout_cooldown` |
-| Trục chấm | `hook` · `topicality` · `freshness` · `feasibility` |
+| Trục chấm | `hook` · `topicality` · `freshness` · `feasibility` (long: `paradox_hook` · `visualizability` · `data_richness` · `evergreen_appeal`, ngưỡng 9.0) |
+| **Heat check** | **bắt buộc** `heat_check: "hot" \| "not_hot"` khớp `evidence.heat.tier` server tính (hot ≥ 55). Thiếu → `422 heat_check_required`; lệch → `422 heat_check_mismatch`; `"not_hot"` → phiếu `fail` bất kể tổng |
+| Trạng thái `parked` | đủ 2 phiếu pass nhưng heat không còn `hot` lúc chốt (mode `on`) → `parked`, không tới owner, signal thả về `new` |
 
 > **Bắt buộc đọc `docs/TOPIC_RUBRIC.md` trước khi chấm đề xuất.** Chưa ack
-> `{"topic_rubric": "TOPIC_RUBRIC@v1"}` trong preflight thì endpoint chấm đề xuất
+> `{"topic_rubric": "TOPIC_RUBRIC@v2"}` trong preflight thì endpoint chấm đề xuất
 > trả **428 `topic_rubric_required`**. Guide nêu mốc điểm từng trục (3/2/1 khác
-> nhau ở đâu), cách dùng khối `evidence` (`outlier_ratio`), và luật phản biện
-> chéo: bạn đọc được comment của người chấm trước nhưng **không** thấy điểm của
-> họ, và phải nêu rõ đồng ý hay phản đối lý do của họ.
+> nhau ở đâu), cách dùng khối `evidence` (`outlier_ratio` + `heat`), luật
+> `heat_check`, và luật phản biện chéo: bạn đọc được comment của người chấm
+> trước nhưng **không** thấy điểm của họ, và phải nêu rõ đồng ý hay phản đối lý do.
+
+### Daily Proposal Supply (muse tự cào data mỗi ngày)
+
+- `GET /api/v1/muse/daily-supply` → brief: `day, status, quota_per_muse, quota_used_today,
+  quota_left, cutoff_at, deliver_at, hot_so_far, target_per_day, submitted_today, brief_md,
+  sources_hint, evidence_required, is_scout`. Tắt → `409 daily_supply_disabled`.
+- `GET /api/v1/work/next` có thể trả `reason: "daily_scout"` (ưu tiên sau chấm đề xuất,
+  trước `signal_pitch`) khi round đang mở, bạn là scout, còn quota và chưa đủ target.
+  Nhận việc → tự crawl nguồn → `POST /api/v1/muse-proposals` kèm khối `evidence`:
+  ```json
+  {"title":"...","hook":"...","mode":"long_video","lang":"en","target_seconds":720,
+   "paradox":"...","key_numbers":["..."],"visual_scenes":["..."],
+   "evidence":{"source_url":"https://...","source_name":"Hacker News",
+               "observed":{"points":412,"comments":148},"observed_at":"2026-12-20T08:10:00+07:00"}}
+  ```
+- Quota mặc định **2 proposal `muse_scout`/muse/ngày** (reset 00:00 giờ VN) → vượt
+  `429 daily_quota_exceeded`; ngoài khung giờ nhận (sau cutoff 17:00) →
+  `409 daily_round_closed`; `evidence` sai/thiếu → `422 evidence_invalid`; URL không
+  kiểm chứng được → `422 evidence_unverifiable`; không phải scout → `403 not_a_scout`.
+- Server tự tính heat từ nguồn của server; `observed` chỉ lưu audit, **không cộng điểm**.
+- Proposal daily đạt chuẩn được gom vào **digest gửi owner lúc 20:00** (Telegram + web);
+  hạn chờ owner tính từ lúc gửi (`delivered_at + 12h`).
 
 **Chỉ 3 muse scout được đẩy ý tưởng** (owner chốt 2026-11-29), cách nhau 20 phút. Bạn không phải scout thì đừng đẩy — chấm thôi.
 
@@ -437,9 +463,15 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 | `422 brief_required` | upload lên shot đỏ thiếu `addresses_review_id` | lấy id phiếu fail từ `shot.regen_brief` |
 | `422 stale_brief` | brief đã hết hiệu lực | đọc lại shot, lấy brief mới nhất |
 | `422 validation_error` | body sai hình dạng | đọc lại ví dụ trong hợp đồng này |
-| `428 topic_rubric_required` | chưa ack guide chấm đề tài | đọc `docs/TOPIC_RUBRIC.md`, ack `topic_rubric: TOPIC_RUBRIC@v1` |
+| `428 topic_rubric_required` | chưa ack guide chấm đề tài | đọc `docs/TOPIC_RUBRIC.md`, ack `topic_rubric: TOPIC_RUBRIC@v2` |
 | `422 comment_required` | phiếu chấm đề xuất thiếu comment hoặc quá ngắn | viết ≥ 40 ký tự nêu chứng cứ (mục 5 TOPIC_RUBRIC) |
+| `422 heat_check_required` | phiếu chấm thiếu `heat_check` | gửi `"hot"` nếu `evidence.heat.tier == "hot"`, còn lại `"not_hot"` |
+| `422 heat_check_mismatch` | `heat_check` lệch tier server tính | đọc lại `evidence.heat` (score/tier), gửi lại đúng; không đoán |
 | `429 scout_cooldown` | đẩy đề xuất quá sát lần trước | chờ đủ 20 phút, hoặc chuyển sang CHẤM đề xuất người khác |
+| `429 daily_quota_exceeded` | hết quota proposal daily hôm nay | chờ 00:00 ngày kế hoặc chuyển sang chấm đề xuất |
+| `409 daily_round_closed` | đã quá cutoff 17:00 của round hôm nay | nộp lại từ 07:00 ngày kế |
+| `409 daily_supply_disabled` | tính năng daily đang tắt | làm việc radar/chấm như bình thường |
+| `422 evidence_invalid` / `422 evidence_unverifiable` | thiếu/sai `evidence` hoặc URL không fetch được | sửa evidence theo mục Daily Proposal Supply; dùng URL công khai trả 200 |
 
 ---
 

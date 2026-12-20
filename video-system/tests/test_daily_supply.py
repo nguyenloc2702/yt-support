@@ -57,8 +57,7 @@ def _fake_heat(monkeypatch, score: float = 60.0, breakdown: dict | None = None) 
     bd = breakdown or {
         "yt_outlier": {"points": 40},
         "hn": {"points": 20},
-        "reddit": {"points": 0},
-        "gdelt": {"points": 0},
+        "news": {"points": 0},
         "freshness": {"points": 0},
         "errors": {},
     }
@@ -1038,3 +1037,253 @@ def test_evidence_source_name_persisted_and_leased_signal_not_stolen(store, svc,
         source_url="https://example.com/leased", source_name="HN",
     )
     assert res2["reused"] is False and res2["signal"]["id"] != sid
+
+
+# --------------------------------------------------------------------------- #
+# Phase 2 — Telegram digest, callback pd:, supply-stats
+# --------------------------------------------------------------------------- #
+
+def _two_awaiting(store, svc, monkeypatch, day: str, T: float) -> tuple[str, str]:
+    _enable(monkeypatch, quota=10)
+    _fake_heat(monkeypatch, 60.0)
+    monkeypatch.setattr(ds, "verify_url", lambda *a, **k: True)
+    p1 = svc.create_proposal(
+        "muse-01", _evidence_body("Digest topic one", url="https://example.com/tg1")
+    )["proposal"]["id"]
+    p2 = svc.create_proposal(
+        "muse-02", _evidence_body("Digest topic two", url="https://example.com/tg2")
+    )["proposal"]["id"]
+    for pid, hs in ((p1, 70.0), (p2, 60.0)):
+        store.execute(
+            "UPDATE muse_proposals SET status='awaiting_owner', heat_score=?, "
+            "avg_score=9.3, decided_at=?, supply_day=? WHERE id=?",
+            (hs, T, day, pid),
+        )
+    return p1, p2
+
+
+def test_deliver_sends_telegram_digest_with_pd_buttons(store, svc, monkeypatch):
+    monkeypatch.setenv("VIDEO_TELEGRAM_BOT_TOKEN", "123:abc")
+    monkeypatch.setenv("VIDEO_TELEGRAM_CHAT_ID", "999")
+    day = ds.local_day()
+    T = time.time()
+    p1, p2 = _two_awaiting(store, svc, monkeypatch, day, T)
+    sent: dict = {}
+
+    def fake_send(text, reply_markup=None):
+        sent["text"] = text
+        sent["markup"] = reply_markup
+        return {"message_id": 777}
+
+    monkeypatch.setattr(ds, "_send_telegram_digest", fake_send)
+    res = ds.deliver_daily_supply(store, day, now=T)
+
+    assert res["telegram_sent"] is True
+    assert res["telegram_message_id"] == 777
+    assert res["telegram_error"] is None
+    text = sent["text"]
+    assert "Proposal hôm nay" in text
+    assert "Digest topic one" in text and "Digest topic two" in text
+    assert "🔥 heat 70 (hot)" in text
+    assert "hết hạn" in text
+    flat = [b for row in sent["markup"]["inline_keyboard"] for b in row]
+    datas = [b["callback_data"] for b in flat if "callback_data" in b]
+    assert f"pd:ok:{p1}" in datas and f"pd:no:{p1}" in datas
+    assert f"pd:ok:{p2}" in datas and f"pd:no:{p2}" in datas
+    assert any(str(b.get("url", "")).endswith("/shorts.html#mpInboxPanel") for b in flat)
+
+    saved = json.loads(
+        store.query_one("SELECT digest_json FROM proposal_supply_days WHERE day=?", (day,))["digest_json"]
+    )
+    assert saved["telegram_sent"] is True and saved["telegram_message_id"] == 777
+    assert saved["text"] == text
+
+
+def test_deliver_telegram_failure_does_not_block_web_digest(store, svc, monkeypatch):
+    monkeypatch.setenv("VIDEO_TELEGRAM_BOT_TOKEN", "123:abc")
+    monkeypatch.setenv("VIDEO_TELEGRAM_CHAT_ID", "999")
+    day = ds.local_day()
+    T = time.time()
+    p1, _p2 = _two_awaiting(store, svc, monkeypatch, day, T)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("telegram down")
+
+    monkeypatch.setattr(ds, "_send_telegram_digest", boom)
+    res = ds.deliver_daily_supply(store, day, now=T)
+    assert res["telegram_sent"] is False
+    assert "telegram down" in (res["telegram_error"] or "")
+    assert [it["id"] for it in res["items"]] == [p1, _p2]
+    row = store.query_one("SELECT status, delivered_at FROM proposal_supply_days WHERE day=?", (day,))
+    assert row["status"] == "delivered" and row["delivered_at"] == T
+
+
+def test_deliver_empty_day_respects_notify_empty(store, monkeypatch):
+    monkeypatch.setenv("VIDEO_TELEGRAM_BOT_TOKEN", "123:abc")
+    monkeypatch.setenv("VIDEO_TELEGRAM_CHAT_ID", "999")
+    calls: list = []
+    monkeypatch.setattr(ds, "_send_telegram_digest", lambda text, reply_markup=None: calls.append(text) or {"message_id": 1})
+    res = ds.deliver_daily_supply(store, "2020-01-02", cfg={"enabled": True, "notify_empty": False}, now=time.time())
+    assert res["items"] == [] and res["telegram_sent"] is False and calls == []
+    res2 = ds.deliver_daily_supply(store, "2020-01-03", cfg={"enabled": True, "notify_empty": True}, now=time.time())
+    assert res2["items"] == [] and res2["telegram_sent"] is True and len(calls) == 1
+    assert "không có proposal nào đạt chuẩn" in calls[0]
+
+
+def test_render_digest_after_approve_drops_processed_buttons(store, svc, monkeypatch):
+    day = ds.local_day()
+    T = time.time()
+    p1, p2 = _two_awaiting(store, svc, monkeypatch, day, T)
+    monkeypatch.setattr(ds, "_send_telegram_digest", lambda text, reply_markup=None: {"message_id": 1})
+    # Không cấu hình Telegram → không gửi, vẫn lưu digest.
+    monkeypatch.delenv("VIDEO_TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("VIDEO_TELEGRAM_CHAT_ID", raising=False)
+    ds.deliver_daily_supply(store, day, now=T)
+
+    before = ds.render_digest_message(store, day)
+    assert before["pending_ids"] == [p1, p2]
+
+    svc.approve_proposal(p1)
+    after = ds.render_digest_message(store, day)
+    assert after["pending_ids"] == [p2]
+    assert "✅ <b>Digest topic one</b> — đã duyệt" in after["text"]
+    flat = [b for row in after["reply_markup"]["inline_keyboard"] for b in row]
+    datas = [b["callback_data"] for b in flat if "callback_data" in b]
+    assert datas == [f"pd:ok:{p2}", f"pd:no:{p2}"]
+
+
+def test_telegram_callback_pd_ok_rerenders_digest_from_db(store, svc, monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.app import service_telegram_bot as tb
+
+    day = ds.local_day()
+    T = time.time()
+    p1, p2 = _two_awaiting(store, svc, monkeypatch, day, T)
+    monkeypatch.delenv("VIDEO_TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("VIDEO_TELEGRAM_CHAT_ID", raising=False)
+    ds.deliver_daily_supply(store, day, now=T)
+
+    calls: list[tuple[str, dict]] = []
+
+    class _Resp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"ok": True, "result": {}}
+
+    class _Client:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def post(self, url, json=None):
+            calls.append((url, json or {}))
+            return _Resp()
+
+    monkeypatch.setattr(tb, "httpx", SimpleNamespace(Client=_Client))
+    cb = {
+        "id": "cb-1",
+        "data": f"pd:ok:{p1}",
+        "message": {"chat": {"id": 999}, "message_id": 55, "text": "old digest"},
+    }
+    tb._handle_proposal_callback("https://api.telegram.test/botX", cb, svc, lambda _t: None)
+
+    kinds = [u.rsplit("/", 1)[-1] for u, _ in calls]
+    assert "answerCallbackQuery" in kinds
+    edits = [payload for u, payload in calls if u.endswith("/editMessageText")]
+    assert len(edits) == 1
+    edit = edits[0]
+    assert edit["message_id"] == 55
+    assert "Digest topic one" in edit["text"] and "đã duyệt" in edit["text"]
+    flat = [b for row in edit["reply_markup"]["inline_keyboard"] for b in row]
+    datas = [b["callback_data"] for b in flat if "callback_data" in b]
+    assert datas == [f"pd:ok:{p2}", f"pd:no:{p2}"]
+    assert svc.get_proposal(p1)["status"] == "needs_script"
+
+
+def test_telegram_callback_pd_no_rejects_and_rerenders(store, svc, monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.app import service_telegram_bot as tb
+
+    day = ds.local_day()
+    T = time.time()
+    p1, p2 = _two_awaiting(store, svc, monkeypatch, day, T)
+    monkeypatch.delenv("VIDEO_TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("VIDEO_TELEGRAM_CHAT_ID", raising=False)
+    ds.deliver_daily_supply(store, day, now=T)
+
+    edits: list[dict] = []
+
+    class _Resp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"ok": True, "result": {}}
+
+    class _Client:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def post(self, url, json=None):
+            if url.endswith("/editMessageText"):
+                edits.append(json or {})
+            return _Resp()
+
+    monkeypatch.setattr(tb, "httpx", SimpleNamespace(Client=_Client))
+    cb = {"id": "cb-2", "data": f"pd:no:{p1}",
+          "message": {"chat": {"id": 999}, "message_id": 56, "text": "old"}}
+    tb._handle_proposal_callback("https://api.telegram.test/botX", cb, svc, lambda _t: None)
+    assert svc.get_proposal(p1)["status"] == "rejected"
+    assert len(edits) == 1
+    assert "đã từ chối" in edits[0]["text"]
+    datas = [b["callback_data"] for row in edits[0]["reply_markup"]["inline_keyboard"] for b in row if "callback_data" in b]
+    assert datas == [f"pd:ok:{p2}", f"pd:no:{p2}"]
+
+
+def test_supply_stats_aggregates_by_muse(store, svc, monkeypatch):
+    _enable(monkeypatch, quota=10)
+    _fake_heat(monkeypatch, 60.0)
+    monkeypatch.setattr(ds, "verify_url", lambda *a, **k: True)
+    day = ds.local_day()
+    ids = []
+    for i, who in enumerate(("muse-01", "muse-01", "muse-02")):
+        pid = svc.create_proposal(
+            who, _evidence_body(f"Stats topic {i}", url=f"https://example.com/st{i}")
+        )["proposal"]["id"]
+        ids.append((who, pid))
+    store.execute("UPDATE muse_proposals SET status='needs_script', heat_score=70 WHERE id=?", (ids[0][1],))
+    store.execute("UPDATE muse_proposals SET status='rejected', heat_score=20 WHERE id=?", (ids[1][1],))
+    store.execute("UPDATE muse_proposals SET status='awaiting_owner', heat_score=60 WHERE id=?", (ids[2][1],))
+
+    stats = ds.supply_stats(store, days=7)
+    assert stats["total_submitted"] == 3
+    by = {m["proposer"]: m for m in stats["muses"]}
+    m1 = by["muse-01"]
+    assert m1["submitted"] == 2 and m1["hot"] == 1 and m1["approved"] == 1 and m1["rejected"] == 1
+    assert m1["avg_heat"] == 45.0 and m1["approval_rate"] == 0.5 and m1["hot_rate"] == 0.5
+    m2 = by["muse-02"]
+    assert m2["submitted"] == 1 and m2["pending"] == 1 and m2["hot"] == 1
+
+
+def test_daily_config_telegram_and_web_url(monkeypatch):
+    monkeypatch.setenv("VIDEO_PUBLIC_BASE_URL", "https://example.test/")
+    cfg = ds.load_daily_config({})
+    assert cfg["telegram"] is True
+    assert cfg["web_url"] == "https://example.test"
+    cfg2 = ds.load_daily_config({"telegram": False, "web_url": "https://a.test"})
+    assert cfg2["telegram"] is False

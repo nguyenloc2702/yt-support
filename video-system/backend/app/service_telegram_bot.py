@@ -21,7 +21,7 @@ from typing import Any, Callable
 
 import httpx
 
-from . import service_digest, service_flags, service_news
+from . import service_daily_supply, service_digest, service_flags, service_news
 
 logger = logging.getLogger("video-system.telegram_bot")
 
@@ -126,14 +126,20 @@ def _handle_command(store, shorts_svc, youtube_svc, text: str,
 
 def _handle_proposal_callback(api: str, cb: dict, proposals_svc,
                               notify_fn) -> None:
-    """B-T1: xử lý nút ✅ Duyệt / ❌ Từ chối trên tin proposals (callback_query).
+    """Xử lý nút ✅ Duyệt / ❌ Từ chối trên tin Telegram (callback_query).
+
+    Hai loại callback:
+      - `pp:ok:{pid}` / `pp:no:{pid}`: tin proposal lẻ → duyệt/từ chối rồi sửa
+        tin gốc (bỏ nút).
+      - `pd:ok:{pid}` / `pd:no:{pid}`: nút trên digest daily → duyệt/từ chối rồi
+        **render lại toàn bộ digest từ DB** (item đã xử lý đổi dấu ✅/❌ và mất
+        nút, item còn chờ giữ nút). Nguồn chân lý là DB — bấm lại proposal đã
+        chốt thì alert lý do, không đổi state.
 
     Luật: MỌI nhánh đều phải answerCallbackQuery (bỏ sót → owner thấy spinner
-    10s). Nguồn chân lý là DB — bấm khi proposal đã chốt/expired thì alert lý
-    do, không đổi state. Sau xử lý edit tin gốc bỏ nút (nút chết không giữ
-    lại); tin >48h Telegram không cho sửa → fallback gửi tin mới.
-    callback_data chỉ là con trỏ `pp:ok:{pid}` / `pp:no:{pid}` — quyền nằm ở
-    service call, không có đường tăng quyền mới."""
+    10s). Tin >48h Telegram không cho sửa → fallback gửi tin mới kèm keyboard.
+    callback_data chỉ là con trỏ — quyền nằm ở service call, không có đường
+    tăng quyền mới."""
     cb_id = cb.get("id")
     data = cb.get("data") or ""
     msg = cb.get("message") or {}
@@ -150,49 +156,98 @@ def _handle_proposal_callback(api: str, cb: dict, proposals_svc,
         except Exception as exc:  # noqa: BLE001
             logger.warning("answerCallbackQuery failed: %s", exc)
 
-    def _edit_or_fallback(new_text: str) -> None:
+    def _send_new(new_text: str, reply_markup: dict | None = None) -> None:
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                payload: dict[str, Any] = {
+                    "chat_id": chat_id, "text": new_text,
+                    "parse_mode": "HTML", "disable_web_page_preview": True,
+                }
+                if reply_markup:
+                    payload["reply_markup"] = reply_markup
+                client.post(f"{api}/sendMessage", json=payload)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("telegram fallback send failed: %s", exc)
+
+    def _edit_or_fallback(new_text: str, reply_markup: dict | None = None) -> None:
         edited = False
         try:
             with httpx.Client(timeout=15.0) as client:
-                resp = client.post(f"{api}/editMessageText", json={
+                body: dict[str, Any] = {
                     "chat_id": chat_id, "message_id": message_id,
                     "text": new_text, "parse_mode": "HTML",
-                })  # không reply_markup → nút biến mất
+                }
+                if reply_markup is not None:
+                    body["reply_markup"] = reply_markup
+                resp = client.post(f"{api}/editMessageText", json=body)
                 resp.raise_for_status()
                 edited = True
         except Exception as exc:  # noqa: BLE001 — tin >48h không sửa được
             logger.warning("editMessageText failed: %s", exc)
         if not edited:
-            try:
-                notify_fn(new_text)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("telegram fallback notify failed: %s", exc)
+            if reply_markup is not None:
+                _send_new(new_text, reply_markup)
+            else:
+                try:
+                    notify_fn(new_text)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("telegram fallback notify failed: %s", exc)
 
     if not proposals_svc:
         _answer("⚠️ Proposal service chưa được wire.", alert=True)
         return
     parts = data.split(":", 2)
-    if len(parts) != 3 or parts[0] != "pp" or parts[1] not in {"ok", "no"}:
+    if len(parts) != 3 or parts[0] not in {"pp", "pd"} or parts[1] not in {"ok", "no"}:
         _answer("⚠️ Lệnh không rõ — dùng /duyet <id> / /tuchoi <id>")
         return
+    is_digest = parts[0] == "pd"
     pid = parts[2]
     base_text = msg.get("text") or ""
+
+    def _render_digest(day: str | None) -> bool:
+        """Render lại digest từ DB; False nếu không có store/ngày/digest."""
+        store = getattr(proposals_svc, "store", None)
+        if store is None or not day:
+            return False
+        try:
+            rendered = service_daily_supply.render_digest_message(store, day)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("render digest %s failed: %s", day, exc)
+            return False
+        if not rendered.get("text"):
+            return False
+        _edit_or_fallback(rendered["text"], rendered.get("reply_markup"))
+        return True
+
     try:
         if parts[1] == "ok":
             res = proposals_svc.approve_proposal(pid)
             _answer(f"✅ Đã duyệt — priority {res['priority']}, vào hàng chờ cần kịch bản")
+            if is_digest and _render_digest(res.get("supply_day")):
+                return
             _edit_or_fallback(f"{base_text}\n\n→ ✅ <b>ĐÃ DUYỆT</b> "
                               f"(priority {res['priority']}) — needs_script, "
                               "hàng chờ gen kịch bản.")
         else:
             res = proposals_svc.reject_proposal(pid)
             _answer("🗑 Đã từ chối đề xuất")
+            if is_digest and _render_digest(res.get("supply_day")):
+                return
             _edit_or_fallback(f"{base_text}\n\n→ ❌ <b>ĐÃ TỪ CHỐI</b> — "
                               "xem nhận xét reviewer trong web (Inbox đề xuất).")
     except Exception as exc:  # noqa: BLE001 — 409/404 đều báo lý do qua alert
         logger.warning("proposal callback %s failed: %s", data, exc)
         detail = str(getattr(exc, "message", "")) or str(exc)[:200]
         _answer(f"⚠️ {detail}", alert=True)
+        if is_digest:
+            # Proposal có thể đã được xử lý trước đó → vẫn render lại digest để
+            # bỏ nút chết thay vì để owner bấm mãi.
+            try:
+                row = proposals_svc.get_proposal(pid)
+                if _render_digest(row.get("supply_day")):
+                    return
+            except Exception:  # noqa: BLE001
+                pass
         _edit_or_fallback(f"{base_text}\n\n→ ⚠️ Không xử lý được: {detail}")
 
 
