@@ -63,7 +63,8 @@ round `open`, caller là scout, còn quota và `submitted_today < target_per_day
   "title": "...", "hook": "...", "mode": "news|long_video", "lang": "en",
   "evidence": {
     "source_url": "https://...",
-    "source_name": "Hacker News / Smithsonian / Reddit r/space / YouTube …",
+    "source_name": "Hacker News / Smithsonian / Google News / YouTube …",
+    "title": "Tiêu đề GỐC của bài/video nguồn (tuỳ chọn, nên gửi nếu khác title proposal)",
     "observed": {"points": 412, "comments": 148, "views": 1200000, "upvotes": 900},
     "observed_at": "2026-12-20T08:10:00+07:00",
     "extra_sources": [{"source_url": "https://...", "source_name": "..."}]
@@ -71,7 +72,12 @@ round `open`, caller là scout, còn quota và `submitted_today < target_per_day
 }
 ```
 
-- `observed` / `observed_at` / `extra_sources` không bắt buộc; `source_url` + `source_name` bắt buộc.
+- `observed` / `observed_at` / `extra_sources` / `title` không bắt buộc; `source_url` + `source_name` bắt buộc.
+- `evidence.title` (tiêu đề gốc) được lưu vào `metrics_json.original_title`; heat dùng tiêu đề này
+  để truy vấn HN/Google News thay cho title hook sáng tạo của proposal (tránh đếm thiếu heat).
+- `source_url` nên là **URL gốc** của bài/video đang hot (không phải bài blog viết lại) — heat gate
+  yêu cầu `hot` ≥ 55 mới tới owner: HN front page ≥300 điểm, ≥25 outlet báo trong 48h, hoặc video
+  YouTube outlier.
 - `verify_url` chỉ cho `http/https` và chặn SSRF: IP private/loopback/link-local/reserved (kể cả
   `localhost`, `10.x`, `169.254.169.254`, `::1`) và redirect sang các đích đó.
 - `muse_claimed` chỉ lưu audit trong `topic_signals.metrics_json`, **không cộng điểm** — heat do server

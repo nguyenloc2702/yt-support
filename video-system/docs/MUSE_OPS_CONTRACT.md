@@ -431,6 +431,7 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
   {"title":"...","hook":"...","mode":"long_video","lang":"en","target_seconds":720,
    "paradox":"...","key_numbers":["..."],"visual_scenes":["..."],
    "evidence":{"source_url":"https://...","source_name":"Hacker News",
+               "title":"Tiêu đề gốc của bài/video nguồn (nếu khác title proposal)",
                "observed":{"points":412,"comments":148},"observed_at":"2026-12-20T08:10:00+07:00"}}
   ```
 - Quota mặc định **2 proposal `muse_scout`/muse/ngày** (reset 00:00 giờ VN) → vượt
@@ -438,6 +439,10 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
   `409 daily_round_closed`; `evidence` sai/thiếu → `422 evidence_invalid`; URL không
   kiểm chứng được → `422 evidence_unverifiable`; không phải scout → `403 not_a_scout`.
 - Server tự tính heat từ nguồn của server; `observed` chỉ lưu audit, **không cộng điểm**.
+  Heat gate prod đang `mode: on`: chỉ proposal `hot` (≥55) + 2/3 phiếu pass (≥9.0, sàn hook 2.9,
+  comment ≥40) mới tới owner; còn lại `parked` (xem mục Parked trong web).
+  Vì vậy hãy chọn chủ đề có bằng chứng mạnh thật (HN ≥300 điểm, ≥25 outlet báo 48h, hoặc video
+  YouTube outlier), gửi `source_url` là URL gốc và kèm `evidence.title` = tiêu đề gốc.
 - Proposal daily đạt chuẩn được gom vào **digest gửi owner lúc 20:00** (Telegram + web);
   hạn chờ owner tính từ lúc gửi (`delivered_at + 12h`).
 

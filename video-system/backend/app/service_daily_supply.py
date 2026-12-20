@@ -45,9 +45,12 @@ DEFAULT_CUTOFF_AT = "17:00"
 DEFAULT_DELIVER_AT = "20:00"
 
 DEFAULT_BRIEF_MD = (
-    "Hôm nay ưu tiên chủ đề có bài báo/sự kiện lớn trong 48h; nộp kèm evidence: "
-    "source_url + source_name + số liệu quan sát được (points/views/upvotes) + "
-    "observed_at. Không trùng title với 72h qua; phải có nghịch lý rõ, hình ảnh "
+    "Hôm nay ưu tiên chủ đề đang hot thật trong 48h: HN front page >=300 điểm, "
+    ">=25 outlet báo cùng đưa tin, hoặc video YouTube outlier — heat gate yêu cầu "
+    ">=55/100 mới tới owner. Nộp kèm evidence: source_url phải là URL GỐC của bài/"
+    "video đang hot (không phải bài blog viết lại), source_name, observed "
+    "(points/views/upvotes), observed_at, và evidence.title = tiêu đề gốc nếu khác "
+    "title proposal. Không trùng title với 72h qua; phải có nghịch lý rõ, hình ảnh "
     "hóa được, >= 2 số liệu có nguồn, >= 2 visual_scenes."
 )
 DEFAULT_SOURCES_HINT = [
@@ -846,6 +849,7 @@ def create_muse_signal(
     extra_sources: list | None = None,
     style_profile: str = "stick_hero",
     summary: str | None = None,
+    original_title: str | None = None,
     cfg: dict | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
@@ -881,6 +885,9 @@ def create_muse_signal(
             "claimed_by": caller,
             "observed_at": observed_at,
             "extra_sources": extra_sources if isinstance(extra_sources, list) else [],
+            # Tiêu đề GỐC của bài/video nguồn (nếu muse gửi) — heat dùng tiêu đề
+            # này để truy vấn HN/Google News thay vì title sáng tạo của proposal.
+            "original_title": (original_title or "").strip()[:300] or None,
         }
         store.execute(
             "INSERT INTO topic_signals "

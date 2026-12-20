@@ -1431,3 +1431,47 @@ def test_first_daily_scout_guaranteed_before_buffer_and_review(store, svc, monke
     # Scout khác chưa nộp hôm nay vẫn có suất; không phải scout thì không.
     assert sf.first_daily_scout_task(store, "muse-02")["reason"] == "daily_scout"
     assert sf.first_daily_scout_task(store, "muse-99") is None
+
+
+def test_evidence_original_title_saved_for_heat(store, svc, monkeypatch):
+    """evidence.title (tiêu đề gốc) được lưu vào metrics_json.original_title để
+    heat truy vấn HN/Google News đúng bài; sai kiểu → 422 evidence_invalid."""
+    _enable(monkeypatch)
+    _fake_heat(monkeypatch, 60.0)
+    monkeypatch.setattr(ds, "verify_url", lambda *a, **k: True)
+    body = _evidence_body("Creative hook title here", url="https://example.com/orig-title")
+    body["evidence"]["title"] = "Original page title about the event"
+    out = svc.create_proposal("muse-01", body)
+    sig = store.query_one(
+        "SELECT metrics_json FROM topic_signals WHERE id=?", (out["proposal"]["signal_id"],)
+    )
+    metrics = json.loads(sig["metrics_json"])
+    assert metrics["original_title"] == "Original page title about the event"
+
+    bad = _evidence_body("Another topic", url="https://example.com/bad-title")
+    bad["evidence"]["title"] = ["not", "a", "string"]
+    with pytest.raises(prop_mod.ProposalError) as err:
+        svc.create_proposal("muse-01", bad)
+    assert (err.value.status_code, err.value.code) == (422, "evidence_invalid")
+
+
+def test_evidence_original_title_saved_for_heat(store, svc, monkeypatch):
+    """evidence.title (tiêu đề gốc) được lưu vào metrics_json.original_title để
+    heat truy vấn HN/Google News đúng bài; sai kiểu → 422 evidence_invalid."""
+    _enable(monkeypatch)
+    _fake_heat(monkeypatch, 60.0)
+    monkeypatch.setattr(ds, "verify_url", lambda *a, **k: True)
+    body = _evidence_body("Creative hook title here", url="https://example.com/orig-title")
+    body["evidence"]["title"] = "Original page title about the event"
+    out = svc.create_proposal("muse-01", body)
+    sig = store.query_one(
+        "SELECT metrics_json FROM topic_signals WHERE id=?", (out["proposal"]["signal_id"],)
+    )
+    metrics = json.loads(sig["metrics_json"])
+    assert metrics["original_title"] == "Original page title about the event"
+
+    bad = _evidence_body("Another topic", url="https://example.com/bad-title")
+    bad["evidence"]["title"] = ["not", "a", "string"]
+    with pytest.raises(prop_mod.ProposalError) as err:
+        svc.create_proposal("muse-01", bad)
+    assert (err.value.status_code, err.value.code) == (422, "evidence_invalid")

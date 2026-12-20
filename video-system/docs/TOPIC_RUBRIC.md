@@ -229,7 +229,7 @@ timeout/429 từ VPS nên đã thay bằng Google News RSS):
 |---|---|---|
 | `yt_outlier` | 40 | Video kênh cùng ngách `is_outlier=true`, views ≥ 100k: `min(40, 20 × outlier_ratio)` |
 | `hn` | 20 | Điểm Hacker News cao nhất (Algolia): ≥300 → 20; 100–299 → 12; 30–99 → 6 |
-| `news` | 25 | Số outlet báo khác nhau đưa tin trong 48h (Google News RSS, title trùng ≥2 token): ≥25 → 25; 10–24 → 15; 3–9 → 8 |
+| `news` | 25 | Số outlet báo khác nhau đưa tin trong 48h (Google News RSS, title trùng ≥2 token): ≥25 → 25; 10–24 → 15; 3–9 → 8. Với proposal `muse_scout`, server ưu tiên `metrics_json.original_title` (`evidence.title` muse gửi) thay cho title hook |
 | `freshness` | 10 | Tuổi signal: ≤48h → 10; ≤7 ngày → 6; ≤14 ngày → 3 |
 
 Ngưỡng: **`hot` ≥ 55** · `warm` 35–54 · `cold` < 35. Nguồn lỗi → thành phần đó 0

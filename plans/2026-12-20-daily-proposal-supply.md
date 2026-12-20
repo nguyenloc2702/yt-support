@@ -157,3 +157,13 @@ Trả về cho muse biết hôm nay làm gì:
 - Bảo đảm mỗi scout có 1 proposal daily/ngày: `first_daily_scout_task()` ưu tiên trước buffer cap / hàng chấm /
   khoá sản xuất cho tới khi scout nộp proposal `muse_scout` đầu tiên trong ngày; `muse_brief` thêm
   `submitted_by_caller_today`.
+
+## 12. Thực thi tiếp 20/12 14:20–14:45
+
+- Bật `VIDEO_HEAT_GATE=on` trên prod: 3 proposal daily đầu tiên (heat 10–30) + 8 radar vào awaiting_owner
+  trong cửa sổ shadow (heat 10–51) đã được **park hồi tố** (11 cái) — không tới owner; 126 backlog cũ giữ nguyên (D4).
+  Sau bật `on`, proposal daily heat 10 có 2 phiếu pass (9.6/10) đã tự động `parked` — cổng strict chạy đúng.
+- Thêm `evidence.title` (tiêu đề gốc) → lưu `metrics_json.original_title`; `service_heat` ưu tiên tiêu đề này
+  khi truy vấn HN/Google News (title proposal là hook sáng tạo nên trước đây đếm thiếu heat, vd. tin 556 điểm
+  trên HN chỉ ra 10 điểm). Cập nhật `brief_md` + `sources_hint` yaml: chọn chủ đề HN ≥300 điểm / ≥25 outlet /
+  YouTube outlier, gửi URL gốc + tiêu đề gốc.

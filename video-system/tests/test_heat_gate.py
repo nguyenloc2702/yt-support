@@ -939,3 +939,81 @@ def test_parked_proposal_can_be_rejected_by_owner(tmp_path, monkeypatch):
     assert out["status"] == "parked"
     rejected = psvc.reject_proposal(pid, reason="không còn phù hợp")
     assert rejected["status"] == "rejected"
+
+
+def test_signal_titles_prefer_original_title_for_heat_queries(monkeypatch):
+    """Muse gửi evidence.title (tiêu đề gốc) → heat truy vấn bằng tiêu đề đó,
+    không phải title hook sáng tạo của proposal."""
+    sig = {
+        "title": "The Copy Protection Held. The Keys Were in the Download.",
+        "url": "https://dev.to/x",
+        "metrics_json": json.dumps({"original_title": "AI agent cracks HDMI encryption with 303 monitors"}),
+    }
+    assert heat._signal_titles(sig)[0] == "AI agent cracks HDMI encryption with 303 monitors"
+
+    seen: dict = {}
+    rss = (
+        "<rss><channel><item>"
+        "<title>AI agent cracks HDMI encryption with 303 monitors - Reuters</title>"
+        "<source>Reuters</source></item></channel></rss>"
+    )
+
+    def fake_get(_url, **k):
+        seen["params"] = k.get("params") or {}
+        return SimpleNamespace(text=rss)
+
+    monkeypatch.setattr(heat, "_http_get", fake_get)
+    assert heat.fetch_news_outlets(sig, timeout_sec=1.0) == 1
+    assert "hdmi" in str(seen["params"].get("q", "")).lower()
+
+    hn_queries: list[str] = []
+
+    def fake_hn(_url, **k):
+        hn_queries.append(str((k.get("params") or {}).get("query") or ""))
+        return {"hits": [{
+            "title": "AI agent cracks HDMI encryption with 303 monitors",
+            "url": "https://mirror.test/1", "points": 420,
+        }]}
+
+    monkeypatch.setattr(heat, "_http_get_json", fake_hn)
+    assert heat.fetch_hn_points(sig, timeout_sec=1.0) == 420
+    assert hn_queries and "hdmi" in hn_queries[0].lower()
+
+
+def test_signal_titles_prefer_original_title_for_heat_queries(monkeypatch):
+    """Muse gửi evidence.title (tiêu đề gốc) → heat truy vấn bằng tiêu đề đó,
+    không phải title hook sáng tạo của proposal."""
+    sig = {
+        "title": "The Copy Protection Held. The Keys Were in the Download.",
+        "url": "https://dev.to/x",
+        "metrics_json": json.dumps({"original_title": "AI agent cracks HDMI encryption with 303 monitors"}),
+    }
+    assert heat._signal_titles(sig)[0] == "AI agent cracks HDMI encryption with 303 monitors"
+
+    seen: dict = {}
+    rss = (
+        "<rss><channel><item>"
+        "<title>AI agent cracks HDMI encryption with 303 monitors - Reuters</title>"
+        "<source>Reuters</source></item></channel></rss>"
+    )
+
+    def fake_get(_url, **k):
+        seen["params"] = k.get("params") or {}
+        return SimpleNamespace(text=rss)
+
+    monkeypatch.setattr(heat, "_http_get", fake_get)
+    assert heat.fetch_news_outlets(sig, timeout_sec=1.0) == 1
+    assert "hdmi" in str(seen["params"].get("q", "")).lower()
+
+    hn_queries: list[str] = []
+
+    def fake_hn(_url, **k):
+        hn_queries.append(str((k.get("params") or {}).get("query") or ""))
+        return {"hits": [{
+            "title": "AI agent cracks HDMI encryption with 303 monitors",
+            "url": "https://mirror.test/1", "points": 420,
+        }]}
+
+    monkeypatch.setattr(heat, "_http_get_json", fake_hn)
+    assert heat.fetch_hn_points(sig, timeout_sec=1.0) == 420
+    assert hn_queries and "hdmi" in hn_queries[0].lower()

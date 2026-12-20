@@ -236,6 +236,24 @@ def _parse_metrics(raw: Any) -> dict[str, Any]:
         return {}
 
 
+def _signal_titles(signal: dict[str, Any]) -> list[str]:
+    """Tiêu đề dùng để truy vấn HN/Google News.
+
+    Ưu tiên `metrics_json.original_title` (tiêu đề gốc của bài/video nguồn do
+    muse gửi kèm evidence) vì title của proposal là câu hook sáng tạo, gần như
+    không khớp tiêu đề báo/HN thật → heat bị đếm thiếu.
+    """
+    out: list[str] = []
+    metrics = _parse_metrics(signal.get("metrics_json"))
+    orig = metrics.get("original_title")
+    if isinstance(orig, str) and orig.strip():
+        out.append(orig.strip())
+    title = str(signal.get("title") or "").strip()
+    if title and title not in out:
+        out.append(title)
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # HTTP + adapters mặc định (keyless)
 # --------------------------------------------------------------------------- #
@@ -292,17 +310,17 @@ def _hn_hits_for_query(query: str, timeout_sec: float) -> list[dict[str, Any]]:
 
 def fetch_hn_points(signal: dict[str, Any], timeout_sec: float = 6.0) -> int | None:
     """Điểm HN cao nhất của story khớp signal (ưu tiên url trùng, sau đó title)."""
-    title = str(signal.get("title") or "")
+    titles = _signal_titles(signal)
+    title = titles[0] if titles else ""
     url = str(signal.get("url") or "").strip()
     sig_tokens = set(_query_tokens(title))
-    sig_url = _norm_url(url)
-
     queries: list[str] = []
     title_q = " ".join(_query_tokens(title))
     if title_q:
         queries.append(title_q)
     if url:
         queries.append(url)
+    sig_url = _norm_url(url)
 
     hits: list[dict[str, Any]] = []
     errors: list[str] = []
@@ -346,7 +364,10 @@ def fetch_news_outlets(signal: dict[str, Any], timeout_sec: float = 6.0) -> int 
     Chỉ đếm item có title trùng ≥ 2 token với signal (tránh đếm nhầm bài chỉ
     trùng một từ phổ biến); nguồn tính theo tên outlet trong thẻ <source>.
     """
-    tokens = _query_tokens(str(signal.get("title") or ""), limit=9)
+    titles = _signal_titles(signal)
+    if not titles:
+        return None
+    tokens = _query_tokens(titles[0], limit=9)
     if not tokens:
         return None
     sig_tokens = set(tokens)

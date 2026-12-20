@@ -474,6 +474,7 @@ class ProposalService:
         evidence_name: str | None = None
         evidence_observed: dict[str, Any] = {}
         evidence_extra: list[Any] | None = None
+        evidence_original_title: str | None = None
         if evidence is not None:
             if not isinstance(evidence, dict):
                 raise ProposalError(422, "evidence phải là object JSON.", "evidence_invalid")
@@ -531,6 +532,13 @@ class ProposalService:
                             f"evidence.extra_sources[{idx}].source_name là bắt buộc.",
                             "evidence_invalid",
                         )
+            ev_title = evidence.get("title") or evidence.get("original_title")
+            if ev_title is not None and not isinstance(ev_title, str):
+                raise ProposalError(
+                    422, "evidence.title phải là chuỗi (tiêu đề gốc của bài/video).",
+                    "evidence_invalid",
+                )
+            evidence_original_title = (ev_title or "").strip()[:300] or None
             evidence_url = str(ev_url).strip()
             evidence_name = ev_name.strip()
             evidence_observed = observed if isinstance(observed, dict) else {}
@@ -686,6 +694,7 @@ class ProposalService:
                 title=title,
                 source_url=source_url or evidence_url or "",
                 source_name=evidence_name or caller,
+                original_title=evidence_original_title,
                 observed=evidence_observed,
                 observed_at=evidence.get("observed_at"),
                 extra_sources=evidence_extra,

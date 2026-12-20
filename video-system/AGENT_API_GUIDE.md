@@ -493,7 +493,8 @@ curl "https://vidfac.gacdero.vn/api/v1/muse/daily-supply" -H "Authorization: Bea
 # POST /api/v1/muse-proposals {"title": "...", "hook": "...", "mode": "long_video",
 #   "lang": "en", "target_seconds": 720, "paradox": "...", "key_numbers": [...],
 #   "visual_scenes": [...], "evidence": {"source_url": "https://...", "source_name": "Hacker News",
-#   "observed": {"points": 412}, "observed_at": "2026-12-20T08:10:00+07:00"}}
+#   "title": "Tiêu đề gốc của bài/video nguồn", "observed": {"points": 412},
+#   "observed_at": "2026-12-20T08:10:00+07:00"}}
 # 429 daily_quota_exceeded / 409 daily_round_closed / 422 evidence_invalid|evidence_unverifiable
 # GET /api/v1/work/next có thể trả reason "daily_scout" kèm brief + submit_endpoint.
 ```
