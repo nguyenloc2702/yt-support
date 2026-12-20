@@ -196,16 +196,28 @@ def _handle_proposal_callback(api: str, cb: dict, proposals_svc,
     if not proposals_svc:
         _answer("⚠️ Proposal service chưa được wire.", alert=True)
         return
-    parts = data.split(":", 2)
-    if len(parts) != 3 or parts[0] not in {"pp", "pd"} or parts[1] not in {"ok", "no"}:
+    raw_parts = data.split(":")
+    cb_day: str | None = None
+    if len(raw_parts) == 3 and raw_parts[0] == "pp" and raw_parts[1] in {"ok", "no"}:
+        kind, action, pid = "pp", raw_parts[1], raw_parts[2]
+    elif (
+        len(raw_parts) == 4
+        and raw_parts[0] == "pd"
+        and raw_parts[1] in {"ok", "no"}
+        and len(raw_parts[2]) == 10
+        and raw_parts[2][4] == "-" and raw_parts[2][7] == "-"
+    ):
+        # pd:ok:{day}:{pid} — kèm ngày của digest để item backlog vẫn render
+        # đúng digest hiện tại thay vì digest ngày cũ (cross-review finding).
+        kind, action, cb_day, pid = "pd", raw_parts[1], raw_parts[2], raw_parts[3]
+    else:
         _answer("⚠️ Lệnh không rõ — dùng /duyet <id> / /tuchoi <id>")
         return
-    is_digest = parts[0] == "pd"
-    pid = parts[2]
+    is_digest = kind == "pd"
     base_text = msg.get("text") or ""
 
     def _render_digest(day: str | None) -> bool:
-        """Render lại digest từ DB; False nếu không có store/ngày/digest."""
+        """Render lại digest từ DB; False nếu không có store/ngày/digest hợp lệ."""
         store = getattr(proposals_svc, "store", None)
         if store is None or not day:
             return False
@@ -214,16 +226,16 @@ def _handle_proposal_callback(api: str, cb: dict, proposals_svc,
         except Exception as exc:  # noqa: BLE001
             logger.warning("render digest %s failed: %s", day, exc)
             return False
-        if not rendered.get("text"):
+        if not rendered.get("ok") or not rendered.get("text"):
             return False
         _edit_or_fallback(rendered["text"], rendered.get("reply_markup"))
         return True
 
     try:
-        if parts[1] == "ok":
+        if action == "ok":
             res = proposals_svc.approve_proposal(pid)
             _answer(f"✅ Đã duyệt — priority {res['priority']}, vào hàng chờ cần kịch bản")
-            if is_digest and _render_digest(res.get("supply_day")):
+            if is_digest and _render_digest(cb_day or res.get("supply_day")):
                 return
             _edit_or_fallback(f"{base_text}\n\n→ ✅ <b>ĐÃ DUYỆT</b> "
                               f"(priority {res['priority']}) — needs_script, "
@@ -231,7 +243,7 @@ def _handle_proposal_callback(api: str, cb: dict, proposals_svc,
         else:
             res = proposals_svc.reject_proposal(pid)
             _answer("🗑 Đã từ chối đề xuất")
-            if is_digest and _render_digest(res.get("supply_day")):
+            if is_digest and _render_digest(cb_day or res.get("supply_day")):
                 return
             _edit_or_fallback(f"{base_text}\n\n→ ❌ <b>ĐÃ TỪ CHỐI</b> — "
                               "xem nhận xét reviewer trong web (Inbox đề xuất).")
@@ -244,7 +256,7 @@ def _handle_proposal_callback(api: str, cb: dict, proposals_svc,
             # bỏ nút chết thay vì để owner bấm mãi.
             try:
                 row = proposals_svc.get_proposal(pid)
-                if _render_digest(row.get("supply_day")):
+                if _render_digest(cb_day or row.get("supply_day")):
                     return
             except Exception:  # noqa: BLE001
                 pass

@@ -68,7 +68,7 @@ function mpHeatChip(p) {
   if (p.heat_score == null) return '';
   const t = p.heat_tier || '';
   const cls = t === 'hot' ? 'pill-danger' : (t === 'warm' ? 'pill-warn' : 'pill-ghost');
-  return `<span class="pill ${cls}" style="font-size:10px;padding:1px 7px" title="Heat score server tự tính (0–100; hot ≥ 55)">🔥 heat ${Math.round(Number(p.heat_score) || 0)}${t ? ' · ' + esc(t) : ''}</span>`;
+  return `<span class="pill ${cls}" style="font-size:10px;padding:1px 7px" title="Heat score server tự tính (0–100; tier hot theo ngưỡng cấu hình)">🔥 heat ${Math.round(Number(p.heat_score) || 0)}${t ? ' · ' + esc(t) : ''}</span>`;
 }
 
 function mpFmtTime(ts) {

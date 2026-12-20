@@ -776,12 +776,13 @@ class ProposalService:
                 (caller, lease_until, row["id"], t_now, caller),
             )
             if claimed:
+                h_mode = self._heat_mode()
                 return {
                     "proposal": self._format_proposal(row, caller=caller),
                     "evidence": self._signal_evidence(row.get("signal_id")),
                     "heat_gate": {
-                        "mode": self._heat_mode(),
-                        "heat_check_required": self._heat_mode() != "off",
+                        "mode": h_mode,
+                        "heat_check_required": h_mode != "off",
                     },
                     "reason": "awaiting_review",
                     "claim_lease_until": lease_until,
@@ -957,8 +958,10 @@ class ProposalService:
 
         # -- Heat gate (Phase 1, D1/D2) ------------------------------------
         # mode shadow/on: phiếu bắt buộc khai `heat_check`; server tự tính heat
-        # và đối chiếu — lệch → 422 (không cho đoán bừa). `not_hot` → phiếu
-        # fail bất kể 4 trục. mode off: hành vi cũ, heat_check chỉ ghi audit.
+        # và đối chiếu — lệch → 422 (không cho đoán bừa). `not_hot` KHÔNG ép
+        # verdict fail: cổng chặn nằm ở `_settle` (on → parked, shadow → chỉ
+        # log would_park) để shadow đo được yield thật và parked còn đường
+        # quay lại (thả signal về new + re-check heat). mode off: hành vi cũ.
         heat_mode = self._heat_mode()
         heat_check_norm: str | None = None
         raw_hc = str(heat_check or "").strip().lower()
@@ -990,8 +993,6 @@ class ProposalService:
                 )
             except Exception:  # noqa: BLE001 — snapshot không được chặn phiếu
                 pass
-            if heat_check_norm == "not_hot":
-                verdict = "fail"
         elif raw_hc in {"hot", "not_hot"}:
             heat_check_norm = raw_hc
 
@@ -1170,7 +1171,7 @@ class ProposalService:
             with self.store.transaction() as conn:
                 self._close_signal_rejected(proposal_id, row.get("signal_id"), t)
             return self.get_proposal(proposal_id)
-        if row["status"] not in {"awaiting_owner", "under_review", "proposed"}:
+        if row["status"] not in {"awaiting_owner", "under_review", "proposed", "parked"}:
             raise ProposalError(
                 409, f"Không từ chối được proposal ở trạng thái {row['status']}.",
                 "proposal_not_rejectable",
@@ -1489,7 +1490,10 @@ class ProposalService:
             if row.get("heat_score") is not None:
                 try:
                     h_score = float(row["heat_score"])
-                    h_tier = service_heat.heat_tier(h_score)
+                    hcfg = service_heat.load_heat_config()
+                    h_tier = service_heat.heat_tier(
+                        h_score, hot=hcfg.get("hot_threshold"), warm=hcfg.get("warm_threshold")
+                    )
                     lines.append(f"🔥 heat {h_score:g}/100 ({e(h_tier)})")
                 except (TypeError, ValueError):
                     pass

@@ -1088,8 +1088,8 @@ def test_deliver_sends_telegram_digest_with_pd_buttons(store, svc, monkeypatch):
     assert "hết hạn" in text
     flat = [b for row in sent["markup"]["inline_keyboard"] for b in row]
     datas = [b["callback_data"] for b in flat if "callback_data" in b]
-    assert f"pd:ok:{p1}" in datas and f"pd:no:{p1}" in datas
-    assert f"pd:ok:{p2}" in datas and f"pd:no:{p2}" in datas
+    assert f"pd:ok:{day}:{p1}" in datas and f"pd:no:{day}:{p1}" in datas
+    assert f"pd:ok:{day}:{p2}" in datas and f"pd:no:{day}:{p2}" in datas
     assert any(str(b.get("url", "")).endswith("/shorts.html#mpInboxPanel") for b in flat)
 
     saved = json.loads(
@@ -1149,7 +1149,7 @@ def test_render_digest_after_approve_drops_processed_buttons(store, svc, monkeyp
     assert "✅ <b>Digest topic one</b> — đã duyệt" in after["text"]
     flat = [b for row in after["reply_markup"]["inline_keyboard"] for b in row]
     datas = [b["callback_data"] for b in flat if "callback_data" in b]
-    assert datas == [f"pd:ok:{p2}", f"pd:no:{p2}"]
+    assert datas == [f"pd:ok:{day}:{p2}", f"pd:no:{day}:{p2}"]
 
 
 def test_telegram_callback_pd_ok_rerenders_digest_from_db(store, svc, monkeypatch):
@@ -1190,7 +1190,7 @@ def test_telegram_callback_pd_ok_rerenders_digest_from_db(store, svc, monkeypatc
     monkeypatch.setattr(tb, "httpx", SimpleNamespace(Client=_Client))
     cb = {
         "id": "cb-1",
-        "data": f"pd:ok:{p1}",
+        "data": f"pd:ok:{day}:{p1}",
         "message": {"chat": {"id": 999}, "message_id": 55, "text": "old digest"},
     }
     tb._handle_proposal_callback("https://api.telegram.test/botX", cb, svc, lambda _t: None)
@@ -1204,7 +1204,7 @@ def test_telegram_callback_pd_ok_rerenders_digest_from_db(store, svc, monkeypatc
     assert "Digest topic one" in edit["text"] and "đã duyệt" in edit["text"]
     flat = [b for row in edit["reply_markup"]["inline_keyboard"] for b in row]
     datas = [b["callback_data"] for b in flat if "callback_data" in b]
-    assert datas == [f"pd:ok:{p2}", f"pd:no:{p2}"]
+    assert datas == [f"pd:ok:{day}:{p2}", f"pd:no:{day}:{p2}"]
     assert svc.get_proposal(p1)["status"] == "needs_script"
 
 
@@ -1245,14 +1245,14 @@ def test_telegram_callback_pd_no_rejects_and_rerenders(store, svc, monkeypatch):
             return _Resp()
 
     monkeypatch.setattr(tb, "httpx", SimpleNamespace(Client=_Client))
-    cb = {"id": "cb-2", "data": f"pd:no:{p1}",
+    cb = {"id": "cb-2", "data": f"pd:no:{day}:{p1}",
           "message": {"chat": {"id": 999}, "message_id": 56, "text": "old"}}
     tb._handle_proposal_callback("https://api.telegram.test/botX", cb, svc, lambda _t: None)
     assert svc.get_proposal(p1)["status"] == "rejected"
     assert len(edits) == 1
     assert "đã từ chối" in edits[0]["text"]
     datas = [b["callback_data"] for row in edits[0]["reply_markup"]["inline_keyboard"] for b in row if "callback_data" in b]
-    assert datas == [f"pd:ok:{p2}", f"pd:no:{p2}"]
+    assert datas == [f"pd:ok:{day}:{p2}", f"pd:no:{day}:{p2}"]
 
 
 def test_supply_stats_aggregates_by_muse(store, svc, monkeypatch):
@@ -1287,3 +1287,91 @@ def test_daily_config_telegram_and_web_url(monkeypatch):
     assert cfg["web_url"] == "https://example.test"
     cfg2 = ds.load_daily_config({"telegram": False, "web_url": "https://a.test"})
     assert cfg2["telegram"] is False
+
+
+def test_render_digest_without_digest_json_is_not_ok(store):
+    """Chưa có digest_json (hoặc hỏng) → ok=False, text=None để callback không
+    ghi đè tin đang có bằng 'không có proposal nào'."""
+    out = ds.render_digest_message(store, "2020-05-05")
+    assert out["ok"] is False and out["text"] is None and out["reply_markup"] is None
+    store.execute(
+        "INSERT INTO proposal_supply_days (day, status, digest_json) VALUES (?,?,?)",
+        ("2020-05-06", "delivered", "{broken"),
+    )
+    out2 = ds.render_digest_message(store, "2020-05-06")
+    assert out2["ok"] is False and out2["text"] is None
+
+
+def test_digest_escapes_html_and_caps_telegram_length(store, svc, monkeypatch):
+    """Title/hook chứa HTML phải escape; 10 item title/hook dài vẫn < 4096 ký tự."""
+    _enable(monkeypatch, quota=20)
+    _fake_heat(monkeypatch, 60.0)
+    monkeypatch.setattr(ds, "verify_url", lambda *a, **k: True)
+    day = ds.local_day()
+    ids = []
+    for i in range(10):
+        body = _evidence_body(
+            f"<script>alert({i})</script> " + ("Long title word " * 14) + f" #{i}",
+            url=f"https://example.com/long{i}",
+            hook="Hook with <b>html</b> & ampersand " + ("more words " * 40),
+        )
+        ids.append(svc.create_proposal("muse-01", body)["proposal"]["id"])
+    T = time.time()
+    for pid in ids:
+        store.execute(
+            "UPDATE muse_proposals SET status='awaiting_owner', heat_score=60, "
+            "avg_score=9.2, decided_at=? WHERE id=?",
+            (T, pid),
+        )
+    monkeypatch.delenv("VIDEO_TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("VIDEO_TELEGRAM_CHAT_ID", raising=False)
+    res = ds.deliver_daily_supply(store, day, now=T)
+    text = res["text"]
+    assert len(text) < 4096
+    assert "<script>" not in text and "&lt;script&gt;" in text
+    assert "<b>html</b>" not in text and "&lt;b&gt;html&lt;/b&gt;" in text
+    # Đủ 10 item nhưng phải cắt bớt hook/title; có thể kèm dòng "… (+N mục nữa".
+    assert "Proposal hôm nay" in text
+    flat = [b for row in res["reply_markup"]["inline_keyboard"] for b in row]
+    datas = [b["callback_data"] for b in flat if "callback_data" in b]
+    assert all(len(d.encode("utf-8")) <= 64 for d in datas)
+    assert len(datas) % 2 == 0 and len(datas) >= 2
+
+
+def test_backlog_delivered_on_later_day_renders_under_later_digest(store, svc, monkeypatch):
+    """Item backlog (supply_day hôm trước) giao trong digest hôm sau → callback
+    dùng ngày của digest (cb_day), không phải supply_day của item."""
+    _enable(monkeypatch, quota=10)
+    _fake_heat(monkeypatch, 60.0)
+    monkeypatch.setattr(ds, "verify_url", lambda *a, **k: True)
+    monkeypatch.delenv("VIDEO_TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("VIDEO_TELEGRAM_CHAT_ID", raising=False)
+    today = ds.local_day()
+    yesterday = ds.local_day(now=time.time() - 86400)
+    p_old = svc.create_proposal(
+        "muse-01", _evidence_body("Backlog topic old", url="https://example.com/backlog1")
+    )["proposal"]["id"]
+    p_new = svc.create_proposal(
+        "muse-02", _evidence_body("Backlog topic new", url="https://example.com/backlog2")
+    )["proposal"]["id"]
+    T = time.time()
+    store.execute(
+        "UPDATE muse_proposals SET status='awaiting_owner', heat_score=70, avg_score=9.2, "
+        "decided_at=?, supply_day=?, delivered_at=NULL, expire_at=NULL WHERE id=?",
+        (T - 86400, yesterday, p_old),
+    )
+    store.execute(
+        "UPDATE muse_proposals SET status='awaiting_owner', heat_score=60, avg_score=9.1, "
+        "decided_at=?, supply_day=? WHERE id=?",
+        (T, today, p_new),
+    )
+    res = ds.deliver_daily_supply(store, today, now=T)
+    assert {it["id"] for it in res["items"]} == {p_old, p_new}
+    # Duyệt item backlog → render digest hôm nay: item mới vẫn còn nút.
+    svc.approve_proposal(p_old)
+    rendered = ds.render_digest_message(store, today)
+    assert rendered["ok"] is True
+    assert rendered["pending_ids"] == [p_new]
+    assert "Backlog topic old" in rendered["text"] and "Backlog topic new" in rendered["text"]
+    # Digest của ngày hôm qua không tồn tại → ok=False (không bị coi là digest rỗng).
+    assert ds.render_digest_message(store, yesterday)["ok"] is False

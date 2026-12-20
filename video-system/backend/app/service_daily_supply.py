@@ -1029,11 +1029,12 @@ def _format_digest(
     funnel: dict[str, int],
     cfg_n: dict[str, Any],
 ) -> tuple[str, dict[str, Any] | None]:
-    """Soạn text HTML + inline keyboard.
+    """Soạn text HTML + inline keyboard (giới hạn an toàn < 4096 ký tự Telegram).
 
     `items` mỗi phần tử: id, index, status, title, hook, heat_score, heat_tier,
-    avg_score, expire_at. Item còn `awaiting_owner` có nút ✅/❌ (`pd:ok:{id}` /
-    `pd:no:{id}`); item đã xử lý chỉ còn dấu trạng thái, nút biến mất.
+    avg_score, expire_at. Item còn `awaiting_owner` có nút ✅/❌
+    (`pd:ok:{day}:{id}` / `pd:no:{day}:{id}` — kèm ngày để callback render đúng
+    digest kể cả item backlog); item đã xử lý chỉ còn dấu trạng thái, nút biến mất.
     """
     e = html.escape
     passed = int(funnel.get("passed_review", 0))
@@ -1046,32 +1047,46 @@ def _format_digest(
             f"Parked {int(funnel.get('parked', 0))} · Loại {int(funnel.get('rejected', 0))}"
         ),
     ]
+    budget = 3400  # Telegram hard limit 4096 — chừa đệm cho header/footer/nút
+    used_items: list[dict[str, Any]] = []
+    skipped = 0
     if not items:
         lines.append("\nHôm nay không có proposal nào đạt chuẩn.")
     else:
         lines.append("")
+        total_len = sum(len(l) + 1 for l in lines)
         for it in items:
             idx = int(it.get("index") or 0)
             status = str(it.get("status") or "awaiting_owner")
             mark, label = _DIGEST_STATUS.get(status, ("•", status))
-            title = e(str(it.get("title") or ""))
+            title = e(str(it.get("title") or "").strip()[:160])
             score = _to_float(it.get("heat_score"))
             tier = it.get("heat_tier") or service_heat.heat_tier(score)
             avg = it.get("avg_score")
             avg_part = f" · điểm {avg}" if avg is not None else ""
+            block: list[str] = []
             if status == "awaiting_owner":
                 exp_txt = _fmt_expire(it.get("expire_at"), cfg_n["timezone"])
-                lines.append(f"{idx}. <b>{title}</b>")
-                lines.append(
+                block.append(f"{idx}. <b>{title}</b>")
+                block.append(
                     f"   🔥 heat {score:g} ({e(str(tier))}){avg_part} · ⏳ hết hạn {exp_txt}"
                 )
             else:
-                lines.append(f"{idx}. {mark} <b>{title}</b> — {e(label)}{avg_part}")
+                block.append(f"{idx}. {mark} <b>{title}</b> — {e(label)}{avg_part}")
             hook = str(it.get("hook") or "").strip()
             if hook:
-                lines.append(f"   🎣 {e(hook[:140])}")
+                block.append(f"   🎣 {e(hook[:120])}")
+            block_len = sum(len(l) + 1 for l in block)
+            if total_len + block_len > budget:
+                skipped += 1
+                continue
+            total_len += block_len
+            lines.extend(block)
+            used_items.append(it)
+        if skipped:
+            lines.append(f"… (+{skipped} mục nữa — mở web để xem và duyệt)")
     pending = [
-        it for it in items
+        it for it in used_items
         if str(it.get("status") or "awaiting_owner") == "awaiting_owner"
     ]
     rows: list[list[dict[str, str]]] = []
@@ -1080,8 +1095,8 @@ def _format_digest(
         for it in pending[i:i + 2]:
             idx = int(it.get("index") or 0)
             pid = str(it.get("id"))
-            row.append({"text": f"✅ #{idx}", "callback_data": f"pd:ok:{pid}"})
-            row.append({"text": f"❌ #{idx}", "callback_data": f"pd:no:{pid}"})
+            row.append({"text": f"✅ #{idx}", "callback_data": f"pd:ok:{day}:{pid}"})
+            row.append({"text": f"❌ #{idx}", "callback_data": f"pd:no:{day}:{pid}"})
         rows.append(row)
     web_url = str(cfg_n.get("web_url") or "").rstrip("/")
     if web_url:
@@ -1111,10 +1126,18 @@ def render_digest_message(
                 digest = parsed
         except (TypeError, ValueError):
             digest = {}
+    raw_items = digest.get("items") if isinstance(digest, dict) else None
+    if not isinstance(raw_items, list):
+        # Chưa có digest (hoặc digest_json hỏng) → KHÔNG được coi là digest rỗng
+        # rồi ghi đè tin đang có bằng "không có proposal nào" (cross-review).
+        return {
+            "day": day_s, "ok": False, "text": None, "reply_markup": None,
+            "items": [], "pending_ids": [],
+        }
     funnel = _funnel(store, day_s)
     hot_t, warm_t = _heat_thresholds()
     items: list[dict[str, Any]] = []
-    for idx, d in enumerate(digest.get("items") or [], start=1):
+    for idx, d in enumerate(raw_items, start=1):
         pid = d.get("id") if isinstance(d, dict) else None
         if not pid:
             continue
@@ -1137,6 +1160,7 @@ def render_digest_message(
     pending = [it["id"] for it in items if it["status"] == "awaiting_owner"]
     return {
         "day": day_s,
+        "ok": True,
         "text": text,
         "reply_markup": markup,
         "items": items,
@@ -1230,21 +1254,6 @@ def deliver_daily_supply(
         for i, it in enumerate(items, start=1)
     ]
     text, markup = _format_digest(day_s, fmt_items, funnel, cfg_n)
-    telegram_sent = False
-    telegram_message_id: Any = None
-    telegram_error: str | None = None
-    if (
-        cfg_n.get("telegram", True)
-        and _telegram_configured()
-        and (items or cfg_n.get("notify_empty", True))
-    ):
-        try:
-            sent = _send_telegram_digest(text, markup)
-            telegram_sent = True
-            telegram_message_id = (sent or {}).get("message_id")
-        except Exception as exc:  # noqa: BLE001 — gửi Telegram lỗi không chặn deliver web
-            telegram_error = f"{type(exc).__name__}: {str(exc)[:160]}"
-            logger.warning("daily digest telegram failed: %s", telegram_error)
     digest = {
         "day": day_s,
         "generated_at": t_now,
@@ -1252,10 +1261,12 @@ def deliver_daily_supply(
         "funnel": funnel,
         "empty": len(items) == 0,
         "text": text,
-        "telegram_sent": telegram_sent,
-        "telegram_message_id": telegram_message_id,
-        "telegram_error": telegram_error,
+        "telegram_sent": False,
+        "telegram_message_id": None,
+        "telegram_error": None,
     }
+    # Ghi digest TRƯỚC khi gửi Telegram: callback có thể tới ngay khi tin vừa
+    # hiện, nếu chưa có digest_json thì render sẽ rỗng và xoá mất tin (cross-review).
     store.execute(
         "UPDATE proposal_supply_days SET status='delivered', delivered_at=?, "
         "digest_json=?, submitted_n=?, passed_review_n=?, hot_n=?, parked_n=?, "
@@ -1272,6 +1283,28 @@ def deliver_daily_supply(
             day_s,
         ),
     )
+    telegram_sent = False
+    telegram_message_id: Any = None
+    telegram_error: str | None = None
+    if (
+        cfg_n.get("telegram", True)
+        and _telegram_configured()
+        and (items or cfg_n.get("notify_empty", True))
+    ):
+        try:
+            sent = _send_telegram_digest(text, markup)
+            telegram_sent = True
+            telegram_message_id = (sent or {}).get("message_id")
+        except Exception as exc:  # noqa: BLE001 — gửi Telegram lỗi không chặn deliver web
+            telegram_error = f"{type(exc).__name__}: {str(exc)[:160]}"
+            logger.warning("daily digest telegram failed: %s", telegram_error)
+        digest["telegram_sent"] = telegram_sent
+        digest["telegram_message_id"] = telegram_message_id
+        digest["telegram_error"] = telegram_error
+        store.execute(
+            "UPDATE proposal_supply_days SET digest_json=? WHERE day=?",
+            (json.dumps(digest, ensure_ascii=False), day_s),
+        )
     return {
         "day": day_s,
         "already_delivered": False,

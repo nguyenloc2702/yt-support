@@ -735,7 +735,9 @@ def test_review_heat_check_required_and_mismatch_422(tmp_path, monkeypatch):
     assert out2["heat_score"] == 60.0 and out2["heat_tier"] == "hot"
 
 
-def test_review_not_hot_forces_fail_even_with_top_dimensions(tmp_path, monkeypatch):
+def test_review_not_hot_keeps_rubric_verdict_and_shadow_logs_would_park(tmp_path, monkeypatch, caplog):
+    """`not_hot` là khai báo audit, KHÔNG ép fail: verdict theo 4 trục; cổng chặn
+    nằm ở _settle (shadow chỉ log would_park, vẫn awaiting_owner)."""
     monkeypatch.setenv("VIDEO_HEAT_GATE", "shadow")
     st = SQLiteStore(tmp_path / "hg_not.db")
     sf.ensure(st)
@@ -745,26 +747,40 @@ def test_review_not_hot_forces_fail_even_with_top_dimensions(tmp_path, monkeypat
 
     out = psvc.submit_proposal_review("muse-02", pid, _DIMS_PASS, _COMMENT, heat_check="not_hot")
     assert out["status"] == "under_review"
-    assert out["reviews"][0]["verdict"] == "fail"
+    assert out["reviews"][0]["verdict"] == "pass"
     assert out["reviews"][0]["heat_check"] == "not_hot"
 
-    out2 = psvc.submit_proposal_review("muse-03", pid, _DIMS_PASS, _COMMENT, heat_check="not_hot")
-    assert out2["status"] == "rejected"
+    with caplog.at_level("WARNING"):
+        out2 = psvc.submit_proposal_review("muse-03", pid, _DIMS_PASS, _COMMENT, heat_check="not_hot")
+    assert out2["status"] == "awaiting_owner"
+    assert out2["pass_count"] == 2
+    assert out2["heat_score"] == 20.0 and out2["heat_tier"] == "cold"
+    assert any("would_park" in r.getMessage() and pid in r.getMessage() for r in caplog.records)
+
+    # Rubric fail + not_hot vẫn rejected như bình thường (không bị heat cứu).
+    st2 = SQLiteStore(tmp_path / "hg_not2.db")
+    sf.ensure(st2)
+    _install_fake_heat(monkeypatch, {"score": 20.0})
+    psvc2 = prop_mod.ProposalService(st2)
+    _sig2, pid2 = _make_proposal(st2, psvc2, "not2")
+    low = {"paradox_hook": 2.0, "visualizability": 1.5, "data_richness": 1.0, "evergreen_appeal": 1.0}
+    psvc2.submit_proposal_review("muse-02", pid2, low, _COMMENT, heat_check="not_hot")
+    out3 = psvc2.submit_proposal_review("muse-03", pid2, low, _COMMENT, heat_check="not_hot")
+    assert out3["status"] == "rejected"
 
 
 def test_settle_on_parks_non_hot_releases_signal_and_recheck_promotes(tmp_path, monkeypatch):
+    """mode on: đủ 2 phiếu pass nhưng heat chưa hot → parked (không rejected),
+    signal thả về new, có trong list ?status=parked; recheck khi hot → về awaiting_owner."""
     monkeypatch.setenv("VIDEO_HEAT_GATE", "on")
     st = SQLiteStore(tmp_path / "hg_on.db")
     sf.ensure(st)
-    # call1 = validate phiếu 1 (hot), call2 = validate phiếu 2 (hot),
-    # call3 = _settle recompute (tier tụt còn cold/warm) → parked.
-    state = {"sequence": [60.0, 60.0, 40.0]}
-    _install_fake_heat(monkeypatch, state)
+    _install_fake_heat(monkeypatch, {"score": 40.0})
     psvc = prop_mod.ProposalService(st)
     sig, pid = _make_proposal(st, psvc, "park")
 
-    psvc.submit_proposal_review("muse-02", pid, _DIMS_PASS, _COMMENT, heat_check="hot")
-    out = psvc.submit_proposal_review("muse-03", pid, _DIMS_PASS, _COMMENT, heat_check="hot")
+    psvc.submit_proposal_review("muse-02", pid, _DIMS_PASS, _COMMENT, heat_check="not_hot")
+    out = psvc.submit_proposal_review("muse-03", pid, _DIMS_PASS, _COMMENT, heat_check="not_hot")
     assert out["status"] == "parked"
     assert out["park_reason"] == "heat_gate"
     assert out["heat_score"] == 40.0 and out["heat_tier"] == "warm"
@@ -777,8 +793,7 @@ def test_settle_on_parks_non_hot_releases_signal_and_recheck_promotes(tmp_path, 
     assert pid in parked_ids
 
     # Admin re-check khi heat đã hot → promoted về awaiting_owner + relink signal.
-    state["sequence"] = None
-    state["score"] = 60.0
+    _install_fake_heat(monkeypatch, {"score": 60.0})
     res = psvc.recheck_heat(pid)
     assert res["promoted"] is True
     assert res["proposal"]["status"] == "awaiting_owner"
@@ -800,16 +815,16 @@ def test_settle_on_hot_goes_awaiting_owner_and_shadow_logs_would_park(tmp_path, 
     out = psvc.submit_proposal_review("muse-03", pid, _DIMS_PASS, _COMMENT, heat_check="hot")
     assert out["status"] == "awaiting_owner"
 
-    # shadow + tier tụt lúc settle → KHÔNG park, chỉ log would_park, vẫn awaiting_owner.
+    # shadow + không hot → KHÔNG park, chỉ log would_park, vẫn awaiting_owner.
     monkeypatch.setenv("VIDEO_HEAT_GATE", "shadow")
     st2 = SQLiteStore(tmp_path / "hg_shadow.db")
     sf.ensure(st2)
-    _install_fake_heat(monkeypatch, {"sequence": [60.0, 60.0, 40.0]})
+    _install_fake_heat(monkeypatch, {"score": 40.0})
     psvc2 = prop_mod.ProposalService(st2)
     _sig2, pid2 = _make_proposal(st2, psvc2, "shadow")
-    psvc2.submit_proposal_review("muse-02", pid2, _DIMS_PASS, _COMMENT, heat_check="hot")
+    psvc2.submit_proposal_review("muse-02", pid2, _DIMS_PASS, _COMMENT, heat_check="not_hot")
     with caplog.at_level("WARNING"):
-        out2 = psvc2.submit_proposal_review("muse-03", pid2, _DIMS_PASS, _COMMENT, heat_check="hot")
+        out2 = psvc2.submit_proposal_review("muse-03", pid2, _DIMS_PASS, _COMMENT, heat_check="not_hot")
     assert out2["status"] == "awaiting_owner"
     assert out2["heat_score"] == 40.0
     assert any("would_park" in r.getMessage() and pid2 in r.getMessage() for r in caplog.records)
@@ -848,3 +863,79 @@ def test_preflight_topic_rubric_v2_accepts_legacy_v1(tmp_path, monkeypatch):
     with pytest.raises(preflight.PreflightError) as e_off:
         preflight.require_topic_rubric(st, "muse-legacy")
     assert e_off.value.code == "topic_rubric_required"
+
+
+def test_heat_refresh_and_supply_stats_routes(client, admin, store_fixture, monkeypatch):
+    """Route admin: heat-refresh (parked + hot → awaiting_owner) và supply-stats."""
+    st = store_fixture
+    sf.ensure(st)
+    monkeypatch.setenv("VIDEO_HEAT_GATE", "on")
+    _install_fake_heat(monkeypatch, {"score": 60.0})
+    psvc = prop_mod.ProposalService(st)
+    suffix = f"route-{time.time_ns()}"
+    _sig, pid = _make_proposal(st, psvc, suffix)
+    st.execute(
+        "UPDATE muse_proposals SET status='parked', park_reason='heat_gate', "
+        "heat_score=40, decided_at=? WHERE id=?",
+        (time.time(), pid),
+    )
+
+    r = client.post(f"/api/v1/muse-proposals/{pid}/heat-refresh", headers=admin)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["promoted"] is True
+    assert body["proposal"]["status"] == "awaiting_owner"
+    assert body["heat"]["score"] == 60.0
+
+    r2 = client.get("/api/v1/muse/supply-stats?days=7", headers=admin)
+    assert r2.status_code == 200, r2.text
+    data = r2.json()
+    assert data["days"] == 7 and "muses" in data and "total_submitted" in data
+
+    # Ngày tương lai vẫn 422 future_day qua route deliver.
+    r3 = client.post("/api/v1/owner/daily-proposals/2999-01-01/deliver", headers=admin)
+    assert r3.status_code == 422 and r3.json()["code"] == "future_day"
+
+
+def test_refresh_heat_keeps_old_cache_when_network_errors(store, monkeypatch):
+    """Blip mạng (HN + news cùng lỗi) không được ghi đè heat cũ → không tụt oan."""
+    sig = sf.ingest_signals(store, [{
+        "source_kind": "primary_feed", "source_name": "NASA",
+        "title": "Cache keep topic", "url": "https://nasa.gov/cache-keep",
+        "style_profile": "3d_exploded",
+    }])["signals"][0]
+    t0 = time.time()
+    good = heat.refresh_heat(
+        store, sig["id"], now=t0,
+        fetchers={"hn_points": lambda s: 400, "news_outlets": lambda s: 30},
+    )
+    assert good["score"] == 55.0 and good["tier"] == "hot"
+    row0 = store.query_one("SELECT heat_score, heat_checked_at FROM topic_signals WHERE id=?", (sig["id"],))
+    assert row0["heat_score"] == 55.0
+
+    def boom(_s):
+        raise RuntimeError("network down")
+
+    # Quá TTL + cả 2 nguồn mạng lỗi → trả heat cũ, không ghi đè DB.
+    later = heat.refresh_heat(
+        store, sig["id"], now=t0 + 7201,
+        fetchers={"hn_points": boom, "news_outlets": boom},
+    )
+    assert later["score"] == 55.0 and later["tier"] == "hot"
+    assert "stale_due_to_error" in later and set(later["stale_due_to_error"]) == {"hn", "news"}
+    row1 = store.query_one("SELECT heat_score, heat_checked_at FROM topic_signals WHERE id=?", (sig["id"],))
+    assert row1["heat_score"] == 55.0 and row1["heat_checked_at"] == row0["heat_checked_at"]
+
+
+def test_parked_proposal_can_be_rejected_by_owner(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIDEO_HEAT_GATE", "on")
+    st = SQLiteStore(tmp_path / "hg_rej.db")
+    sf.ensure(st)
+    _install_fake_heat(monkeypatch, {"score": 40.0})
+    psvc = prop_mod.ProposalService(st)
+    _sig, pid = _make_proposal(st, psvc, "rejpark")
+    psvc.submit_proposal_review("muse-02", pid, _DIMS_PASS, _COMMENT, heat_check="not_hot")
+    out = psvc.submit_proposal_review("muse-03", pid, _DIMS_PASS, _COMMENT, heat_check="not_hot")
+    assert out["status"] == "parked"
+    rejected = psvc.reject_proposal(pid, reason="không còn phù hợp")
+    assert rejected["status"] == "rejected"

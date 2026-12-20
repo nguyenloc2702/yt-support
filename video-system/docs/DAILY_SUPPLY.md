@@ -18,12 +18,14 @@ Plan: `plans/2026-12-20-daily-proposal-supply.md` · Liên quan: heat gate `plan
   │          → chấm blind 3 reviewer như cũ (heat gate hot-only là Phase 1/2 của heat gate plan)
 17:00  cutoff: hết nhận proposal, chốt funnel (submitted/passed_review/hot/parked/rejected)
 20:00  deliver: gom awaiting_owner chưa giao (kể cả backlog ngày trước)
-  │  → soạn digest HTML + nút ✅ #i / ❌ #i (pd:ok:{pid} / pd:no:{pid}) + 🌐 Mở web
+  │  → soạn digest HTML (cắt title 160/hook 120 ký tự, tổng < 4096) + nút ✅ #i / ❌ #i
+  │    (pd:ok:{day}:{pid} / pd:no:{day}:{pid} — kèm ngày để item backlog render đúng digest) + 🌐 Mở web
   │  → gửi Telegram (nếu cấu hình token/chat); lỗi Telegram KHÔNG chặn deliver web
   │  item nhận delivered_at=now, expire_at=now + expire_hours (mặc định 12h)
   │  proposal daily chưa được giao digest KHÔNG bị expire_stale
   │  owner bấm ✅/❌ trên digest → duyệt/từ chối → render lại toàn bộ digest từ DB
-  │  (item đã xử lý đổi ✅/❌ và mất nút; item còn chờ giữ nút; tin >48h fallback gửi tin mới)
+  │  (item đã xử lý đổi ✅/❌ và mất nút; item còn chờ giữ nút; tin >48h fallback gửi tin mới;
+  │   digest_json ghi TRƯỚC khi gửi Telegram; thiếu digest → render ok=false, không ghi đè tin)
 ```
 
 `notify_mode: daily` tắt tin lẻ của proposal daily trong `_notify_owner()` (proposal radar vẫn gửi

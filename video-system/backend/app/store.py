@@ -666,6 +666,7 @@ CREATE TABLE IF NOT EXISTS muse_proposals (
   review_count INTEGER NOT NULL DEFAULT 0,
   pass_count INTEGER NOT NULL DEFAULT 0,
   decided_at REAL,
+  park_reason TEXT,
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL
 );
@@ -680,6 +681,7 @@ CREATE TABLE IF NOT EXISTS muse_proposal_reviews (
   dimensions_json TEXT,
   verdict TEXT NOT NULL,
   comment TEXT,
+  heat_check TEXT,
   created_at REAL NOT NULL,
   UNIQUE(proposal_id, reviewer)
 );
@@ -977,6 +979,11 @@ _MUSE_PROPOSALS_MIGRATION_COLS = [
     ("key_numbers_json", "TEXT"),
     ("visual_scenes_json", "TEXT"),
     ("signal_id", "TEXT"),
+    ("park_reason", "TEXT"),  # heat gate: 'heat_gate' khi proposal bị parked
+]
+
+_MUSE_PROPOSAL_REVIEWS_MIGRATION_COLS = [
+    ("heat_check", "TEXT"),  # reviewer khai "hot" | "not_hot" (heat gate Phase 1)
 ]
 
 
@@ -1063,6 +1070,12 @@ class SQLiteStore(Store):
         for col, col_def in _MUSE_PROPOSALS_MIGRATION_COLS:
             if existing_prop_cols and col not in existing_prop_cols:
                 conn.execute(f"ALTER TABLE muse_proposals ADD COLUMN {col} {col_def}")
+        existing_rev_cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(muse_proposal_reviews)").fetchall()
+        }
+        for col, col_def in _MUSE_PROPOSAL_REVIEWS_MIGRATION_COLS:
+            if existing_rev_cols and col not in existing_rev_cols:
+                conn.execute(f"ALTER TABLE muse_proposal_reviews ADD COLUMN {col} {col_def}")
         existing_fbk_cols = {
             r[1] for r in conn.execute("PRAGMA table_info(todo_feedbacks)").fetchall()
         }

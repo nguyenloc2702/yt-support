@@ -7,7 +7,10 @@
 >
 > **v2 thay đổi gì:** thêm mục 3 "Demand evidence (heat)" — người chấm nhận
 > `evidence.heat` do server tính và **bắt buộc gửi `heat_check: "hot" | "not_hot"`**
-> trong mỗi phiếu chấm. Thiếu/sai → `422`. `not_hot` → phiếu `fail` bất kể 4 trục.
+> trong mỗi phiếu chấm. Thiếu/sai → `422`. `not_hot` là khai báo audit (không ép
+> `fail`): cổng chặn nằm ở `_settle` — mode `on`: đủ 2 phiếu pass nhưng heat không
+> `hot` → `parked` (thả signal về `new`, admin re-check); mode `shadow`: chỉ log
+> `would_park`, vẫn `awaiting_owner` để đo yield.
 >
 > Guide này **không** áp dụng cho ảnh/clip. Artefact chấm bằng `REVIEW_RUBRIC.md`.
 
@@ -66,7 +69,7 @@ quả: **67/96 (70%) phiếu hiện có dưới sàn**. Sàn 2,5 cũ lật 0 phi
 | Ngưỡng tổng | **9,0 (long — đang dùng)** · 9,5 (short — chưa dùng) | — |
 | Tự chấm bài mình | — | `403 self_review` |
 | Chấm lại cùng đề xuất | — | `409 already_reviewed` |
-| **Khai heat check** (mode `shadow`/`on`) | gửi `heat_check: "hot"` hoặc `"not_hot"` khớp `evidence.heat.tier` server tính | thiếu/sai → `422 heat_check_required`; lệch tier → `422 heat_check_mismatch`; `"not_hot"` → phiếu thành `fail` bất kể tổng điểm |
+| **Khai heat check** (mode `shadow`/`on`) | gửi `heat_check: "hot"` hoặc `"not_hot"` khớp `evidence.heat.tier` server tính | thiếu/sai → `422 heat_check_required`; lệch tier → `422 heat_check_mismatch`; `not_hot` không ép fail — cổng chặn ở `_settle` (`on` → `parked`, `shadow` → log `would_park`) |
 
 **Sàn hook là luật quan trọng nhất.** Tổng 9,7 với hook 2,8 vẫn là `fail`. Lý do:
 hook là thứ duy nhất quyết định người xem có bấm vào hay không. Một đề tài làm
@@ -249,14 +252,18 @@ Mỗi phiếu chấm gửi kèm:
 - Thiếu hoặc giá trị khác → `422 heat_check_required`.
 - Lệch với tier server tính tại thời điểm nhận phiếu → `422 heat_check_mismatch`
   (kèm tier/score server) — đọc lại `evidence.heat` rồi gửi lại, **không đoán**.
-- `"not_hot"` → phiếu tính **`fail`** bất kể 4 trục (comment vẫn ≥ 40 ký tự, nêu
-  rõ bằng chứng nhu cầu còn thiếu). Đề tài không có bằng chứng nhu cầu thì
-  không được tới owner (owner chốt `hot`-only, 2026-12-20).
-- `"hot"` → phiếu chấm bình thường theo 4 trục + sàn hook + sàn thời lượng.
-- Server tự tính lại heat lúc chốt (`_settle`): đủ 2 phiếu pass nhưng tier không
-  còn `hot` → mode `on`: proposal sang `parked` (thả signal về `new`, không tới
-  owner, admin có thể re-check); mode `shadow`: vẫn `awaiting_owner` nhưng ghi
-  log `would_park` để đo yield.
+- `"not_hot"` → phiếu vẫn chấm theo 4 trục + sàn hook + sàn thời lượng như bình
+  thường; `heat_check` được lưu vào phiếu để audit. **Không** tự ép `fail` —
+  nếu 4 trục đạt thì proposal đi tới `_settle`, nơi cổng heat quyết định:
+  - mode `on`: đủ 2 phiếu pass nhưng tier không `hot` → proposal sang **`parked`**
+    (thả signal về `new`, không tới owner, hiện trong mục Parked của web; admin
+    bấm **Re-check heat** — nếu lúc đó `hot` thì proposal về lại `awaiting_owner`).
+  - mode `shadow`: vẫn `awaiting_owner` nhưng ghi log `would_park` để đo yield
+    (chưa chặn gì — đây là chế độ đo trước khi bật `on`).
+- `"hot"` → như trên; `_settle` vẫn tự tính lại heat (không tin phiếu): tier `hot`
+  → `awaiting_owner` + Telegram (kèm heat score).
+- `heat_check` lệch tier server tại thời điểm nhận phiếu → `422 heat_check_mismatch`
+  (kể cả khi bạn cố gửi `"hot"` cho đề tài `warm`/`cold`).
 
 ### 3.4 Bẫy outlier
 
@@ -320,7 +327,7 @@ Ví dụ một phiếu **không** đạt (sẽ bị 422 hoặc bị bỏ qua khi
 | Comment "ok", "hay", "đồng ý" | không phải chứng cứ, bị 422 | Viết đủ 3 phần mục 5 |
 | Chấm đề xuất của chính mình | `403 self_review` | Xin việc khác |
 | Quên `heat_check` hoặc gửi lệch tier | `422 heat_check_required` / `422 heat_check_mismatch` | Đọc `evidence.heat` trong payload, gửi `heat_check` đúng (`hot` chỉ khi tier `hot`) |
-| Thấy đề tài hay nhưng heat `warm`/`cold` | `not_hot` → phiếu `fail` | Không cố cho điểm cao; ghi rõ thiếu bằng chứng nhu cầu trong comment |
+| Thấy đề tài hay nhưng heat `warm`/`cold` | gửi `not_hot` (phiếu vẫn có thể pass) | Đề xuất sẽ bị `parked` ở `_settle` (mode `on`) — ghi rõ trong comment vì sao 4 trục đạt nhưng thiếu bằng chứng nhu cầu |
 | Bỏ qua comment của người trước | mất chỗ phản biện, chấm trùng lặp | Đọc hết `reviews[].comment` trước |
 
 ## 7. Nhịp làm việc

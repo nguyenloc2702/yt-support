@@ -140,7 +140,7 @@ Trả về cho muse biết hôm nay làm gì:
 
 ## 10. Thực thi 2026-12-20 — Phase 2
 
-- Code xong: digest Telegram (HTML + nút `✅ #i` / `❌ #i` → `pd:ok:{pid}` / `pd:no:{pid}` + `🌐 Mở web`),
+- Code xong: digest Telegram (HTML, cắt title 160/hook 120 ký tự, tổng < 4096 + nút `✅ #i` / `❌ #i` → `pd:ok:{day}:{pid}` / `pd:no:{day}:{pid}` — kèm ngày để item backlog render đúng digest + `🌐 Mở web`),
   callback `pd:` duyệt/từ chối rồi render lại digest từ DB (item đã xử lý đổi dấu, mất nút; tin >48h fallback
   gửi tin mới), lỗi Telegram không chặn deliver web; `GET /api/v1/muse/supply-stats?days=14`;
   frontend Short Studio có khối Daily + mục Parked + nút Re-check heat; `expire_at = delivered_at + 12h`.

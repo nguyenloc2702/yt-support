@@ -133,7 +133,9 @@ Env điều khiển: `VIDEO_HEAT_GATE` = `off | shadow | on` (mặc định `sha
   (trước đó 0/1/327 vì thiếu nguồn). 135 proposal `awaiting_owner`: would_be_hot=3, would_be_parked=132.
   Báo cáo: `_muse_run/heat_backfill_2026-12-20_v2.txt` / `.json`. → ngưỡng 55 đạt được, không cần hạ.
 - **Phase 1 (code xong, deploy `mode: shadow`):** `heat_check` bắt buộc trong phiếu chấm
-  (`422 heat_check_required` / `422 heat_check_mismatch`), `not_hot` → phiếu fail; `_settle`
+  (`422 heat_check_required` / `422 heat_check_mismatch`); `not_hot` là khai báo audit **không ép fail**
+  (review chéo 20/12: ép fail thì shadow thành enforce, `parked`/`would_park` gần như không bao giờ xảy ra);
+  cổng chặn nằm ở `_settle`: mode `on` → `parked` khi tier != hot, mode `shadow` → chỉ log `would_park`; `_settle`
   mode `shadow` ghi log `would_park`, mode `on` → `parked` (thả signal về `new`, `park_reason='heat_gate'`);
   `evidence.heat` + `heat_gate` trong payload chấm (cả `/muse-proposals/next` lẫn `/work/next`);
   `POST /api/v1/muse-proposals/{id}/heat-refresh` (admin) tính lại heat, parked + hot → về `awaiting_owner`;

@@ -409,7 +409,7 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 | Hết hạn chưa chốt | **2 tuần** → `expired`, signal thả về `new` |
 | Nhịp đẩy đề xuất | 1 / 20 phút / muse → vượt thì `429 scout_cooldown` |
 | Trục chấm | `hook` · `topicality` · `freshness` · `feasibility` (long: `paradox_hook` · `visualizability` · `data_richness` · `evergreen_appeal`, ngưỡng 9.0) |
-| **Heat check** | **bắt buộc** `heat_check: "hot" \| "not_hot"` khớp `evidence.heat.tier` server tính (hot ≥ 55). Thiếu → `422 heat_check_required`; lệch → `422 heat_check_mismatch`; `"not_hot"` → phiếu `fail` bất kể tổng |
+| **Heat check** | **bắt buộc** `heat_check: "hot" \| "not_hot"` khớp `evidence.heat.tier` server tính (hot ≥ 55). Thiếu → `422 heat_check_required`; lệch → `422 heat_check_mismatch`. `not_hot` không ép fail: cổng ở `_settle` (`on` → `parked`, `shadow` → log `would_park`) |
 | Trạng thái `parked` | đủ 2 phiếu pass nhưng heat không còn `hot` lúc chốt (mode `on`) → `parked`, không tới owner, signal thả về `new` |
 
 > **Bắt buộc đọc `docs/TOPIC_RUBRIC.md` trước khi chấm đề xuất.** Chưa ack
@@ -467,6 +467,7 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 | `422 comment_required` | phiếu chấm đề xuất thiếu comment hoặc quá ngắn | viết ≥ 40 ký tự nêu chứng cứ (mục 5 TOPIC_RUBRIC) |
 | `422 heat_check_required` | phiếu chấm thiếu `heat_check` | gửi `"hot"` nếu `evidence.heat.tier == "hot"`, còn lại `"not_hot"` |
 | `422 heat_check_mismatch` | `heat_check` lệch tier server tính | đọc lại `evidence.heat` (score/tier), gửi lại đúng; không đoán |
+| `409 proposal_not_rejectable` | từ chối proposal ở trạng thái không cho phép | chỉ từ chối được `awaiting_owner` / `under_review` / `proposed` / `parked` |
 | `429 scout_cooldown` | đẩy đề xuất quá sát lần trước | chờ đủ 20 phút, hoặc chuyển sang CHẤM đề xuất người khác |
 | `429 daily_quota_exceeded` | hết quota proposal daily hôm nay | chờ 00:00 ngày kế hoặc chuyển sang chấm đề xuất |
 | `409 daily_round_closed` | đã quá cutoff 17:00 của round hôm nay | nộp lại từ 07:00 ngày kế |

@@ -591,6 +591,38 @@ def ensure_heat_columns(store: Any) -> None:
         store.execute("ALTER TABLE topic_signals ADD COLUMN heat_checked_at REAL")
 
 
+def _saved_heat(row: dict[str, Any], cfg_n: dict[str, Any], t_now: float) -> dict[str, Any] | None:
+    """Đọc heat đã lưu trong row (heat_json + heat_score) → dict hoàn chỉnh hoặc None."""
+    raw_json = row.get("heat_json")
+    if not raw_json:
+        return None
+    try:
+        parsed = json.loads(raw_json)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    try:
+        score = float(row.get("heat_score"))
+    except (TypeError, ValueError):
+        try:
+            score = float(parsed.get("score") or 0.0)
+        except (TypeError, ValueError):
+            score = 0.0
+    parsed["score"] = round(score, 2)
+    parsed["tier"] = heat_tier(
+        score, hot=cfg_n.get("hot_threshold"), warm=cfg_n.get("warm_threshold")
+    )
+    try:
+        checked = float(row.get("heat_checked_at"))
+    except (TypeError, ValueError):
+        checked = float(parsed.get("checked_at") or t_now)
+    parsed.setdefault("checked_at", checked)
+    parsed.setdefault("breakdown", {})
+    parsed.setdefault("sources", [])
+    return parsed
+
+
 def refresh_heat(
     store: Any,
     signal_id: str,
@@ -600,7 +632,12 @@ def refresh_heat(
     fetchers: dict | None = None,
     now: float | None = None,
 ) -> dict[str, Any] | None:
-    """Tính lại (hoặc trả cache còn hạn) heat của signal; lưu vào topic_signals."""
+    """Tính lại (hoặc trả cache còn hạn) heat của signal; lưu vào topic_signals.
+
+    Nếu lần tính mới có lỗi nguồn mạng (HN/Google News) mà đã có heat cũ hợp lệ
+    → giữ heat cũ, KHÔNG ghi đè (tránh một cú blip mạng làm điểm tụt oan 2h và
+    gây 422 heat_check_mismatch / park oan — cross-review 20/12).
+    """
     ensure_heat_columns(store)
     row = store.query_one("SELECT * FROM topic_signals WHERE id=?", (signal_id,))
     if not row:
@@ -616,32 +653,18 @@ def refresh_heat(
         except (TypeError, ValueError):
             checked = -1.0
         if 0 <= (t_now - checked) < ttl:
-            saved: dict[str, Any] | None = None
-            raw_json = row.get("heat_json")
-            if raw_json:
-                try:
-                    parsed = json.loads(raw_json)
-                    if isinstance(parsed, dict):
-                        saved = parsed
-                except (TypeError, ValueError):
-                    saved = None
+            saved = _saved_heat(row, cfg_n, t_now)
             if saved is not None:
-                try:
-                    score = float(row.get("heat_score"))
-                except (TypeError, ValueError):
-                    score = float(saved.get("score") or 0.0)
-                saved["score"] = round(score, 2)
-                saved["tier"] = heat_tier(
-                    score,
-                    hot=cfg_n.get("hot_threshold"),
-                    warm=cfg_n.get("warm_threshold"),
-                )
-                saved.setdefault("checked_at", checked)
-                saved.setdefault("breakdown", {})
-                saved.setdefault("sources", [])
                 return saved
 
     heat = compute_heat(row, cfg=cfg_n, fetchers=fetchers, now=t_now)
+    errors = (heat.get("breakdown") or {}).get("errors") or {}
+    if errors and checked_raw is not None:
+        prev = _saved_heat(row, cfg_n, t_now)
+        if prev is not None:
+            # Giữ điểm cũ; không cập nhật heat_checked_at để lần gọi sau thử lại.
+            prev["stale_due_to_error"] = sorted(errors.keys())
+            return prev
     store.execute(
         "UPDATE topic_signals SET heat_score=?, heat_json=?, heat_checked_at=? WHERE id=?",
         (
