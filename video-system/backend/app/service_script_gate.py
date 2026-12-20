@@ -309,7 +309,8 @@ def submit_script_review(
             approvals += 1
             status = "approved" if approvals >= required else "pending_review"
             conn.execute(
-                "UPDATE shots SET script_status=?, updated_at=? WHERE id=?",
+                "UPDATE shots SET script_status=?, updated_at=?, "
+                "script_claimed_by=NULL, script_claim_lease_until=NULL WHERE id=?",
                 (status, t, shot["id"]),
             )
             new_version = version
@@ -332,7 +333,8 @@ def submit_script_review(
             reject_count += 1
             conn.execute(
                 "UPDATE shots SET script_status='rejected', script_review_round=?, "
-                "script_reject_count=?, updated_at=? WHERE id=?",
+                "script_reject_count=?, updated_at=?, "
+                "script_claimed_by=NULL, script_claim_lease_until=NULL WHERE id=?",
                 (new_version, reject_count, t, shot["id"]),
             )
             status = "rejected"

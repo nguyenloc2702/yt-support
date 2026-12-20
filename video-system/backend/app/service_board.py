@@ -892,6 +892,16 @@ class BoardService:
             return True
         return (shot.get("script_status") or "") == "approved"
 
+    def _script_reviewed_by(
+        self, item_id: str, shot_index: int, round_no: int, caller: str
+    ) -> bool:
+        row = self.store.query_one(
+            "SELECT 1 FROM shot_script_reviews WHERE item_id=? AND shot_index=? "
+            "AND script_round=? AND reviewer=? LIMIT 1",
+            (item_id, shot_index, round_no, caller),
+        )
+        return row is not None
+
     def _reviewed_by(self, item_id: str, shot_index: int, video_hash: str, caller: str) -> bool:
         row = self.store.query_one(
             "SELECT 1 AS ok FROM shot_reviews "
@@ -1105,6 +1115,17 @@ class BoardService:
         skipped_gen = self._skipped_gen_shots(item_id, caller, t_now)
         presence_map = self._presence_map()
 
+        def _add_script_pending(shot: dict) -> None:
+            """Chỉ thêm shot vào script_pending nếu caller CHƯA chấm vòng này.
+
+            Thiếu luật này, sau khi muse chấm shot index nhỏ nhất, board vẫn trả
+            lại đúng shot đó (claim của chính nó) → 409 already_reviewed và muse
+            kẹt không sang được shot kế tiếp (5-reviewer round đứng im).
+            """
+            rnd = int(shot.get("script_review_round") or 1)
+            if not self._script_reviewed_by(item_id, shot["index_num"], rnd, caller):
+                buckets["script_pending"].append(shot)
+
         for s in shots:
             bs = self._board_status(s)
             ready = self._script_ready(s, gate_enabled)
@@ -1125,7 +1146,7 @@ class BoardService:
                     and not ready
                     and (s.get("script_status") or "") != "approved"
                 ):
-                    buckets["script_pending"].append(s)
+                    _add_script_pending(s)
                     continue
                 pstat = (s.get("prompt_status") or "").strip()
                 if pstat == "needs_owner":
@@ -1149,7 +1170,7 @@ class BoardService:
                     buckets["missing_info"].append(s)
                     continue
                 if not ready:
-                    buckets["script_pending"].append(s)
+                    _add_script_pending(s)
                     continue
                 char_state = self._character_state(
                     s, item_id, approved=cast_status, locked=cast_locked)
@@ -1179,7 +1200,7 @@ class BoardService:
                     # Gate bật + script chưa duyệt: không được là việc gen lại.
                     # Thiếu prompt/narration thì vẫn ưu tiên missing_info.
                     if self._has_info(s):
-                        buckets["script_pending"].append(s)
+                        _add_script_pending(s)
                     else:
                         buckets["missing_info"].append(s)
                 elif s["index_num"] in skipped_gen:
@@ -1192,7 +1213,7 @@ class BoardService:
                 if not self._has_info(s):
                     buckets["missing_info"].append(s)
                 elif not ready:
-                    buckets["script_pending"].append(s)
+                    _add_script_pending(s)
                 else:
                     # Cổng NHÂN VẬT đứng TRƯỚC cổng keyframe: không có ảnh nhân
                     # vật đã duyệt thì keyframe vẽ ra sẽ là một khuôn mặt khác.

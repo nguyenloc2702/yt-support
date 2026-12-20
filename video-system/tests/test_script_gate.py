@@ -355,3 +355,19 @@ def test_item_policy_five_reviewers_with_score_and_suggestion(store_fixture):
     assert summ["approvals"] == 5 and summ["approvals_required"] == 5
     assert summ["feedback_required"] is True and summ["gate_closed"] is True
     assert len(summ["reviews"]) == 5
+
+
+def test_review_releases_script_claim_so_next_muse_can_claim(store_fixture):
+    """Sau khi 1 muse chấm xong (approve hoặc reject), claim script của shot phải
+    được nhả để muse kế tiếp nhận được shot đó trong vòng 5 phiếu."""
+    item_id, shot_id = _seed(store_fixture)
+    store_fixture.execute(
+        "UPDATE shots SET script_claimed_by='muse-a', script_claim_lease_until=9999999999.0 "
+        "WHERE id=?", (shot_id,),
+    )
+    gate.submit_script_review(
+        store_fixture, item_id, IDX, "muse-a", {"verdict": "approve"}, True
+    )
+    row = _shot_row(store_fixture, shot_id)
+    assert row.get("script_claimed_by") is None
+    assert row.get("script_claim_lease_until") is None
