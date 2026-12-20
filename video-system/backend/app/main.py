@@ -4082,6 +4082,24 @@ async def post_muse_proposal(request: Request):
         raise ApiError(e.status_code, e.message, e.code)
 
 
+@app.post("/api/v1/owner/request-proposal")
+async def post_owner_request_proposal(request: Request):
+    """Owner trigger 1 đề tài long_video (>15 phút): vào vòng blind review của muse
+    chấm nội dung cực gắt; pass 2/3 → tự duyệt → job kịch bản (needs_research)."""
+    auth.require(request, "admin")
+    caller, _ = auth.identity_for(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        raise ApiError(422, "Invalid JSON payload", "validation_error")
+    if not isinstance(payload, dict):
+        raise ApiError(422, "Body phải là JSON object", "validation_error")
+    try:
+        return await run_in_threadpool(proposals.create_owner_request, payload, caller)
+    except ProposalError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
 @app.get("/api/v1/muse/daily-supply")
 def get_muse_daily_supply(request: Request = None):
     """Brief daily supply cho muse: quota, cutoff, nguồn gợi ý, checklist evidence."""

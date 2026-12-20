@@ -1017,3 +1017,88 @@ def test_signal_titles_prefer_original_title_for_heat_queries(monkeypatch):
     monkeypatch.setattr(heat, "_http_get_json", fake_hn)
     assert heat.fetch_hn_points(sig, timeout_sec=1.0) == 420
     assert hn_queries and "hdmi" in hn_queries[0].lower()
+
+
+def test_owner_request_validation_and_auto_approve_to_script_job(tmp_path, monkeypatch):
+    """Owner trigger: bắt buộc >15 phút; vẫn qua blind review 2/3 pass; bỏ qua
+    heat gate (mode on, heat cold) → tự duyệt needs_script + tạo script job;
+    trượt chấm thì rejected, không tạo job."""
+    monkeypatch.setenv("VIDEO_HEAT_GATE", "on")
+    st = SQLiteStore(tmp_path / "owner_req.db")
+    sf.ensure(st)
+    _install_fake_heat(monkeypatch, {"score": 10.0})
+    psvc = prop_mod.ProposalService(st)
+    base = {
+        "title": "Owner request topic",
+        "hook": "A $1.25 trillion company whose CEO owns zero shares.",
+        "mode": "long_video", "lang": "en",
+        "paradox": "Ownership is not control",
+        "key_numbers": ["$1.25T valuation", "0 shares for the CEO"],
+        "visual_scenes": ["Board room", "Cap table"],
+        "angle": "3d_exploded five acts",
+        "source_url": "https://example.test/owner-src",
+        "source_note": "Hints: 0:26 fired; 1:02 770 staff letter",
+        "style_profile": "3d_exploded",
+    }
+    with pytest.raises(ProposalError) as e900:
+        psvc.create_owner_request({**base, "target_seconds": 900})
+    assert (e900.value.status_code, e900.value.code) == (422, "validation_error")
+    with pytest.raises(ProposalError):
+        psvc.create_owner_request({**base, "target_seconds": 1080, "mode": "news"})
+
+    out = psvc.create_owner_request({**base, "target_seconds": 1080}, caller="owner")
+    p = out["proposal"]
+    assert p["origin"] == "owner_request" and p["priority"] == 1 and p["status"] == "proposed"
+    assert p["target_seconds"] == 1080.0
+    pid = p["id"]
+
+    o1 = psvc.submit_proposal_review("muse-02", pid, _DIMS_PASS, _COMMENT, heat_check="not_hot")
+    assert o1["status"] == "under_review"
+    o2 = psvc.submit_proposal_review("muse-03", pid, _DIMS_PASS, _COMMENT, heat_check="not_hot")
+    assert o2["status"] == "needs_script"
+    assert o2["origin"] == "owner_request"
+    job = o2.get("script_factory_job")
+    assert job and job["stage"] == "needs_research"
+    row = st.query_one(
+        "SELECT stage, target_seconds FROM script_factory_jobs WHERE proposal_id=?", (pid,)
+    )
+    assert row["stage"] == "needs_research" and row["target_seconds"] == 1080.0
+
+    # Chấm trượt (dù owner trigger) → rejected, không tạo job.
+    out2 = psvc.create_owner_request(
+        {**base, "title": "Owner request topic fail",
+         "source_url": "https://example.test/owner-src-2", "target_seconds": 1080},
+        caller="owner",
+    )
+    pid2 = out2["proposal"]["id"]
+    low = {"paradox_hook": 2.0, "visualizability": 1.5, "data_richness": 1.0, "evergreen_appeal": 1.0}
+    psvc.submit_proposal_review("muse-02", pid2, low, _COMMENT, heat_check="not_hot")
+    o3 = psvc.submit_proposal_review("muse-03", pid2, low, _COMMENT, heat_check="not_hot")
+    assert o3["status"] == "rejected"
+    assert st.query_one(
+        "SELECT 1 AS x FROM script_factory_jobs WHERE proposal_id=?", (pid2,)
+    ) is None
+
+
+def test_owner_request_route_validation_and_create(client, admin, store_fixture):
+    suffix = f"owner-route-{time.time_ns()}"
+    body = {
+        "title": f"Owner route topic {suffix}",
+        "hook": "A paradox hook that stands on its own in one sentence.",
+        "mode": "long_video", "lang": "en", "target_seconds": 900,
+        "paradox": "Ownership is not control",
+        "key_numbers": ["$1.25T", "0 shares"],
+        "visual_scenes": ["Board room", "Cap table"],
+        "source_url": f"https://example.test/{suffix}",
+        "style_profile": "3d_exploded",
+    }
+    r = client.post("/api/v1/owner/request-proposal", headers=admin, json=body)
+    assert r.status_code == 422, r.text
+    body["target_seconds"] = 1080
+    r2 = client.post("/api/v1/owner/request-proposal", headers=admin, json=body)
+    assert r2.status_code == 200, r2.text
+    j = r2.json()
+    assert j["proposal"]["origin"] == "owner_request"
+    assert j["proposal"]["target_seconds"] == 1080.0
+    # Dọn để không ảnh hưởng các test khác dùng chung store toàn cục.
+    store_fixture.execute("UPDATE muse_proposals SET status='rejected' WHERE id=?", (j["proposal"]["id"],))

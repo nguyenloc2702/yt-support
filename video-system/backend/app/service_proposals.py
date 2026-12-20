@@ -458,7 +458,9 @@ class ProposalService:
 
     # -- create + dedupe ---------------------------------------------------------
 
-    def create_proposal(self, caller: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def create_proposal(
+        self, caller: str, payload: dict[str, Any], *, skip_cooldown: bool = False
+    ) -> dict[str, Any]:
         """Muse đẩy đề xuất. Trùng ý (title chuẩn hóa hoặc source_url) trong 72h
         → gộp: signals +1 trên proposal cũ, trả deduped=true — cho thấy nhiều
         muse cùng nghĩ một ý thay vì tạo trùng.
@@ -666,7 +668,7 @@ class ProposalService:
         # luật này thì một muse đẩy 12 đề xuất/15 phút trong khi khâu chấm không
         # theo kịp, và kho chỉ to ra.
         cd = scout_cooldown_sec()
-        if cd > 0:
+        if cd > 0 and not skip_cooldown:
             last = self.store.query_one(
                 "SELECT created_at FROM muse_proposals WHERE proposer=? "
                 "ORDER BY created_at DESC LIMIT 1",
@@ -1033,8 +1035,14 @@ class ProposalService:
         avg = round(sum(r["score"] for r in reviews) / n, 2) if n else None
         heat_mode = self._heat_mode()
         heat: dict[str, Any] | None = None
+        is_owner_request = (row.get("origin") or "") == "owner_request"
         if passes >= pass_req:
-            if heat_mode == "off":
+            if is_owner_request:
+                # Owner đã trigger trực tiếp đề tài này: bỏ qua heat gate (không
+                # cần bằng chứng nhu cầu), nhưng VẪN phải qua cổng chấm nội dung
+                # 2/3 phiếu pass + sàn hook + sàn thời lượng như mọi proposal.
+                new_status = "awaiting_owner"
+            elif heat_mode == "off":
                 new_status = "awaiting_owner"
             else:
                 # Server tự tính lại heat (cache TTL 2h) — không tin phiếu.
@@ -1090,6 +1098,10 @@ class ProposalService:
                         (t, proposal_id),
                     )
             if new_status == "awaiting_owner":
+                if is_owner_request:
+                    # Owner request pass cổng chấm → tự duyệt luôn: needs_script
+                    # + tạo script_factory job (needs_research) để muse viết kịch bản.
+                    return self.approve_proposal(proposal_id, priority=1)
                 self._notify_owner(proposal_id)
         else:
             with self.store.transaction() as conn:
@@ -1142,6 +1154,52 @@ class ProposalService:
         return {"proposal": self.get_proposal(proposal_id), "heat": heat, "promoted": promoted}
 
     # -- owner decisions -----------------------------------------------------------
+
+    def create_owner_request(self, payload: dict[str, Any], caller: str = "owner") -> dict[str, Any]:
+        """Owner trigger trực tiếp 1 đề tài long_video (>15 phút).
+
+        Tạo proposal `origin='owner_request'`, priority 1, không tiêu quota daily,
+        không gắn signal/evidence. Proposal vẫn vào vòng blind review 3 muse chấm
+        nội dung cực gắt (2/3 phiếu pass, tổng ≥9.0, sàn hook 2.9, comment ≥40);
+        pass xong `_settle` bỏ qua heat gate và TỰ DUYỆT → needs_script + job
+        script_factory (needs_research). Trượt chấm → rejected như bình thường.
+        """
+        if not isinstance(payload, dict):
+            raise ProposalError(422, "Payload phải là object JSON.", "validation_error")
+        mode = str(payload.get("mode") or "long_video").strip()
+        if mode != "long_video":
+            raise ProposalError(
+                422, "Owner request chỉ hỗ trợ mode='long_video'.", "validation_error"
+            )
+        try:
+            target = float(payload.get("target_seconds") or 0)
+        except (TypeError, ValueError):
+            raise ProposalError(422, "target_seconds phải là số.", "validation_error")
+        if target <= 900.0:
+            raise ProposalError(
+                422,
+                "Owner request phải dài HƠN 15 phút: target_seconds > 900 "
+                "(đề xuất 1080 = 18 phút).",
+                "validation_error",
+            )
+        clean = dict(payload)
+        clean["mode"] = "long_video"
+        clean["target_seconds"] = target
+        clean.setdefault("style_profile", "3d_exploded")
+        clean.pop("evidence", None)
+        clean.pop("signal_id", None)
+        res = self.create_proposal(caller, clean, skip_cooldown=True)
+        pid = res["proposal"]["id"]
+        if not res.get("deduped"):
+            self.store.execute(
+                "UPDATE muse_proposals SET origin='owner_request', priority=1, updated_at=? "
+                "WHERE id=?",
+                (now(), pid),
+            )
+        return {
+            "deduped": bool(res.get("deduped")),
+            "proposal": self.get_proposal(pid, privileged=True),
+        }
 
     def approve_proposal(self, proposal_id: str, priority: int | None = None) -> dict[str, Any]:
         """Owner duyệt: awaiting_owner → needs_script (hàng chờ ưu tiên gen kịch bản)."""
