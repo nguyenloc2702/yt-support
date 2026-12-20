@@ -271,3 +271,16 @@ Hai reviewer độc lập (Hy4 Flash) đọc plan + diff, chạy test; phát hi�
 **Kiểm chứng:** `ruff check backend tests tools` pass; suite tracked `1289 passed, 90 skipped` (24 fail còn lại thuộc 4 file test **untracked** của nhánh WIP khác — thiếu `active_capability_cooldown`, `detect_weak_motion_phrases`, hero-assets route — không nằm trong repo/CI).
 
 **Tồn đọng nhỏ (không chặn deploy):** `build_callout_spec` cố ý giữ cửa sổ 20–85% cho job cũ (strict đã ép ở script gate + prompt draft); P1-1 hook 3 dòng mới ở docs, chưa có lint tự động trong script factory; chưa có integration test assembler Phase B đầy đủ với ffmpeg (đã có unit test + smoke file ISS v9 thật); `next_anchors` ưu tiên fail/hard_fail ở chu kỳ refresh, lần chấm đầu vẫn theo thứ tự `n`.
+
+## 11. Rà soát job 21/12 + tự chuyển quota khi hết hạn mức
+
+**Rà soát `itm_58229e3a2151` (tool `video-system/tools/audit_regen_job.py`, backup DB `_backup/video_system_pre_audit_20261221_0215.sqlite3`):**
+- 4 keyframe `pending_review` không có task cổng mù cho bytes hiện tại (shot 3, 7, 8, 9) → `rejected`, gen lại.
+- 8 clip đỏ thiếu `shot_reviews` fail brief đúng `video_hash` → tạo brief từ task cổng mù (mở khoá `addresses_review_id`).
+- 5 clip đã pass nhưng có phiếu hard_fail STATIC/KEN BURNS (shot 2, 4, 5, 6, 11) → hạ failed + đỏ, gen lại.
+- 1 keyframe đã pass nhưng có phiếu hard_fail MUST_NOT_SHOW (shot 27) → failed + rejected, vẽ lại.
+- Kết quả: keyframe 20 approved / 16 rejected; clip 1 passed / 13 failed; 13 shot đỏ có brief; 0 shot kẹt pending_review.
+
+**Fix gốc:** `service_blind_gate._reject_clip` tự ghi `shot_reviews` fail brief (idempotent) khi clip fail — trước đây chỉ set `board_status='red'` nên upload lại luôn 422 `brief_required`/`stale_brief` (muse-50 kẹt). Test `tests/test_red_regen_brief.py`.
+
+**Quota failover (`clip_gen` cooldown):** khi muse hết budget video / kẹt vùng / claim→nhả liên tục không upload → server đặt cooldown `muse_capability_cooldowns` (budget 6h, region 24h, release_streak 6h); `work/next` không giao clip cho muse đó nữa (vẫn giao keyframe/prompt/script/review) → clip tự chuyển sang muse khác còn quota; trả `clip_gen_cooldown` + `retry_after_sec: 300`; upload clip mới tự gỡ; manager gỡ tay `DELETE /api/v1/muse/{muse}/cooldowns?capability=clip_gen`. Nguồn kích hoạt: comment, `DELETE gen-claim?reason=...`, heartbeat region_blocked. Test `tests/test_clip_gen_cooldown.py` (4 pass).
