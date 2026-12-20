@@ -634,6 +634,36 @@ def submit_research(store: Store, job_id: str, caller: str, body: dict[str, Any]
     return get_job(store, job_id)
 
 
+def _script_quality_errors(shots: list[dict[str, Any]], target_sec: float) -> list[str]:
+    """Kiểm tra chất lượng tối thiểu cho kịch bản dài (> 15 phút = 900s).
+
+    Chống script rỗng / lặp nội dung / tổng thời lượng không đủ target:
+      - narration >= target_sec * 1.8 từ (~108 wpm tối thiểu)
+      - tổng duration_sec các shot >= 95% target_sec
+      - >= 80% số shot có narration riêng (không copy-paste)
+    Kịch bản <= 900s giữ luật cũ (không áp hàm này).
+    """
+    errs: list[str] = []
+    if target_sec <= 900.0:
+        return errs
+    narrs = [str(s.get("narration") or "").strip() for s in shots if isinstance(s, dict)]
+    words = sum(len(n.split()) for n in narrs)
+    min_words = int(target_sec * 1.8)
+    if words < min_words:
+        errs.append(
+            f"narration {words} từ < tối thiểu {min_words} từ cho {target_sec:.0f}s (~108 wpm)"
+        )
+    total_dur = sum(float(s.get("duration_sec") or 12.0) for s in shots if isinstance(s, dict))
+    if total_dur < target_sec * 0.95:
+        errs.append(
+            f"tổng duration_sec các shot {total_dur:.0f}s < 95% target {target_sec:.0f}s"
+        )
+    uniq = {" ".join(n.lower().split()) for n in narrs if n}
+    if narrs and len(uniq) < max(1, int(len(narrs) * 0.8)):
+        errs.append(f"narration lặp: chỉ {len(uniq)}/{len(narrs)} shot có nội dung riêng")
+    return errs
+
+
 def submit_script(store: Store, job_id: str, caller: str, body: dict[str, Any]) -> dict[str, Any]:
     ensure(store)
     row = store.query_one("SELECT * FROM script_factory_jobs WHERE id=?", (job_id,))
@@ -706,6 +736,16 @@ def submit_script(store: Store, job_id: str, caller: str, body: dict[str, Any]) 
             "callout_spec": cspec,
         })
 
+    target_sec = float(row.get("target_seconds") or 720.0)
+    q_errs = _script_quality_errors(clean_shots, target_sec)
+    if q_errs:
+        raise ScriptFactoryError(
+            422,
+            "Kịch bản chưa đạt chuẩn video dài >15 phút: " + "; ".join(q_errs)
+            + ". Viết lại đủ nội dung: mỗi shot narration riêng, tổng thời lượng >= target.",
+            "script_quality_unmet",
+        )
+
     script_obj = {
         "title": title,
         "hook_4_sentences": hook_list[:6],
@@ -759,6 +799,20 @@ def submit_critique(
 
     min_ret = int((load_config().get("buffer") or {}).get("min_retention_score", 90))
     if verdict == "approve":
+        # Chặn critic approve kịch bản dài mà thiếu nội dung / lặp / không đủ giờ.
+        try:
+            stored_script = json.loads(row.get("script_json") or "{}")
+        except (TypeError, ValueError):
+            stored_script = {}
+        q_errs = _script_quality_errors(
+            stored_script.get("shots") or [], float(row.get("target_seconds") or 720.0)
+        )
+        if q_errs:
+            raise ScriptFactoryError(
+                422,
+                "Không thể approve — kịch bản chưa đạt chuẩn >15 phút: " + "; ".join(q_errs),
+                "script_quality_unmet",
+            )
         if not fact_ok or ret_score < min_ret or len(blocking) > 0:
             raise ScriptFactoryError(
                 422,

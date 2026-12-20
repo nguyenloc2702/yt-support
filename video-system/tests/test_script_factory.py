@@ -226,3 +226,56 @@ def test_youtube_atom_outlier_scoring_ranks_top_outlier(store):
     assert m["outlier_ratio"] >= 7.0
     t = sf.next_factory_task(store, "muse-outlier")
     assert t["script_factory"]["signal"]["title"] == "Why Concrete Dam Exploded"
+
+
+def test_long_script_quality_gate_blocks_degenerate_and_allows_full_script(store):
+    """Kịch bản >15 phút (target > 900s) phải đủ nội dung: không lặp, đủ từ, đủ giờ.
+    Script rỗng/lặp như mẫu 6 shot bị 422 script_quality_unmet; critic cũng không
+    thể approve script chưa đạt."""
+    psvc = prop_mod.ProposalService(store)
+    created = psvc.create_proposal("muse-01", {
+        "title": "Long script gate topic",
+        "hook": "A paradox hook written for the long script quality gate test.",
+        "mode": "long_video", "style_profile": "3d_exploded", "target_seconds": 1080,
+        "paradox": "Ownership is not control",
+        "key_numbers": ["420 tonnes", "$843 million"],
+        "visual_scenes": ["Board room", "Cap table"],
+    })
+    pid = created["proposal"]["id"]
+    job = sf.create_job_from_proposal(store, pid, actor="owner")
+    sf.submit_research(store, job["id"], "muse-02", {
+        "fact_ledger": _sample_ledger(), "references": _sample_refs(),
+    })
+    base = {
+        "hook_4_sentences": ["One.", "Two is longer.", "Three is longer still.", "Four is the longest sentence here."],
+        "era_anchor": "2023-2026", "cast_archetypes": ["founder", "board", "investor"],
+        "chapters": [
+            {"title": f"Chapter {i}", "text": f"Chapter {i} body", "palette": "navy", "lighting_mood": "cold"}
+            for i in range(1, 5)
+        ],
+    }
+    short_shots = [
+        {"index": i, "shot_type": "scene", "duration_sec": 30,
+         "narration": "ISS total pressurized mass is 420 tonnes and the deorbit contract is $843 million."}
+        for i in range(1, 7)
+    ]
+    with pytest.raises(sf.ScriptFactoryError) as err:
+        sf.submit_script(store, job["id"], "muse-03", {**base, "shots": short_shots})
+    assert err.value.code == "script_quality_unmet"
+    assert "tối thiểu" in err.value.message
+
+    long_shots = []
+    for i in range(1, 19):
+        filler = " ".join(f"beat{i}word{j}" for j in range(1, 115))
+        long_shots.append({
+            "index": i, "shot_type": "scene", "duration_sec": 60,
+            "narration": f"Shot {i}: 420 tonnes of station hardware; {filler}",
+        })
+    out = sf.submit_script(store, job["id"], "muse-03", {**base, "shots": long_shots})
+    assert out["stage"] == "needs_critique"
+
+    crit = sf.submit_critique(store, job["id"], "muse-04", {
+        "verdict": "approve", "fact_check_passed": True, "retention_score": 92,
+        "blocking_issues": [], "fix_instructions": "",
+    }, auto_promote=False)
+    assert crit["stage"] == "ready_for_production"
