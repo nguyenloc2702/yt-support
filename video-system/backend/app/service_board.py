@@ -1116,6 +1116,17 @@ class BoardService:
             if pipeline_version >= 2:
                 if bs == "green":
                     continue
+                # Chính sách "N reviewer chấm điểm + góp ý nội dung" (script_feedback_required):
+                # ưu tiên script_pending TRƯỚC prompt_review để các muse chấm/góp ý
+                # kịch bản ngay, không phải đợi duyệt xong toàn bộ prompt.
+                if (
+                    gate_enabled
+                    and int(item.get("script_feedback_required") or 0)
+                    and not ready
+                    and (s.get("script_status") or "") != "approved"
+                ):
+                    buckets["script_pending"].append(s)
+                    continue
                 pstat = (s.get("prompt_status") or "").strip()
                 if pstat == "needs_owner":
                     continue
@@ -1278,6 +1289,11 @@ class BoardService:
                 "missing_info",
             )
         )
+        if pipeline_version >= 2 and int(item.get("script_feedback_required") or 0):
+            # Vòng chấm/góp ý nội dung là ưu tiên số 1 của job này.
+            reason_order = ("script_pending",) + tuple(
+                r for r in reason_order if r != "script_pending"
+            )
         for reason in reason_order:
             if not buckets[reason]:
                 continue
