@@ -15,6 +15,7 @@ from . import service_cast as cast
 from . import service_blind_gate as blind_gate
 from . import service_keyframe as keyframe_gate
 from . import service_prompt_authoring as prompt_authoring
+from . import service_muse_presence as presence
 from . import service_script_claim as script_claim
 from .store import Store
 
@@ -1063,6 +1064,10 @@ class BoardService:
         if frozen:
             return {"shot": None, "reason": "system_frozen",
                     "frozen_reason": frozen, "retry_after_sec": 300}
+        # Hết budget video / kẹt vùng / nhả việc liên tục: muse này vẫn nhận
+        # keyframe/prompt/script/review nhưng KHÔNG nhận clip nữa — clip tự
+        # chuyển sang muse khác còn quota.
+        clip_cd = presence.active_capability_cooldown(self.store, caller)
         self.sweep_expired_claims(item_id)
         shots = self.store.query(
             "SELECT * FROM shots WHERE item_id=? AND status != 'superseded' ORDER BY index_num ASC",
@@ -1363,6 +1368,8 @@ class BoardService:
         for reason in reason_order:
             if not buckets[reason]:
                 continue
+            if clip_cd and reason in {"feedback_regen", "red_regen", "red_unclaimed", "empty_ready"}:
+                continue
             if reason in {"feedback_regen", "prompt_review", "needs_prompt_revision",
                           "needs_prompt_draft", "red_regen", "red_unclaimed",
                           "empty_ready", "waiting_review",
@@ -1479,7 +1486,11 @@ class BoardService:
                 ),
                 "reason": reason,
             }
-        return {"shot": None, "reason": "no_work"}
+        out_no: dict[str, Any] = {"shot": None, "reason": "no_work"}
+        if clip_cd:
+            out_no["clip_gen_cooldown"] = clip_cd
+            out_no["retry_after_sec"] = presence.CLIP_GEN_RETRY_AFTER_SEC
+        return out_no
 
     def agent_inbox(self, caller: str, privileged: bool = False) -> dict[str, Any]:
         """Inbox for caller (C-3): splits red_regen_shots (mine) and red_unclaimed (open).
@@ -1813,8 +1824,14 @@ class BoardService:
             "claim_lease_sec": gen_claim_lease_sec(),
         }
 
-    def release_gen_claim(self, item_id: str, shot_index: int, caller: str) -> dict[str, Any]:
-        """Nhả chỗ sớm (muse bỏ việc). Nếu là shot đỏ do chủ cũ nhả, tự mở cho muse khác."""
+    def release_gen_claim(
+        self, item_id: str, shot_index: int, caller: str, reason: str | None = None
+    ) -> dict[str, Any]:
+        """Nhả chỗ sớm (muse bỏ việc). Nếu là shot đỏ do chủ cũ nhả, tự mở cho muse khác.
+
+        `reason` (budget/region) hoặc chuỗi claim→nhả liên tục không upload sẽ
+        đặt cooldown `clip_gen` cho caller để clip chuyển sang muse khác.
+        """
         t = now()
         shot = self.store.query_one(
             "SELECT id, board_status, uploaded_by, declared_generator, claimed_by "
@@ -1845,11 +1862,20 @@ class BoardService:
                 )
             except Exception:  # noqa: BLE001
                 pass
+        cd = None
+        if released:
+            try:
+                cd = presence.note_clip_release(self.store, caller, reason)
+            except Exception:  # noqa: BLE001 — cooldown không được làm hỏng nhả việc
+                cd = None
+        if cd is None:
+            cd = presence.active_capability_cooldown(self.store, caller)
         return {
             "released": bool(released),
             "shot_index": shot_index,
             "red_opened": red_opened,
             "skip_until": skip_until,
+            "clip_gen_cooldown": cd,
         }
 
     def preflight_upload(
@@ -1968,6 +1994,11 @@ class BoardService:
                 )
             except Exception:  # noqa: BLE001
                 pass
+        # Nộp được clip = đã có quota trở lại → gỡ cooldown clip_gen.
+        try:
+            presence.clear_capability_cooldown(self.store, caller, presence.CAPABILITY_CLIP_GEN)
+        except Exception:  # noqa: BLE001
+            pass
         return self.get_shot(item_id, shot_index, caller=caller)
 
     def preflight_upload_covered(self, item_id: str, covered_indexes: list[int], caller: str) -> None:
@@ -2277,10 +2308,18 @@ class BoardService:
                 ),
             )
         row = self.store.query_one("SELECT * FROM shot_comments WHERE id=?", (cmt_id,))
-        return {
+        cd = None
+        try:
+            cd = presence.note_clip_gen_issue(self.store, caller, text)
+        except Exception:  # noqa: BLE001
+            cd = None
+        out = {
             "comment": self._parse_comment(row),
             "shot": self.get_shot(item_id, shot_index, caller=caller),
         }
+        if cd:
+            out["clip_gen_cooldown"] = cd
+        return out
 
     def list_comments(
         self,

@@ -82,6 +82,7 @@ def next_work(
     """
     candidates = _candidate_item_ids(store, item_ids)[:MAX_PROBE]
     probed = 0
+    cooldown_info: dict | None = None
     for item_id in candidates:
         probed += 1
         try:
@@ -108,11 +109,19 @@ def next_work(
                 "claim_lease_until": None,
                 "candidates": probed,
             }
+        if result.get("clip_gen_cooldown") and cooldown_info is None:
+            cooldown_info = {
+                "clip_gen_cooldown": result["clip_gen_cooldown"],
+                "retry_after_sec": result.get("retry_after_sec") or 300,
+            }
         # "no_work" / "no_review_work" — keep looking.
-    return {
+    out = {
         "shot": None,
         "reason": "no_work",
         "item_id": None,
         "claim_lease_until": None,
         "candidates": probed,
     }
+    if cooldown_info:
+        out.update(cooldown_info)
+    return out

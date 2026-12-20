@@ -16,12 +16,52 @@ Nguyên tắc dữ liệu:
 from __future__ import annotations
 
 import os
+import re
+import time
 from typing import Any
 
 from .store import now
 
 STATES = ("idle", "working", "blocked")
 DEFAULT_STALE_SEC = 300
+
+# -- Capability cooldown (hết hạn mức / kẹt vùng / nhả việc liên tục) ---------
+# Khi một muse hết budget video (403 video_daily_budget_exhausted), bị chặn
+# vùng, hoặc claim→nhả liên tục không upload, server đánh dấu cooldown cho
+# `clip_gen` của muse đó. Dispatch vẫn giao keyframe/prompt/script/review cho
+# nó nhưng KHÔNG giao clip nữa — clip tự chuyển sang muse khác còn quota.
+CAPABILITY_CLIP_GEN = "clip_gen"
+COOLDOWN_REASONS = ("budget_exhausted", "region_blocked", "release_streak")
+BUDGET_COOLDOWN_SEC = 6 * 3600
+REGION_COOLDOWN_SEC = 24 * 3600
+RELEASE_STREAK_COOLDOWN_SEC = 6 * 3600
+RELEASE_STREAK_THRESHOLD = 3
+CLIP_GEN_RETRY_AFTER_SEC = 300
+
+_COOLDOWN_DDL = """
+CREATE TABLE IF NOT EXISTS muse_capability_cooldowns (
+  identity TEXT NOT NULL,
+  capability TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  cooldown_until REAL NOT NULL,
+  updated_at REAL,
+  PRIMARY KEY (identity, capability)
+)
+"""
+
+# Lưu ý: heartbeat có nhắc "video budget exhausted" (daemon lặp lại mỗi vòng)
+# KHÔNG được tự đặt lại cooldown — xem test_noextend. Chỉ comment, release
+# reason và region_blocked mới kích hoạt.
+_BUDGET_RE = re.compile(
+    r"(video_daily_budget_exhausted|budget[^.\n]{0,60}(exhaust|ran out|used up|hit)"
+    r"|hết hạn mức|het han muc|quota[^.\n]{0,40}(exhaust|hết|het))",
+    re.IGNORECASE,
+)
+_REGION_RE = re.compile(
+    r"(blocked in (the )?account region|region[_\s-]?blocked|account region"
+    r"|không khả dụng ở khu vực|khong kha dung o khu vuc)",
+    re.IGNORECASE,
+)
 
 # Free text từ agent hiển thị trên dashboard 50 dòng — cắt để một note dài
 # không phình bảng / phá layout.
@@ -112,6 +152,13 @@ def heartbeat(store, identity: str, body: dict) -> dict:
         _UPSERT_SQL,
         (identity, state, item_id, shot_index, note, last_seen),
     )
+    # Bị chặn vùng: đặt cooldown 24h (nếu chưa có). KHÔNG đặt/giãn theo note
+    # "budget exhausted" lặp lại từ daemon — tránh tự khoá vĩnh viễn.
+    if note and _REGION_RE.search(note):
+        if active_capability_cooldown(store, identity) is None:
+            set_capability_cooldown(
+                store, identity, CAPABILITY_CLIP_GEN, "region_blocked", REGION_COOLDOWN_SEC
+            )
     return {
         "identity": identity,
         "state": state,
@@ -119,7 +166,125 @@ def heartbeat(store, identity: str, body: dict) -> dict:
         "shot_index": shot_index,
         "note": note,
         "last_seen": last_seen,
+        "clip_gen_cooldown": active_capability_cooldown(store, identity),
     }
+
+
+# -- Capability cooldown helpers ---------------------------------------------
+
+def _ensure_cooldown_table(store) -> None:
+    try:
+        store.execute(_COOLDOWN_DDL)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _cooldown_payload(row: dict[str, Any] | None, now_ts: float | None = None) -> dict[str, Any] | None:
+    if not row:
+        return None
+    t = time.time() if now_ts is None else float(now_ts)
+    try:
+        until = float(row.get("cooldown_until") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if until <= t:
+        return None
+    return {
+        "identity": row.get("identity"),
+        "capability": row.get("capability"),
+        "reason": row.get("reason"),
+        "cooldown_until": until,
+        "remaining_sec": round(until - t, 1),
+        "retry_after_sec": CLIP_GEN_RETRY_AFTER_SEC,
+    }
+
+
+def set_capability_cooldown(
+    store, identity: str, capability: str, reason: str, duration_sec: float
+) -> dict[str, Any]:
+    """Đặt (hoặc thay) cooldown cho capability của một muse. Luôn ghi đè hạn mới."""
+    _ensure_cooldown_table(store)
+    t = time.time()
+    until = t + max(1.0, float(duration_sec))
+    store.execute(
+        "INSERT INTO muse_capability_cooldowns "
+        "(identity, capability, reason, cooldown_until, updated_at) VALUES (?,?,?,?,?) "
+        "ON CONFLICT(identity, capability) DO UPDATE SET reason=excluded.reason, "
+        "cooldown_until=excluded.cooldown_until, updated_at=excluded.updated_at",
+        (identity, capability, reason, until, t),
+    )
+    return {
+        "identity": identity,
+        "capability": capability,
+        "reason": reason,
+        "cooldown_until": until,
+        "remaining_sec": round(until - t, 1),
+        "retry_after_sec": CLIP_GEN_RETRY_AFTER_SEC,
+    }
+
+
+def clear_capability_cooldown(store, identity: str, capability: str = CAPABILITY_CLIP_GEN) -> bool:
+    _ensure_cooldown_table(store)
+    try:
+        return store.execute(
+            "DELETE FROM muse_capability_cooldowns WHERE identity=? AND capability=?",
+            (identity, capability),
+        ) > 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def active_capability_cooldown(
+    store, identity: str, capability: str = CAPABILITY_CLIP_GEN
+) -> dict[str, Any] | None:
+    try:
+        _ensure_cooldown_table(store)
+        row = store.query_one(
+            "SELECT * FROM muse_capability_cooldowns WHERE identity=? AND capability=?",
+            (identity, capability),
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    return _cooldown_payload(dict(row) if row else None)
+
+
+def cooldown_reason_for_text(text: Any) -> str | None:
+    raw = str(text or "")
+    if _BUDGET_RE.search(raw):
+        return "budget_exhausted"
+    if _REGION_RE.search(raw):
+        return "region_blocked"
+    return None
+
+
+def note_clip_gen_issue(store, identity: str, text: Any) -> dict[str, Any] | None:
+    """Muse báo hết budget / kẹt vùng qua comment hoặc release reason → cooldown."""
+    reason = cooldown_reason_for_text(text)
+    if not reason:
+        return None
+    duration = REGION_COOLDOWN_SEC if reason == "region_blocked" else BUDGET_COOLDOWN_SEC
+    return set_capability_cooldown(store, identity, CAPABILITY_CLIP_GEN, reason, duration)
+
+
+def note_clip_release(store, identity: str, reason_text: Any = None) -> dict[str, Any] | None:
+    """Sau khi muse nhả claim gen: budget/region reason → cooldown ngay; còn lại
+    đếm số shot đang bị skip (claim→nhả liên tục không upload) → release_streak."""
+    explicit = note_clip_gen_issue(store, identity, reason_text)
+    if explicit:
+        return explicit
+    try:
+        row = store.query_one(
+            "SELECT COUNT(*) AS n FROM shot_gen_skips WHERE caller=? AND skip_until > ?",
+            (identity, time.time()),
+        ) or {}
+        n = int(row.get("n") or 0)
+    except Exception:  # noqa: BLE001
+        n = 0
+    if n >= RELEASE_STREAK_THRESHOLD:
+        return set_capability_cooldown(
+            store, identity, CAPABILITY_CLIP_GEN, "release_streak", RELEASE_STREAK_COOLDOWN_SEC
+        )
+    return None
 
 
 def _resolve_stale_sec(stale_sec: int | None) -> int:
@@ -163,6 +328,18 @@ def live_muses(store, stale_sec: int | None = None,
     if now_ts is None:
         now_ts = now()
 
+    try:
+        _ensure_cooldown_table(store)
+        cooldown_rows = {
+            str(r["identity"]): dict(r)
+            for r in store.query(
+                "SELECT * FROM muse_capability_cooldowns WHERE capability=?",
+                (CAPABILITY_CLIP_GEN,),
+            )
+        }
+    except Exception:  # noqa: BLE001
+        cooldown_rows = {}
+
     muses: list[dict[str, Any]] = []
     for row in store.query(_LIVE_SQL):
         last_seen = row["last_seen"]
@@ -186,6 +363,9 @@ def live_muses(store, stale_sec: int | None = None,
             "age_sec": age_sec,
             "is_stale": is_stale,
             "last_login_at": row["last_login_at"],
+            "clip_gen_cooldown": _cooldown_payload(
+                cooldown_rows.get(str(row["name"])), now_ts
+            ),
         })
 
     muses.sort(key=_sort_key)

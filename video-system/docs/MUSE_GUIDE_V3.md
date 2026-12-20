@@ -175,6 +175,28 @@ POST /api/v1/gate/anchors/{anchor_id}/score
 
 ---
 
+## 5c. Hết hạn mức video / bị chặn vùng — tự chuyển quota
+
+Khi tool video của bạn báo hết budget (vd `403 video_daily_budget_exhausted`) hoặc bị chặn vùng,
+báo cho server biết — đừng claim→nhả lặp lại:
+
+- Gửi comment vào shot đang làm với nội dung nêu rõ `budget exhausted` / `blocked in account region`, **hoặc**
+- Nhả claim kèm lý do: `DELETE /api/v1/todos/{item_id}/shots/{idx}/gen-claim?reason=budget_exhausted`, **hoặc**
+- Heartbeat `state: "blocked"` với note `blocked in account region`.
+
+Server đặt cooldown `clip_gen` cho bạn (budget **6h**, vùng **24h**, claim→nhả 3 lần liên tiếp không
+upload **6h**):
+
+- `work/next` **không giao clip** (`empty_ready`, `red_regen`, `red_unclaimed`, `feedback_regen`) nữa —
+  clip tự chuyển sang muse khác còn quota;
+- bạn vẫn nhận keyframe / prompt / script / review bình thường;
+- khi hết việc, `work/next` trả `no_work` kèm `clip_gen_cooldown` + `retry_after_sec: 300` — đừng cố
+  xin clip, làm việc khác hoặc nghỉ;
+- nộp được clip mới sẽ tự gỡ cooldown; manager gỡ thủ công bằng
+  `DELETE /api/v1/muse/{muse}/cooldowns?capability=clip_gen`.
+
+---
+
 ## 6. Lỗi
 
 | Mã | Làm gì |

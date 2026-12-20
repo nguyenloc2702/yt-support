@@ -2332,10 +2332,15 @@ def post_gen_claim(item_id: str, shot_index: int, request: Request = None):
 
 @app.delete("/api/v1/todos/{item_id}/shots/{shot_index}/gen-claim")
 def delete_gen_claim(item_id: str, shot_index: int, request: Request = None):
-    """Nhả chỗ sớm khi muse bỏ việc. Chỉ người đang giữ mới nhả được."""
+    """Nhả chỗ sớm khi muse bỏ việc. Chỉ người đang giữ mới nhả được.
+
+    Query `reason` (vd "budget exhausted for video") → server đặt cooldown
+    `clip_gen` để clip tự chuyển sang muse khác còn quota.
+    """
     auth.require(request, "ingest")
     caller, _ = auth.identity_for(request)
-    return board.release_gen_claim(item_id, shot_index, caller)
+    reason = request.query_params.get("reason") if request is not None else None
+    return board.release_gen_claim(item_id, shot_index, caller, reason=reason)
 
 
 @app.get("/api/v1/system/flags")
@@ -3825,6 +3830,15 @@ def get_work_next(request: Request = None):
             "claim_lease_until": None,
             "final_qc_review": fr_task,
         })
+    if dispatched.get("shot") is None and "clip_gen_cooldown" not in dispatched:
+        cd = presence.active_capability_cooldown(store, caller)
+        if cd:
+            dispatched = {
+                **dispatched,
+                "clip_gen_cooldown": cd,
+                "retry_after_sec": dispatched.get("retry_after_sec")
+                or presence.CLIP_GEN_RETRY_AFTER_SEC,
+            }
     return done(dispatched)
 
 
@@ -3868,6 +3882,14 @@ def ack_muse_alert(alert_id: str, request: Request):
         return {"ok": True, "alert": muse_alert.ack_alert(store, alert_id, caller)}
     except muse_alert.MuseAlertError as e:
         raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.delete("/api/v1/muse/{muse}/cooldowns")
+def delete_muse_cooldown(muse: str, capability: str = "clip_gen", request: Request = None):
+    """Manager gỡ cooldown capability (vd clip_gen) cho một muse."""
+    auth.require(request, "manager")
+    cleared = presence.clear_capability_cooldown(store, muse, capability)
+    return {"ok": True, "identity": muse, "capability": capability, "cleared": bool(cleared)}
 
 
 @app.get("/api/v1/muse/live")
