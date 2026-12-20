@@ -2,8 +2,14 @@
 
 Ngày: 2026-12-20 · Trạng thái: **Phase 2 code xong** — bật trên prod bằng env
 `VIDEO_DAILY_SUPPLY=1` (yaml repo vẫn để `enabled: false` để test/CI không đổi hành vi;
-tắt nhanh bằng cách bỏ env + restart). Heat gate chạy `mode: shadow` khi deploy
-(reviewer bắt buộc gửi `heat_check`; `_settle` chỉ log `would_park`, chưa park).
+tắt nhanh bằng cách bỏ env + restart). Heat gate prod đã bật **`mode: on`** (20/12):
+reviewer vẫn bắt buộc gửi `heat_check`; `_settle` chỉ cho proposal `hot` (≥55) vào
+`awaiting_owner`, còn lại → `parked` (thả signal về `new`, owner xem ở mục Parked).
+**Bảo đảm mỗi ngày có proposal daily:** mỗi scout có suất `daily_scout` ưu tiên số 1 khi
+chưa nộp proposal `muse_scout` nào trong ngày — trả trước buffer cap, trước hàng chấm
+`long_proposal_review`, và cả khi job sản xuất đang bận; nộp 1 proposal xong mới trở lại
+thứ tự thường (chấm trước, quota thứ 2 ở step 4.5). `muse_brief` trả thêm
+`submitted_by_caller_today`.
 Plan: `plans/2026-12-20-daily-proposal-supply.md` · Liên quan: heat gate `plans/2026-12-20-signal-heat-gate.md`
 
 ## Luồng một ngày (giờ local, mặc định `Asia/Ho_Chi_Minh`)

@@ -148,3 +148,12 @@ Trả về cho muse biết hôm nay làm gì:
   tắt nhanh bằng cách bỏ env + restart. Chạy cùng heat gate `mode: shadow` — reviewer phải gửi `heat_check`.
 - Phase 3 còn lại: log `heat_mismatch` claimed-vs-actual theo muse, tự phân quota theo `supply-stats`,
   đối chiếu view/retention sau 30 ngày.
+
+## 11. Chốt 20/12 14:20 — bảo đảm daily + enforce khắt khe
+
+- Heat gate prod chuyển `VIDEO_HEAT_GATE=on`: chỉ proposal `hot` (≥55) + 2/3 phiếu pass (≥9.0, sàn hook 2.9,
+  comment ≥40) mới tới `awaiting_owner`; còn lại `parked`. 9 proposal đã vào awaiting_owner trong cửa sổ shadow
+  (8 radar + 1 daily, heat 10–51) được park hồi tố; 126 backlog cũ giữ nguyên (D4).
+- Bảo đảm mỗi scout có 1 proposal daily/ngày: `first_daily_scout_task()` ưu tiên trước buffer cap / hàng chấm /
+  khoá sản xuất cho tới khi scout nộp proposal `muse_scout` đầu tiên trong ngày; `muse_brief` thêm
+  `submitted_by_caller_today`.
