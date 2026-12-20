@@ -34,6 +34,7 @@ def _score(total=98, evidence="Capsule has empty seats visible through the windo
         "readability": 15,
         "craft": 15 - max(base - 10, 0),
         "evidence": evidence,
+        "style_verdict": "matte",
     }
     # Dưới ngưỡng thì `fix_instruction` là bắt buộc (422 nếu thiếu) — helper
     # phải gửi kèm, nếu không mọi test chấm điểm thấp sẽ chết vì lý do khác.

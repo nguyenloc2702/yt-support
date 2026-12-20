@@ -24,6 +24,7 @@ def _score(store, task_id, judge, total):
     body = {
         "fidelity": min(30, total), "specificity": 20, "continuity": 20,
         "readability": 15, "craft": 15, "evidence": "nhin thay vat the trong khung hinh",
+        "style_verdict": "matte",
         "fix_instruction": "Thieu chi tiet neo chinh trong khung hinh, can ve ro vat the chinh.",
     }
     # dua tong ve dung `total` mong muon bang cach ha fidelity
@@ -41,18 +42,18 @@ def test_anchor_bias_needs_min_anchors(store_fixture):
     bg._ensure(store_fixture)
     store_fixture.execute("DELETE FROM gate_anchor_scores")
     store_fixture.execute("DELETE FROM gate_anchors")
-    for i in range(1, 5):
+    for i in range(1, 10):
         _anchor(store_fixture, i, 92)
-    for i in range(1, 5):
+    for i in range(1, 10):
         store_fixture.execute(
             "INSERT OR REPLACE INTO gate_anchor_scores (judge,anchor_id,total,hard_fail,created_at) "
             "VALUES ('muse-cal',?,?,0,?)", (f"anc_{i}", 82, time.time()))
-    assert bg.anchor_bias(store_fixture, "muse-cal") is None, "4 mẫu chưa đủ tin cậy"
+    assert bg.anchor_bias(store_fixture, "muse-cal") is None, "9 mẫu < ANCHOR_MIN=10 chưa đủ tin cậy"
 
-    _anchor(store_fixture, 5, 92)
+    _anchor(store_fixture, 10, 92)
     store_fixture.execute(
         "INSERT OR REPLACE INTO gate_anchor_scores (judge,anchor_id,total,hard_fail,created_at) "
-        "VALUES ('muse-cal','anc_5',82,0,?)", (time.time(),))
+        "VALUES ('muse-cal','anc_10',82,0,?)", (time.time(),))
     assert bg.anchor_bias(store_fixture, "muse-cal") == -10.0
 
 
@@ -62,7 +63,7 @@ def test_calibrated_total_lifts_strict_judge(store_fixture):
     bg._ensure(store_fixture)
     store_fixture.execute("DELETE FROM gate_anchor_scores")
     store_fixture.execute("DELETE FROM gate_anchors")
-    for i in range(1, 6):
+    for i in range(1, 11):
         _anchor(store_fixture, i, 92)
         store_fixture.execute(
             "INSERT OR REPLACE INTO gate_anchor_scores (judge,anchor_id,total,hard_fail,created_at) "

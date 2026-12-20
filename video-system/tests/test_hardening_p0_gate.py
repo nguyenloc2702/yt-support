@@ -1,0 +1,257 @@
+"""P0-4 / P0-7 / P0-8 / P0-6 — hardening gate & authoring (2026-12-20)."""
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from backend.app import service_blind_gate as bg
+from backend.app import service_prompt_authoring as pa
+from backend.app import service_show_bible as sb
+from backend.app.config import resolve_style_profile
+from backend.app.store import SQLiteStore
+
+
+@pytest.fixture()
+def store(tmp_path):
+    st = SQLiteStore(tmp_path / "hardening_p0.db")
+    pa.ensure(st)
+    sb.ensure(st)
+    return st
+
+
+def _seed_item(store, item_id="itm_h", style="3d_exploded", visual_prompt=None, narration=None):
+    store.execute(
+        "INSERT INTO items (id,title,type,status,style_lock_version,pipeline_version) "
+        "VALUES (?,'Hardening Job','long_video','todo',?,2)",
+        (item_id, style),
+    )
+    store.execute(
+        "INSERT INTO shots (id,item_id,script_version,index_num,shot_type,narration,"
+        "audio_start_sec,audio_end_sec,status,prompt_status,visual_prompt) "
+        "VALUES ('s1',?,1,1,'scene',?,0.0,10.0,'pending','needs_draft',?)",
+        (item_id, narration or "The station weighs 420 tonnes and orbits Earth at 27,600 km/h.",
+         visual_prompt),
+    )
+    sb.upsert(store, item_id, {
+        "style_profile": style,
+        "era_anchor": "2024 Low Earth Orbit",
+        "chapters": [{"chapter_id": "c1", "title": "Intro", "shot_from": 1, "shot_to": 5,
+                      "palette": "deep orbital blue + amber"}],
+        "cast_archetypes": ["semi-matte 3D astronauts"],
+    })
+
+
+def _style_prefix(style="3d_exploded"):
+    return " ".join(resolve_style_profile(style)["style_block"].split())
+
+
+# --------------------------------------------------------------------------- #
+# P0-4 — photoreal guard (scope theo CÂU, không bắt oan câu phủ định)
+# --------------------------------------------------------------------------- #
+def test_photoreal_guard_catches_positive_sentence_and_ignores_negated():
+    assert pa.photoreal_guard_violation(
+        "A wide shot of the station. A photorealistic NASA photo of the docking port."
+    )
+    # Câu phủ định: "no ... photorealistic" — KHÔNG bắt oan
+    assert pa.photoreal_guard_violation(
+        "No distorted hands, photorealistic human anatomy on stick characters is forbidden."
+    ) is None
+    assert pa.photoreal_guard_violation(
+        "Avoid raw footage look; keep a matte stylized 3D station."
+    ) is None
+
+
+def test_photoreal_request_is_rejected_422(store):
+    _seed_item(store)
+    prefix = _style_prefix()
+    with pytest.raises(pa.PromptAuthoringError) as e:
+        pa.submit_prompt_draft(store, "itm_h", 1, "muse-01", {
+            "visual_prompt": prefix + " A photorealistic NASA photo of the orbital station above Earth.",
+            "motion_prompt": "Solar arrays rotate while the station drifts over the cloud layer.",
+            "callout_spec": {"items": [{"kind": "stat_card", "value": "420", "unit": "TONNES",
+                                        "label": "MASS", "start_sec": 0.5, "end_sec": 3.0}]},
+            "no_callout_reason": "x",
+        })
+    assert (e.value.status_code, e.value.code) == (422, "photoreal_requested")
+
+
+# --------------------------------------------------------------------------- #
+# P0-8 — neo cụ thể + cue đo lường
+# --------------------------------------------------------------------------- #
+def test_extract_concrete_anchors_counts_numbers_and_proper_names():
+    a0 = pa.extract_concrete_anchors("A big station floating in space.")
+    assert len(a0) < 2
+    a2 = pa.extract_concrete_anchors(
+        "Two towers in a boardroom: Microsoft holds 27% while Sam Altman owns 0 shares."
+    )
+    assert len(a2) >= 2
+    joined = " ".join(a2)
+    assert "microsoft" in joined or "sam altman" in joined
+    assert "27" in joined or "0" in joined
+
+
+def test_missing_visual_cues_flags_twice_without_baseline():
+    missing = pa.missing_visual_cues("The jet is twice as fast as the old one.", "A jet flies over the ocean.")
+    assert missing == ["twice"]
+    ok = pa.missing_visual_cues(
+        "The jet is twice as fast as the old one.",
+        "Side-by-side comparison: baseline jet and a jet twice as long in the frame.",
+    )
+    assert ok == []
+
+
+def test_prompt_draft_warns_on_few_anchors_and_missing_cue_in_phase_a(store):
+    _seed_item(store)
+    prefix = _style_prefix()
+    draft = pa.submit_prompt_draft(store, "itm_h", 1, "muse-01", {
+        "visual_prompt": prefix + " A big station floating in space.",
+        "motion_prompt": "Solar arrays rotate while the station drifts over the cloud layer.",
+        "callout_spec": {"items": [{"kind": "stat_card", "value": "420", "unit": "TONNES",
+                                    "label": "MASS", "start_sec": 0.5, "end_sec": 3.0}]},
+        "no_callout_reason": "x",
+    })
+    assert draft["anchors_count"] < 2
+    assert draft["anchor_warnings"], "Phase A phải warn khi thiếu neo"
+
+
+# --------------------------------------------------------------------------- #
+# P0-7 — style gate: payload style_profile + bắt buộc style_verdict + clamp
+# --------------------------------------------------------------------------- #
+def _gate_task(store, item_id="itm_h"):
+    return bg.create_task(store, {
+        "item_id": item_id,
+        "artifact_kind": "keyframe",
+        "artifact_seq": 1,
+        "generator": "muse-gen",
+        "narration": "The station weighs 420 tonnes.",
+        "must_show": ["tower"],
+        "must_not_show": ["text"],
+    }, "owner")
+
+
+def _vote(total=95, **over):
+    base = {
+        "fidelity": 30, "specificity": 20, "continuity": 20, "readability": 15, "craft": 15,
+        "evidence": "Tower geometry matches the brief and matte texture is consistent.",
+        "style_verdict": "matte",
+    }
+    base.update(over)
+    return base
+
+
+def test_payload_carries_style_profile_and_style_clause(store):
+    _seed_item(store)
+    task = _gate_task(store)
+    payload = bg.next_task(store, "muse-judge")["task"]
+    assert payload["style_profile"]["id"] == "3d_exploded"
+    assert payload["style_profile"]["style_block"]
+    assert payload.get("style_verdict_required") is True
+    assert "style_verdict" in payload.get("style_gate_clause", "")
+
+
+def test_missing_style_verdict_is_422(store):
+    _seed_item(store)
+    tid = _gate_task(store)["task_id"]
+    body = _vote()
+    body.pop("style_verdict")
+    with pytest.raises(bg.GateError) as e:
+        bg.submit_score(store, tid, "muse-judge", body)
+    assert (e.value.status_code, e.value.code) == (422, "style_verdict_required")
+
+
+def test_photoreal_leaning_clamps_continuity_to_12(store):
+    _seed_item(store)
+    tid = _gate_task(store)["task_id"]
+    out = bg.submit_score(store, tid, "muse-judge", _vote(
+        total=95, style_verdict="photoreal-leaning", continuity=19, craft=15, fidelity=30,
+        specificity=20, readability=15,
+    ))
+    # 30+20+12+15+15 = 92 → vẫn pass nhưng continuity bị clamp 12, không hard_fail
+    assert out["received"]["total"] == 92
+    row = store.query_one(
+        "SELECT continuity, style_verdict, total FROM blind_gate_scores WHERE task_id=? AND judge=?",
+        (tid, "muse-judge"),
+    )
+    assert row["continuity"] == 12 and row["style_verdict"] == "photoreal-leaning"
+
+
+# --------------------------------------------------------------------------- #
+# P0-8 — auto-seed must_show từ neo khi không có reference
+# --------------------------------------------------------------------------- #
+def test_create_task_seeds_must_show_from_visual_prompt_anchors(store):
+    prefix = _style_prefix()
+    _seed_item(
+        store,
+        visual_prompt=prefix + " Microsoft tower beside Sam Altman holding 27% stake, matte gold.",
+    )
+    task = bg.create_task(store, {
+        "item_id": "itm_h", "artifact_kind": "keyframe", "artifact_seq": 1,
+        "generator": "muse-gen", "narration": "Microsoft holds 27% while Altman holds none.",
+    }, "owner")
+    row = store.query_one("SELECT must_show_json FROM blind_gate_tasks WHERE task_id=?", (task["task_id"],))
+    seeded = __import__("json").loads(row["must_show_json"] or "[]")
+    assert seeded, "must_show rỗng → phải auto-seed từ neo visual_prompt"
+
+
+# --------------------------------------------------------------------------- #
+# P0-6 — ANCHOR_MIN=10 + định kỳ 40 phiếu + scoreboard field
+# --------------------------------------------------------------------------- #
+def test_needs_calibration_and_next_anchors_refresh(store):
+    bg._ensure(store)
+    store.execute("DELETE FROM gate_anchor_scores")
+    store.execute("DELETE FROM gate_anchors")
+    for i in range(1, 13):
+        store.execute(
+            "INSERT INTO gate_anchors (anchor_id,n,task_id,score,hard_fail,note,created_at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (f"anc_{i}", i, f"bgt_anchor_{i}", 92 if i <= 10 else 86, 0 if i <= 10 else 1,
+             "anchor", time.time()),
+        )
+    assert bg.needs_calibration(store, "muse-x") is True
+    # chấm 10 anchor (đủ ANCHOR_MIN)
+    for i in range(1, 11):
+        store.execute(
+            "INSERT OR REPLACE INTO gate_anchor_scores (judge,anchor_id,total,hard_fail,created_at) "
+            "VALUES ('muse-x',?,?,0,?)", (f"anc_{i}", 92, time.time() - 100),
+        )
+    assert bg.needs_calibration(store, "muse-x") is False
+    # next_anchors trả 2 anchor chưa chấm (anc_11, anc_12)
+    nxt = bg.next_anchors(store, "muse-x")
+    assert {a["anchor_id"] for a in nxt} == {"anc_11", "anc_12"}
+    for i in (11, 12):
+        store.execute(
+            "INSERT OR REPLACE INTO gate_anchor_scores (judge,anchor_id,total,hard_fail,created_at) "
+            "VALUES ('muse-x',?,?,0,?)", (f"anc_{i}", 92, time.time() - 100),
+        )
+    # sau >40 phiếu → cần calibration lại, next_anchors trả 3 anchor (ưu tiên fail/hard_fail)
+    for i in range(41):
+        store.execute(
+            "INSERT INTO blind_gate_scores (id,task_id,judge,fidelity,specificity,continuity,"
+            "readability,craft,hard_fail,total,verdict,evidence,created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,0,90,'pass','ev',?)",
+            (f"bgs_{i}", f"bgt_x_{i}", "muse-x", 28, 18, 18, 14, 12, time.time()),
+        )
+    assert bg.needs_calibration(store, "muse-x") is True
+    nxt2 = bg.next_anchors(store, "muse-x")
+    assert len(nxt2) == 3
+    assert any("11" in a["anchor_id"] or "12" in a["anchor_id"] for a in nxt2)
+
+
+def test_anchor_summary_exposes_last_calibrated_and_needs_calibration(store):
+    bg._ensure(store)
+    store.execute("DELETE FROM gate_anchor_scores")
+    store.execute("DELETE FROM gate_anchors")
+    for i in range(1, 11):
+        store.execute(
+            "INSERT INTO gate_anchors (anchor_id,n,task_id,score,hard_fail,note,created_at) "
+            "VALUES (?,?,?,?,0,'anchor',?)", (f"a_{i}", i, f"t_{i}", 92, time.time()),
+        )
+        store.execute(
+            "INSERT OR REPLACE INTO gate_anchor_scores (judge,anchor_id,total,hard_fail,created_at) "
+            "VALUES ('muse-y',?,?,0,?)", (f"a_{i}", 92, time.time()),
+        )
+    summ = {r["judge"]: r for r in bg.anchor_summary(store)}
+    assert summ["muse-y"]["calibrated"] is True
+    assert summ["muse-y"]["last_calibrated_at"]
+    assert summ["muse-y"]["needs_calibration"] is False

@@ -82,6 +82,138 @@ _TEXT_REQUEST_RE = re.compile(
 )
 
 # ---------------------------------------------------------------------------
+# P0-4 — Photoreal guard (lớp phụ) + P0-8 — neo cụ thể & cue đo lường
+# ---------------------------------------------------------------------------
+PHOTOREAL_GUARD = True
+# "warn" (Phase A) | "block" (Phase B) | "off"
+STRICT_ANCHOR_RULES = "warn"
+
+_PHOTOREAL_RE = re.compile(
+    r"\b(?:photorealistic|photoreal|hyper-?realistic|photo-real|raw\s+footage|"
+    r"stock\s+footage|nasa\s+photo(?:graph)?s?)\b",
+    re.IGNORECASE,
+)
+_NEGATION_RE = re.compile(r"\b(?:no|not|never|avoid|without|non-?)\b", re.IGNORECASE)
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+|\n+")
+_NUM_ANCHOR_RE = re.compile(
+    r"(?:[$€£]\s?\d[\d.,]*|\b\d[\d.,]*\s?(?:%|percent|million|billion|trillion|"
+    r"thousand|tonnes?|tons?|kg|km/h|mph|km|meters?|metres?|watts?|mw|gw|kw|years?|"
+    r"months?|days?|hours?|minutes?|seconds?)?\b)",
+    re.IGNORECASE,
+)
+_PROPER_ANCHOR_RE = re.compile(r"\b([A-Z][A-Za-z0-9'\-]+(?:\s+[A-Z][A-Za-z0-9'\-]+)*)\b")
+_ANCHOR_STOP = frozenset({
+    "the", "a", "an", "this", "that", "these", "those", "in", "on", "at", "but",
+    "and", "or", "no", "not", "every", "one", "two", "three", "four", "five",
+    "its", "his", "her", "their", "our", "when", "while", "after", "before",
+    "if", "from", "for", "with", "as", "by", "to", "of", "up", "out", "so",
+    "then", "now", "here", "look", "keep", "show", "add", "use", "style",
+    "camera", "shot", "scene", "close", "wide", "medium", "low", "high", "left",
+    "right", "top", "bottom", "background", "foreground", "color", "colour",
+    "light", "lighting", "material", "texture", "palette", "frame", "image",
+    "keyframe", "clip", "narration", "visual", "prompt", "must", "avoid",
+    "include", "render", "create", "make", "place", "position", "composition",
+    "motion", "animation", "duration", "aspect", "ratio", "cinema", "cinematic",
+    "photorealistic", "stylized", "exploded", "works", "no", "clean", "bold",
+    "flat", "vector", "editorial", "illustration", "soft", "rich", "warm",
+    "cool", "dark", "bright", "shallow", "depth", "field", "feature", "quality",
+})
+_COMPARATIVE_CUE_RE = re.compile(
+    r"\b(twice|double|triple|half|quarter|two\s+times|three\s+times|"
+    r"faster|slower|cheaper|more\s+than|less\s+than|larger\s+than|smaller\s+than|"
+    r"\d+(?:[.,]\d+)?\s?(?:x|×|times|%|percent))\b",
+    re.IGNORECASE,
+)
+_COMPARISON_VISUAL_WORDS = (
+    "baseline", "comparison", "compare", "compared", "side-by-side", "side by side",
+    "versus", " vs ", "split", "two panels", "before", "after", "paired",
+    "next to", "longer", "shorter", "bigger", "smaller", "twice as", "half as",
+)
+
+
+def photoreal_guard_violation(visual_body: str) -> str | None:
+    """Câu trong visual_prompt yêu cầu chất liệu ảnh thật/photoreal (scope theo CÂU).
+
+    Câu chứa `no/not/never/avoid/without/non-` TRƯỚC match thì bỏ qua — vd
+    "no distorted hands, photorealistic human anatomy on stick characters" là
+    câu phủ định, không bắt oan. Trả câu vi phạm hoặc None.
+    """
+    for sentence in _SENTENCE_SPLIT_RE.split(str(visual_body or "")):
+        for m in _PHOTOREAL_RE.finditer(sentence):
+            prefix = sentence[: m.start()]
+            if _NEGATION_RE.search(prefix):
+                continue
+            return sentence.strip()
+    return None
+
+
+def extract_concrete_anchors(visual_body: str) -> list[str]:
+    """Neo cụ thể trong visual_prompt: con số+đơn vị, tên riêng, cụm danh từ hoa.
+
+    Trả danh sách đã dedupe (lowercase). Cần >=2 neo khác đối tượng.
+    """
+    body = str(visual_body or "")
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw: str) -> None:
+        key = " ".join(raw.strip().lower().split())
+        if key and key not in seen and len(key) >= 2:
+            seen.add(key)
+            found.append(key)
+
+    for m in _NUM_ANCHOR_RE.finditer(body):
+        tok = m.group(0).strip()
+        if any(ch.isdigit() for ch in tok):
+            _add(tok)
+    for sentence in _SENTENCE_SPLIT_RE.split(body):
+        sent = sentence.strip()
+        if not sent:
+            continue
+        first_word_end = len(sent.split(" ", 1)[0])
+        for m in _PROPER_ANCHOR_RE.finditer(sent):
+            phrase = m.group(1).strip()
+            # bỏ cụm mở đầu câu (chữ hoa đầu câu không phải tên riêng)
+            if m.start() == 0:
+                parts = phrase.split()
+                if len(parts) < 2:
+                    continue
+                phrase = " ".join(parts[1:])
+                if len(phrase) < 2:
+                    continue
+            words = [w.lower() for w in re.split(r"[\s\-]+", phrase) if w]
+            if not words or all(w in _ANCHOR_STOP for w in words):
+                continue
+            _add(phrase)
+    return found
+
+
+def missing_visual_cues(narration: str, visual_body: str, must_show_terms: list[str] | None = None) -> list[str]:
+    """Cue đo lường trong lời thoại chưa được hình hoá trong visual_prompt/must_show.
+
+    Vd "twice as fast" phải có baseline/cặp so sánh trong hình; con số phải
+    xuất hiện trong prompt. Trả danh sách cue thiếu.
+    """
+    narr = str(narration or "")
+    vis = " ".join(str(visual_body or "").lower().split())
+    extra = " ".join(str(x).lower() for x in (must_show_terms or []))
+    hay = vis + " " + extra
+    missing: list[str] = []
+    for m in _COMPARATIVE_CUE_RE.finditer(narr):
+        cue = m.group(1).strip()
+        low = cue.lower()
+        digits = re.sub(r"[^0-9]", "", cue)
+        if digits:
+            # cue số/%; chấp nhận số xuất hiện trong prompt hoặc must_show
+            if digits not in re.sub(r"[^0-9]", "", hay):
+                missing.append(cue)
+            continue
+        if not any(w in hay for w in _COMPARISON_VISUAL_WORDS):
+            missing.append(cue)
+    return missing
+
+
+# ---------------------------------------------------------------------------
 # prompt-no-names — tên riêng trong lệnh gen kéo theo khuôn mặt nhận ra được
 # ---------------------------------------------------------------------------
 #
@@ -562,6 +694,49 @@ def submit_prompt_draft(
 
     # Tên riêng nhân vật trong lệnh gen ⇒ model vẽ khuôn mặt nhận ra được thay
     # vì chủ thể cách điệu. Vai trò ("the engineer") hợp lệ; "Elon Musk" thì không.
+    visual_body = visual_raw[len(style_prefix):].strip()
+    if PHOTOREAL_GUARD:
+        bad_sentence = photoreal_guard_violation(visual_body)
+        if bad_sentence:
+            raise PromptAuthoringError(
+                422,
+                "`visual_prompt` yêu cầu chất liệu ảnh thật/photoreal ("
+                + bad_sentence[:120]
+                + "). Style của job là 3D stylized — tả chất liệu matte/stylized, "
+                  "không viết photoreal/NASA photo/raw footage.",
+                "photoreal_requested",
+            )
+
+    anchor_warnings: list[str] = []
+    cue_warnings: list[str] = []
+    anchors_found = extract_concrete_anchors(visual_body)
+    anchor_mode = str(STRICT_ANCHOR_RULES or "warn").strip().lower()
+    if anchor_mode != "off" and len(anchors_found) < 2:
+        msg = (
+            f"`visual_prompt` chỉ có {len(anchors_found)} neo cụ thể (cần ≥2: con số kèm đơn vị, "
+            "tên riêng, vật thể/hành động cụ thể)."
+        )
+        if anchor_mode == "block":
+            raise PromptAuthoringError(422, msg, "insufficient_anchors")
+        anchor_warnings.append(msg)
+    if anchor_mode != "off":
+        try:
+            ref_terms = [str(f.get("item") or "") for f in contract.facts_for_shot(store, item_id, idx)]
+        except Exception:  # noqa: BLE001 — facts lỗi không chặn draft
+            ref_terms = []
+        cues_missing = missing_visual_cues(shot.get("narration") or "", visual_body, ref_terms)
+        if cues_missing:
+            msg = "Cue đo lường trong thoại chưa được hình hoá: " + ", ".join(cues_missing)
+            if anchor_mode == "block":
+                raise PromptAuthoringError(422, msg, "missing_visual_cue")
+            cue_warnings = cues_missing
+    if anchor_warnings or cue_warnings:
+        import logging
+        logging.getLogger(__name__).warning(
+            "prompt draft %s shot %s warnings: anchors=%s cues=%s",
+            item_id, idx, anchor_warnings, cue_warnings,
+        )
+
     name_defects = check_prompt_no_names(store, item_id, visual_raw, profile["style_block"])
     if name_defects:
         raise PromptAuthoringError(
@@ -674,6 +849,9 @@ def submit_prompt_draft(
         "prompt_round": next_round,
         "prompt_author": author,
         "callout_count": len(validated_callout["items"]),
+        "anchors_count": len(anchors_found),
+        "anchor_warnings": anchor_warnings,
+        "cue_warnings": cue_warnings,
     }
 
 

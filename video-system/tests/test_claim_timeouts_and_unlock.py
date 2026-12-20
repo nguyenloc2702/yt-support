@@ -184,7 +184,7 @@ def test_blind_gate_excludes_keyframe_author_when_generator_null_and_settles_sin
     with pytest.raises(bg.GateError) as err:
         bg.submit_score(store_fixture, tid, "muse-05", {
             "fidelity": 25, "specificity": 25, "continuity": 20, "readability": 15, "craft": 15,
-            "evidence": "self test blocked",
+            "evidence": "self test blocked", "style_verdict": "matte",
         })
     assert err.value.code == "self_judge_forbidden"
 
@@ -193,7 +193,7 @@ def test_blind_gate_excludes_keyframe_author_when_generator_null_and_settles_sin
     # phải ở lại 'open' chờ thêm judge (sự cố pass 1 phiếu ở itm_19f110182664).
     bg.submit_score(store_fixture, tid, "muse-01", {
         "fidelity": 24, "specificity": 19, "continuity": 19, "readability": 15, "craft": 15,
-        "evidence": "station verified clearly",
+        "evidence": "station verified clearly", "style_verdict": "matte",
     })
     now_ts = time.time()
     store_fixture.execute("UPDATE blind_gate_tasks SET created_at=? WHERE task_id=?", (now_ts - 2400, tid))

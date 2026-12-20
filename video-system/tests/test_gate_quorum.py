@@ -30,6 +30,7 @@ def _body(total=95, hard_fail=False):
         "continuity": 20, "readability": 15, "craft": 15,
         "evidence": "nhin thay vat the trong khung hinh ro rang",
         "fix_instruction": "Thieu chi tiet neo chinh trong khung hinh, can ve ro vat the chinh.",
+        "style_verdict": "matte",
     }
     if hard_fail:
         body.update({"hard_fail": True, "hard_fail_reason": "WRONG_SUBJECT: sai vat the"})

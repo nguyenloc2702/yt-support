@@ -731,6 +731,7 @@ CREATE TABLE IF NOT EXISTS blind_gate_scores (
   verdict TEXT NOT NULL,
   evidence TEXT NOT NULL,
   fix_instruction TEXT,
+  style_verdict TEXT,
   created_at REAL NOT NULL,
   UNIQUE(task_id, judge)
 )
@@ -765,7 +766,13 @@ CREATE TABLE IF NOT EXISTS gate_anchor_scores (
 
 # Số mẫu tối thiểu một judge phải chấm trước khi hệ thống tin con số lệch của
 # họ. 5 mẫu là mức tối thiểu còn có ý nghĩa thống kê; dưới nữa thì nhiễu.
-ANCHOR_MIN = 5
+ANCHOR_MIN = 10
+# P0-7 — style gate: vote bắt buộc style_verdict + clamp continuity khi photoreal-leaning
+STYLE_GATE_V2 = True
+STYLE_VERDICTS = frozenset({"matte", "photoreal-leaning", "unclear"})
+PHOTOREAL_CONTINUITY_CAP = 12
+# P0-6 — định kỳ chấm lại anchor sau mỗi 40 phiếu
+CALIBRATION_REFRESH_EVERY = 40
 
 
 class GateError(Exception):
@@ -799,6 +806,8 @@ def _ensure(store) -> None:
     scols = {r["name"] for r in store.query("PRAGMA table_info(blind_gate_scores)")}
     if "fix_instruction" not in scols:
         store.execute("ALTER TABLE blind_gate_scores ADD COLUMN fix_instruction TEXT")
+    if "style_verdict" not in scols:
+        store.execute("ALTER TABLE blind_gate_scores ADD COLUMN style_verdict TEXT")
     store.execute(_DDL_ANCHORS)
     store.execute(_DDL_ANCHOR_SCORES)
 
@@ -809,6 +818,43 @@ def _loads(value: str | None) -> list[str]:
     except (TypeError, ValueError):
         return []
     return data if isinstance(data, list) else []
+
+
+def _seed_must_show_from_anchors(store, item_id: str, kind: str, seq: int) -> list[str]:
+    """Auto-seed must_show từ 2–3 neo mạnh nhất của visual_prompt khi shot không có reference.
+
+    Bịt lỗ must_show rỗng 61% (keyframe) / 58% (clip) ở ISS v9 — thiếu must_show
+    là judge không có gì để chấm specificity/fidelity.
+    """
+    try:
+        shot_index = contract.shot_index_for_artifact(store, item_id, kind, int(seq))
+        if shot_index is None and kind == "keyframe":
+            # Chưa có todo_images (seed sớm) — thử shot cùng số thứ tự nếu tồn tại.
+            probe = store.query_one(
+                "SELECT 1 AS x FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
+                (item_id, int(seq)),
+            )
+            if probe:
+                shot_index = int(seq)
+        if shot_index is None:
+            return []
+        row = store.query_one(
+            "SELECT visual_prompt FROM shots WHERE item_id=? AND index_num=? AND status != 'superseded'",
+            (item_id, shot_index),
+        )
+        vp = str((row or {}).get("visual_prompt") or "")
+        if not vp:
+            return []
+        from .config import resolve_style_profile
+        from .service_prompt_authoring import extract_concrete_anchors
+
+        item = store.query_one("SELECT style_lock_version FROM items WHERE id=?", (item_id,))
+        prof = resolve_style_profile((item or {}).get("style_lock_version"))
+        block = " ".join(str(prof.get("style_block") or "").split())
+        body = vp[len(block):].strip() if block and vp.startswith(block) else vp
+        return extract_concrete_anchors(body)[:3]
+    except Exception:  # noqa: BLE001 — seed lỗi không được chặn tạo task
+        return []
 
 
 def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
@@ -833,6 +879,9 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
     # mà không ai thấy.
     if not must_show:
         must_show = _facts_from_references(store, item_id, kind, seq)
+    if not must_show and kind != "thumbnail":
+        # Không có reference → seed từ neo cụ thể trong visual_prompt (P0-8).
+        must_show = _seed_must_show_from_anchors(store, item_id, kind, seq)
     if not isinstance(must_show, list) or not isinstance(must_not_show, list):
         raise GateError(422, "must_show/must_not_show phải là list", "invalid_task")
 
@@ -1005,6 +1054,30 @@ def _blind_payload(row: dict[str, Any], store: Any = None) -> dict[str, Any]:
             "hoặc đổi ánh sáng chủ đạo → `continuity` = 0 và hard_fail. "
             "Mở cả hai rồi mới chấm."
         )
+    if store is not None and row["artifact_kind"] in {"keyframe", "clip"}:
+        try:
+            from .config import resolve_style_profile
+
+            irow = store.query_one(
+                "SELECT style_lock_version FROM items WHERE id=?", (row["item_id"],)
+            )
+            prof = resolve_style_profile((irow or {}).get("style_lock_version"))
+            payload["style_profile"] = {
+                "id": prof["id"],
+                "label": prof["label"],
+                "style_block": prof["style_block"],
+            }
+            if STYLE_GATE_V2:
+                payload["style_gate_clause"] = (
+                    "BẮT BUỘC gửi `style_verdict` = matte | photoreal-leaning | unclear. "
+                    "Đối chiếu chất liệu ảnh với `style_profile.style_block` của show — "
+                    "ảnh/clip trông như ảnh thật/NASA photo/raw footage thay vì matte stylized → "
+                    "`style_verdict` = photoreal-leaning (server clamp continuity ≤12). "
+                    "Với clip: so style_profile TRƯỚC, keyframe chỉ là tham chiếu thứ cấp."
+                )
+                payload["style_verdict_required"] = True
+        except Exception:  # noqa: BLE001 — payload không được vỡ vì style profile
+            pass
     if row["artifact_kind"] == "keyframe":
         payload["watermark_clause"] = WATERMARK_CLAUSE
         mn = list(payload["must_not_show"])
@@ -1485,14 +1558,44 @@ def _effective_totals(store, scores: list[dict[str, Any]]) -> tuple[list[int], b
     return [_calibrated_total(store, s) for s in clean], False
 
 
+def needs_calibration(store, judge: str) -> bool:
+    """Judge cần chấm lại anchor: chưa đủ ANCHOR_MIN mẫu, hoặc đã quá 40 phiếu
+    kể từ lần chấm anchor gần nhất (P0-6 — định kỳ 40 phiếu / 3 anchor)."""
+    try:
+        row = store.query_one(
+            "SELECT COUNT(*) AS n, MAX(created_at) AS t FROM gate_anchor_scores WHERE judge=?",
+            (judge,),
+        ) or {}
+        n_anchor = int(row.get("n") or 0)
+        t_last = float(row.get("t") or 0.0)
+        if n_anchor < ANCHOR_MIN:
+            return True
+        n_scores = store.query_one(
+            "SELECT COUNT(*) AS n FROM blind_gate_scores WHERE judge=? AND created_at > ?",
+            (judge, t_last),
+        )["n"]
+        return int(n_scores or 0) >= CALIBRATION_REFRESH_EVERY
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def next_anchors(store, judge: str) -> list[dict[str, Any]]:
-    """Các mẫu chuẩn judge này chưa chấm."""
+    """Các mẫu chuẩn judge này chưa chấm; nếu đã chấm hết mà đến kỳ refresh →
+    trả 3 anchor (ưu tiên anchor fail/hard_fail) để chấm lại."""
     _ensure(store)
     rows = store.query(
         "SELECT a.anchor_id, a.n, a.task_id, a.note FROM gate_anchors a "
         "WHERE NOT EXISTS (SELECT 1 FROM gate_anchor_scores s "
         "WHERE s.judge=? AND s.anchor_id=a.anchor_id) ORDER BY a.n", (judge,))
-    return [dict(r) for r in rows]
+    if rows:
+        return [dict(r) for r in rows]
+    if needs_calibration(store, judge):
+        rows = store.query(
+            "SELECT a.anchor_id, a.n, a.task_id, a.note FROM gate_anchors a "
+            "ORDER BY a.hard_fail DESC, a.score ASC, a.n ASC LIMIT 3"
+        )
+        return [dict(r) for r in rows]
+    return []
 
 
 def submit_anchor_score(store, judge: str, anchor_id: str,
@@ -1535,15 +1638,18 @@ def anchor_summary(store) -> list[dict[str, Any]]:
     out = []
     for j in judges:
         rows = store.query(
-            "SELECT a.score, s.total FROM gate_anchor_scores s "
+            "SELECT a.score, s.total, s.created_at FROM gate_anchor_scores s "
             "JOIN gate_anchors a ON a.anchor_id=s.anchor_id WHERE s.judge=?", (j,))
         bias = anchor_bias(store, j)
+        last_at = max((float(r.get("created_at") or 0) for r in rows), default=0.0)
         out.append({
             "judge": j,
             "anchors_scored": len(rows),
             "anchors_total": int(total_anchors),
             "bias": round(bias, 2) if bias is not None else None,
             "calibrated": bias is not None,
+            "last_calibrated_at": last_at or None,
+            "needs_calibration": needs_calibration(store, j),
         })
     return out
 
@@ -1739,10 +1845,22 @@ def submit_score(store, task_id: str, judge: str, body: dict[str, Any]) -> dict[
     hard_fail = bool(body.get("hard_fail"))
     reason = str(body.get("hard_fail_reason") or "").strip()
     fix_instruction = str(body.get("fix_instruction") or "").strip() or None
+    style_verdict = str(body.get("style_verdict") or "").strip().lower() or None
+    kind = str(row.get("artifact_kind") or "")
+    if STYLE_GATE_V2 and kind in {"keyframe", "clip"}:
+        if style_verdict not in STYLE_VERDICTS:
+            raise GateError(
+                422,
+                "Thiếu/sai `style_verdict` — gửi 'matte' | 'photoreal-leaning' | 'unclear' "
+                "khi chấm keyframe/clip (so với style_profile của show).",
+                "style_verdict_required",
+            )
     if hard_fail and not reason:
         raise GateError(422, "Hard fail phải kèm hard_fail_reason", "invalid_score")
     if hard_fail:
         dims = {k: 0 for k in DIMENSIONS}
+    elif style_verdict == "photoreal-leaning":
+        dims["continuity"] = min(int(dims["continuity"]), PHOTOREAL_CONTINUITY_CAP)
 
     total = sum(dims.values())
     need_score = int(row["threshold"] or PASS_THRESHOLD)
@@ -1763,14 +1881,14 @@ def submit_score(store, task_id: str, judge: str, body: dict[str, Any]) -> dict[
 
     store.execute(
         "INSERT INTO blind_gate_scores (id,task_id,judge,fidelity,specificity,continuity,"
-        "readability,craft,hard_fail,hard_fail_reason,total,verdict,evidence,fix_instruction,created_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "readability,craft,hard_fail,hard_fail_reason,total,verdict,evidence,fix_instruction,"
+        "style_verdict,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             "bgs_" + uuid.uuid4().hex[:12], task_id, judge,
             dims["fidelity"], dims["specificity"], dims["continuity"],
             dims["readability"], dims["craft"],
             1 if hard_fail else 0, reason or None, total, verdict, evidence,
-            fix_instruction, time.time(),
+            fix_instruction, style_verdict, time.time(),
         ),
     )
     # Hard fail cần >= HARD_FAIL_QUORUM phiếu: một phiếu lẻ chỉ là ý kiến, không
@@ -1785,7 +1903,7 @@ def submit_score(store, task_id: str, judge: str, body: dict[str, Any]) -> dict[
     return {
         "ok": True,
         "task_id": task_id,
-        "received": {"total": total, "verdict": verdict},
+        "received": {"total": total, "verdict": verdict, "style_verdict": style_verdict},
         "judges_submitted": count,
         "need_judges": task["need_judges"],
         "status": task["status"],
