@@ -764,9 +764,22 @@ CREATE TABLE IF NOT EXISTS gate_anchor_scores (
 )
 """
 
+# Trạng thái chu kỳ calibration định kỳ của từng judge: mốc bắt đầu refresh +
+# lần hiệu chuẩn gần nhất. Thiếu bảng này thì sau khi chấm lại anchor đầu tiên,
+# mốc "lần chấm gần nhất" bị đẩy lên và 2 anchor còn lại không bao giờ được hỏi.
+_DDL_ANCHOR_META = """
+CREATE TABLE IF NOT EXISTS gate_anchor_meta (
+  judge TEXT PRIMARY KEY,
+  calibrated_at REAL,
+  refresh_started_at REAL
+)
+"""
+
 # Số mẫu tối thiểu một judge phải chấm trước khi hệ thống tin con số lệch của
-# họ. 5 mẫu là mức tối thiểu còn có ý nghĩa thống kê; dưới nữa thì nhiễu.
+# họ (rubric 2026-12-20 đòi 10 mẫu — thay mức 5 cũ).
 ANCHOR_MIN = 10
+# Định kỳ chấm lại đủ 3 anchor sau mỗi 40 phiếu (D10) — không phải 1 anchor.
+CALIBRATION_REFRESH_ANCHORS = 3
 # P0-7 — style gate: vote bắt buộc style_verdict + clamp continuity khi photoreal-leaning
 STYLE_GATE_V2 = True
 STYLE_VERDICTS = frozenset({"matte", "photoreal-leaning", "unclear"})
@@ -810,6 +823,7 @@ def _ensure(store) -> None:
         store.execute("ALTER TABLE blind_gate_scores ADD COLUMN style_verdict TEXT")
     store.execute(_DDL_ANCHORS)
     store.execute(_DDL_ANCHOR_SCORES)
+    store.execute(_DDL_ANCHOR_META)
 
 
 def _loads(value: str | None) -> list[str]:
@@ -1050,8 +1064,11 @@ def _blind_payload(row: dict[str, Any], store: Any = None) -> dict[str, Any]:
         payload["keyframe_url"] = f"/api/v1/blind-gate/tasks/{row['task_id']}/keyframe"
         payload["continuity_clause"] = (
             "Clip phải TIẾP NỐI keyframe trong `keyframe_url`, không phải vẽ lại "
-            "một vật khác. Đổi hình khối (mũi, cửa sổ, trunk, solar), đổi bố cục "
-            "hoặc đổi ánh sáng chủ đạo → `continuity` = 0 và hard_fail. "
+            "một vật khác: đổi hình khối (mũi, cửa sổ, trunk, solar) hoặc bố cục → "
+            "`continuity` = 0 và hard_fail. Về CHẤT LIỆU: so `style_profile` của show "
+            "TRƯỚC (keyframe chỉ là tham chiếu thứ cấp) — lệch chất liệu rõ "
+            "(photoreal/NASA/raw footage thay vì matte stylized) → gửi "
+            "`style_verdict='photoreal-leaning'`; server clamp continuity ≤12, KHÔNG hard_fail. "
             "Mở cả hai rồi mới chấm."
         )
     if store is not None and row["artifact_kind"] in {"keyframe", "clip"}:
@@ -1558,30 +1575,62 @@ def _effective_totals(store, scores: list[dict[str, Any]]) -> tuple[list[int], b
     return [_calibrated_total(store, s) for s in clean], False
 
 
+def _anchor_meta(store, judge: str) -> dict[str, Any]:
+    try:
+        return dict(store.query_one(
+            "SELECT * FROM gate_anchor_meta WHERE judge=?", (judge,)) or {})
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _refresh_scored_count(store, judge: str, started_at: float) -> int:
+    row = store.query_one(
+        "SELECT COUNT(*) AS n FROM gate_anchor_scores WHERE judge=? AND created_at >= ?",
+        (judge, float(started_at)),
+    ) or {}
+    return int(row.get("n") or 0)
+
+
 def needs_calibration(store, judge: str) -> bool:
-    """Judge cần chấm lại anchor: chưa đủ ANCHOR_MIN mẫu, hoặc đã quá 40 phiếu
-    kể từ lần chấm anchor gần nhất (P0-6 — định kỳ 40 phiếu / 3 anchor)."""
+    """Judge cần chấm (lại) anchor: chưa đủ ANCHOR_MIN mẫu, hoặc đã quá 40 phiếu
+    kể từ lần chấm anchor gần nhất (P0-6 — định kỳ 40 phiếu / 3 anchor).
+
+    Chu kỳ refresh được ghi vào `gate_anchor_meta.refresh_started_at` để đủ 3
+    anchor mới tắt cờ — nếu chỉ so mốc thời gian anchor gần nhất, chấm xong 1
+    anchor là 2 anchor còn lại biến mất khỏi hàng đợi (review 2026-12-20).
+    """
     try:
         row = store.query_one(
             "SELECT COUNT(*) AS n, MAX(created_at) AS t FROM gate_anchor_scores WHERE judge=?",
             (judge,),
         ) or {}
         n_anchor = int(row.get("n") or 0)
-        t_last = float(row.get("t") or 0.0)
         if n_anchor < ANCHOR_MIN:
             return True
+        meta = _anchor_meta(store, judge)
+        started = float(meta.get("refresh_started_at") or 0.0)
+        if started > 0:
+            return _refresh_scored_count(store, judge, started) < CALIBRATION_REFRESH_ANCHORS
+        t_last = float(row.get("t") or 0.0)
         n_scores = store.query_one(
             "SELECT COUNT(*) AS n FROM blind_gate_scores WHERE judge=? AND created_at > ?",
             (judge, t_last),
         )["n"]
-        return int(n_scores or 0) >= CALIBRATION_REFRESH_EVERY
+        if int(n_scores or 0) >= CALIBRATION_REFRESH_EVERY:
+            store.execute(
+                "INSERT INTO gate_anchor_meta (judge, refresh_started_at) VALUES (?,?) "
+                "ON CONFLICT(judge) DO UPDATE SET refresh_started_at=excluded.refresh_started_at",
+                (judge, time.time()),
+            )
+            return True
+        return False
     except Exception:  # noqa: BLE001
         return True
 
 
 def next_anchors(store, judge: str) -> list[dict[str, Any]]:
     """Các mẫu chuẩn judge này chưa chấm; nếu đã chấm hết mà đến kỳ refresh →
-    trả 3 anchor (ưu tiên anchor fail/hard_fail) để chấm lại."""
+    trả đúng số anchor còn thiếu của chu kỳ (3 mẫu, ưu tiên anchor fail/hard_fail)."""
     _ensure(store)
     rows = store.query(
         "SELECT a.anchor_id, a.n, a.task_id, a.note FROM gate_anchors a "
@@ -1589,13 +1638,33 @@ def next_anchors(store, judge: str) -> list[dict[str, Any]]:
         "WHERE s.judge=? AND s.anchor_id=a.anchor_id) ORDER BY a.n", (judge,))
     if rows:
         return [dict(r) for r in rows]
-    if needs_calibration(store, judge):
-        rows = store.query(
-            "SELECT a.anchor_id, a.n, a.task_id, a.note FROM gate_anchors a "
-            "ORDER BY a.hard_fail DESC, a.score ASC, a.n ASC LIMIT 3"
-        )
-        return [dict(r) for r in rows]
-    return []
+    if not needs_calibration(store, judge):
+        return []
+    meta = _anchor_meta(store, judge)
+    started = float(meta.get("refresh_started_at") or 0.0)
+    recent: set[str] = set()
+    if started > 0:
+        recent = {
+            str(r["anchor_id"]) for r in store.query(
+                "SELECT anchor_id FROM gate_anchor_scores WHERE judge=? AND created_at >= ?",
+                (judge, started),
+            )
+        }
+    remaining = CALIBRATION_REFRESH_ANCHORS - len(recent)
+    if remaining <= 0:
+        return []
+    all_rows = store.query(
+        "SELECT a.anchor_id, a.n, a.task_id, a.note FROM gate_anchors a "
+        "ORDER BY a.hard_fail DESC, a.score ASC, a.n ASC"
+    )
+    out: list[dict[str, Any]] = []
+    for r in all_rows:
+        if str(r["anchor_id"]) in recent:
+            continue
+        out.append(dict(r))
+        if len(out) >= remaining:
+            break
+    return out
 
 
 def submit_anchor_score(store, judge: str, anchor_id: str,
@@ -1622,6 +1691,15 @@ def submit_anchor_score(store, judge: str, anchor_id: str,
         "VALUES (?,?,?,?,?) ON CONFLICT(judge,anchor_id) DO UPDATE SET "
         "total=excluded.total, hard_fail=excluded.hard_fail, created_at=excluded.created_at",
         (judge, anchor_id, total, 1 if hard_fail else 0, time.time()))
+    meta = _anchor_meta(store, judge)
+    started = float(meta.get("refresh_started_at") or 0.0)
+    if started > 0 and _refresh_scored_count(store, judge, started) >= CALIBRATION_REFRESH_ANCHORS:
+        store.execute(
+            "INSERT INTO gate_anchor_meta (judge, calibrated_at, refresh_started_at) "
+            "VALUES (?,?,NULL) ON CONFLICT(judge) DO UPDATE SET "
+            "calibrated_at=excluded.calibrated_at, refresh_started_at=NULL",
+            (judge, time.time()),
+        )
     bias = anchor_bias(store, judge)
     done = store.query_one(
         "SELECT COUNT(*) n FROM gate_anchor_scores WHERE judge=?", (judge,))["n"]
@@ -1863,6 +1941,11 @@ def submit_score(store, task_id: str, judge: str, body: dict[str, Any]) -> dict[
         dims["continuity"] = min(int(dims["continuity"]), PHOTOREAL_CONTINUITY_CAP)
 
     total = sum(dims.values())
+    if (not hard_fail) and style_verdict == "photoreal-leaning":
+        # D9 acceptance: 0 shot photoreal-leaning lọt green. Với cap continuity=12
+        # các chiều khác tối đa 80 → tổng tối đa 92 = ngưỡng pass; chặn trần 91
+        # để artefact lệch chất liệu rõ không bao giờ pass (vẫn không hard_fail).
+        total = min(total, PASS_THRESHOLD - 1)
     need_score = int(row["threshold"] or PASS_THRESHOLD)
     verdict = "pass" if total >= need_score else ("weak" if total >= need_score - 15 else "fail")
     if hard_fail:

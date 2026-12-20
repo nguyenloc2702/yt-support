@@ -279,3 +279,64 @@ def test_long_script_quality_gate_blocks_degenerate_and_allows_full_script(store
         "blocking_issues": [], "fix_instructions": "",
     }, auto_promote=False)
     assert crit["stage"] == "ready_for_production"
+
+
+def test_submit_script_enforces_strict_callout_rules(store):
+    """P0-1: script gate dùng cùng luật strict với prompt authoring."""
+    psvc = prop_mod.ProposalService(store)
+    created = psvc.create_proposal("muse-01", {
+        "title": "Strict callout at script gate",
+        "hook": "A paradox hook written for the strict callout script gate test.",
+        "mode": "long_video", "style_profile": "3d_exploded", "target_seconds": 1080,
+        "paradox": "Short labels are not shorter ideas",
+        "key_numbers": ["420 tonnes", "$843 million"],
+        "visual_scenes": ["Board room", "Cap table"],
+    })
+    job = sf.create_job_from_proposal(store, created["proposal"]["id"], actor="owner")
+    sf.submit_research(store, job["id"], "muse-02", {
+        "fact_ledger": _sample_ledger(), "references": _sample_refs(),
+    })
+    base = {
+        "hook_4_sentences": ["One.", "Two is longer.", "Three is longer still.", "Four is the longest sentence here."],
+        "era_anchor": "2023-2026", "cast_archetypes": ["founder", "board", "investor"],
+        "chapters": [
+            {"title": f"Chapter {i}", "text": f"Chapter {i} body", "palette": "navy", "lighting_mood": "cold"}
+            for i in range(1, 5)
+        ],
+    }
+
+    def _shots(first_callout):
+        out = []
+        for i in range(1, 19):
+            filler = " ".join(f"beat{i}word{j}" for j in range(1, 115))
+            shot = {
+                "index": i, "shot_type": "scene", "duration_sec": 60,
+                "narration": f"Shot {i}: 420 tonnes of station hardware; {filler}",
+            }
+            if i == 1 and first_callout is not None:
+                shot["callout_spec"] = first_callout
+            out.append(shot)
+        return out
+
+    with pytest.raises(sf.ScriptFactoryError) as e_long:
+        sf.submit_script(store, job["id"], "muse-03", {**base, "shots": _shots({
+            "items": [{"kind": "stat_card", "value": "420", "unit": "TONNES",
+                       "start_sec": 1.0, "end_sec": 9.0}],
+        })})
+    assert e_long.value.code == "callout_too_long"
+
+    with pytest.raises(sf.ScriptFactoryError) as e_many:
+        sf.submit_script(store, job["id"], "muse-03", {**base, "shots": _shots({
+            "items": [
+                {"kind": "stat_card", "value": "420", "start_sec": 0.5, "end_sec": 3.0},
+                {"kind": "stat_card", "value": "2030", "start_sec": 3.5, "end_sec": 6.0},
+                {"kind": "stat_card", "value": "$843M", "start_sec": 6.5, "end_sec": 9.0},
+            ],
+        })})
+    assert e_many.value.code == "too_many_callouts"
+
+    ok = sf.submit_script(store, job["id"], "muse-03", {**base, "shots": _shots({
+        "items": [{"kind": "stat_card", "value": "420", "unit": "TONNES",
+                   "start_sec": 1.0, "end_sec": 4.0}],
+    })})
+    assert ok["stage"] == "needs_critique"

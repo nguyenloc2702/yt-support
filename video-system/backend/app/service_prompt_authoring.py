@@ -98,13 +98,29 @@ _PHOTOREAL_RE = re.compile(
 )
 _NEGATION_RE = re.compile(r"\b(?:no|not|never|avoid|without|non-?)\b", re.IGNORECASE)
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+|\n+")
+# Số có đơn vị/ký hiệu (giữ % × $) hoặc số trần; lọc nhiễu aspect ratio/fps ở dưới.
 _NUM_ANCHOR_RE = re.compile(
-    r"(?:[$€£]\s?\d[\d.,]*|\b\d[\d.,]*\s?(?:%|percent|million|billion|trillion|"
-    r"thousand|tonnes?|tons?|kg|km/h|mph|km|meters?|metres?|watts?|mw|gw|kw|years?|"
-    r"months?|days?|hours?|minutes?|seconds?)?\b)",
+    r"[$€£]\s?\d[\d.,]*"
+    r"|\b\d[\d.,]*\s?(?:%|×)"
+    r"|\b\d[\d.,]*\s?(?:percent|million|billion|trillion|thousand|tonnes?|tons?|"
+    r"kg|km/h|mph|km|metres?|meters?|watts?|mw|gw|kw|years?|months?|days?|hours?|"
+    r"minutes?|seconds?)\b"
+    r"|\b\d[\d.,]*\b",
+    re.IGNORECASE,
+)
+_NOISE_ANCHOR_RE = re.compile(
+    r"(?:\b\d{3,4}\s*[x×]\s*\d{3,4}\b|\b\d+\s*:\s*\d+\b|\b\d+\s*fps\b)",
     re.IGNORECASE,
 )
 _PROPER_ANCHOR_RE = re.compile(r"\b([A-Z][A-Za-z0-9'\-]+(?:\s+[A-Z][A-Za-z0-9'\-]+)*)\b")
+_ACTION_ANCHOR_RE = re.compile(
+    r"\b(lands?|takes?\s+off|rises?|falls?|opens?|closes?|rotates?|spins?|moves?|"
+    r"walks?|turns?|lifts?|drops?|explodes?|assembles?|disassembles?|floats?|"
+    r"flies|flying|drifts?|glows?|flashes?|pours?|extends?|folds?|unfolds?|"
+    r"cracks?|breaks?|points?|reaches?|signs?|writes?|stamps?|swings?|tilts?|"
+    r"slides?|shrinks?|expands?|hovers?|orbits?|docks?|launches?|pulses?)\b",
+    re.IGNORECASE,
+)
 _ANCHOR_STOP = frozenset({
     "the", "a", "an", "this", "that", "these", "those", "in", "on", "at", "but",
     "and", "or", "no", "not", "every", "one", "two", "three", "four", "five",
@@ -117,14 +133,28 @@ _ANCHOR_STOP = frozenset({
     "keyframe", "clip", "narration", "visual", "prompt", "must", "avoid",
     "include", "render", "create", "make", "place", "position", "composition",
     "motion", "animation", "duration", "aspect", "ratio", "cinema", "cinematic",
-    "photorealistic", "stylized", "exploded", "works", "no", "clean", "bold",
+    "photorealistic", "stylized", "exploded", "works", "clean", "bold",
     "flat", "vector", "editorial", "illustration", "soft", "rich", "warm",
     "cool", "dark", "bright", "shallow", "depth", "field", "feature", "quality",
+    "view", "angle", "side", "front", "back", "full", "overall", "static",
+    "stylised", "surface", "form", "rounded", "matte", "subtle", "strong",
+    "soft", "red", "blue", "green", "gold", "golden", "white", "black", "grey",
+    "gray", "glass", "glassy", "translucent", "solid", "transparent", "huge",
+    "giant", "small", "tiny", "large", "tall", "short", "round", "circular",
 })
+_ANCHOR_ADJ = frozenset({
+    "red", "blue", "green", "gold", "golden", "white", "black", "grey", "gray",
+    "glass", "glassy", "translucent", "solid", "transparent", "huge", "giant",
+    "small", "tiny", "large", "tall", "short", "round", "circular", "matte",
+    "dark", "bright", "warm", "cool", "soft", "bold", "clean", "stylized",
+    "cinematic", "wide", "close", "medium", "low", "high",
+})
+# Cue so sánh/đo lường trong thoại: số + % / × / times / đơn vị, hoặc từ so sánh.
 _COMPARATIVE_CUE_RE = re.compile(
-    r"\b(twice|double|triple|half|quarter|two\s+times|three\s+times|"
-    r"faster|slower|cheaper|more\s+than|less\s+than|larger\s+than|smaller\s+than|"
-    r"\d+(?:[.,]\d+)?\s?(?:x|×|times|%|percent))\b",
+    r"\b(?:twice|double|triple|half|quarter|two\s+times|three\s+times|"
+    r"faster|slower|cheaper|more\s+than|less\s+than|larger\s+than|smaller\s+than)\b"
+    r"|\b\d+(?:[.,]\d+)?\s?(?:%|percent|×|x\b|times\b)"
+    r"|\b\d+(?:[.,]\d+)?\s?(?:million|billion|trillion|thousand)\b",
     re.IGNORECASE,
 )
 _COMPARISON_VISUAL_WORDS = (
@@ -150,65 +180,93 @@ def photoreal_guard_violation(visual_body: str) -> str | None:
     return None
 
 
-def extract_concrete_anchors(visual_body: str) -> list[str]:
-    """Neo cụ thể trong visual_prompt: con số+đơn vị, tên riêng, cụm danh từ hoa.
+def _clean_anchor_text(visual_body: str) -> str:
+    """Bỏ nhiễu aspect ratio / resolution / fps trước khi đếm neo."""
+    return _NOISE_ANCHOR_RE.sub(" ", str(visual_body or ""))
 
-    Trả danh sách đã dedupe (lowercase). Cần >=2 neo khác đối tượng.
+
+def extract_concrete_anchors(visual_body: str) -> list[str]:
+    """Neo cụ thể trong visual_prompt, xếp theo độ mạnh:
+
+    1. con số kèm đơn vị/%/$/× (giữ nguyên `27%`, `$1.25T`, `2032`)
+    2. tên riêng (kể cả đứng đầu câu nếu không phải từ dừng)
+    3. hành động vật lý rõ (lands/rotates/opens...)
+    4. cụm danh từ sau mạo từ (a red helicopter → helicopter)
+
+    Trả danh sách đã dedupe, ưu tiên neo mạnh trước để seed must_show.
     """
-    body = str(visual_body or "")
-    found: list[str] = []
+    body = _clean_anchor_text(visual_body)
+    strong: list[str] = []
+    medium: list[str] = []
+    weak: list[str] = []
     seen: set[str] = set()
 
-    def _add(raw: str) -> None:
-        key = " ".join(raw.strip().lower().split())
+    def _add(bucket: list[str], raw: str) -> None:
+        key = " ".join(str(raw).strip().lower().split())
         if key and key not in seen and len(key) >= 2:
             seen.add(key)
-            found.append(key)
+            bucket.append(key)
 
     for m in _NUM_ANCHOR_RE.finditer(body):
         tok = m.group(0).strip()
         if any(ch.isdigit() for ch in tok):
-            _add(tok)
+            _add(strong, tok)
+
     for sentence in _SENTENCE_SPLIT_RE.split(body):
         sent = sentence.strip()
         if not sent:
             continue
-        first_word_end = len(sent.split(" ", 1)[0])
         for m in _PROPER_ANCHOR_RE.finditer(sent):
             phrase = m.group(1).strip()
-            # bỏ cụm mở đầu câu (chữ hoa đầu câu không phải tên riêng)
             if m.start() == 0:
-                parts = phrase.split()
-                if len(parts) < 2:
-                    continue
-                phrase = " ".join(parts[1:])
-                if len(phrase) < 2:
-                    continue
+                # Chữ hoa đầu câu vẫn có thể là tên riêng (Microsoft/OpenAI);
+                # chỉ bỏ từ dừng/đầu câu thông thường.
+                words0 = [w.lower() for w in re.split(r"[\s\-]+", phrase) if w]
+                if not words0 or all(w in _ANCHOR_STOP for w in words0):
+                    if len(words0) < 2:
+                        continue
+                    phrase = " ".join(phrase.split()[1:])
+                    if len(phrase) < 2:
+                        continue
             words = [w.lower() for w in re.split(r"[\s\-]+", phrase) if w]
             if not words or all(w in _ANCHOR_STOP for w in words):
                 continue
-            _add(phrase)
-    return found
+            if len(words) == 1 and words[0] in _ANCHOR_STOP:
+                continue
+            _add(medium, phrase)
+
+    for m in _ACTION_ANCHOR_RE.finditer(body):
+        _add(weak, m.group(0).strip())
+
+    # Cụm danh từ sau mạo từ: "a red helicopter" → "helicopter"
+    for m in re.finditer(r"\b(?:a|an|the|its|his|her|their)\s+([a-z][a-z\-]{3,}(?:\s+[a-z][a-z\-]{3,}){0,2})", body):
+        chunk = [w for w in m.group(1).split() if w.lower() not in _ANCHOR_STOP and w.lower() not in _ANCHOR_ADJ]
+        if chunk:
+            _add(weak, chunk[-1])
+
+    return strong + medium + weak
 
 
 def missing_visual_cues(narration: str, visual_body: str, must_show_terms: list[str] | None = None) -> list[str]:
     """Cue đo lường trong lời thoại chưa được hình hoá trong visual_prompt/must_show.
 
-    Vd "twice as fast" phải có baseline/cặp so sánh trong hình; con số phải
-    xuất hiện trong prompt. Trả danh sách cue thiếu.
+    - Cue có số (%, ×, times, million...): số đó phải xuất hiện như một token số
+      trong prompt/must_show (so token, không so substring: "2" ≠ "2025").
+    - Cue so sánh bằng chữ (twice/faster/half...): hình phải có baseline/cặp so sánh.
     """
     narr = str(narration or "")
     vis = " ".join(str(visual_body or "").lower().split())
     extra = " ".join(str(x).lower() for x in (must_show_terms or []))
     hay = vis + " " + extra
+    hay_nums = {x.replace(",", "") for x in re.findall(r"\d+(?:[.,]\d+)?", hay)}
     missing: list[str] = []
     for m in _COMPARATIVE_CUE_RE.finditer(narr):
-        cue = m.group(1).strip()
+        cue = m.group(0).strip()
         low = cue.lower()
-        digits = re.sub(r"[^0-9]", "", cue)
-        if digits:
-            # cue số/%; chấp nhận số xuất hiện trong prompt hoặc must_show
-            if digits not in re.sub(r"[^0-9]", "", hay):
+        m_num = re.search(r"\d+(?:[.,]\d+)?", cue)
+        if m_num:
+            num = m_num.group(0).replace(",", "")
+            if num not in hay_nums:
                 missing.append(cue)
             continue
         if not any(w in hay for w in _COMPARISON_VISUAL_WORDS):
@@ -496,10 +554,32 @@ def latest_prompt_rejection(store: Store, item_id: str, shot_index: int) -> dict
     }
 
 
+def _job_duration(store: Store, item_id: str) -> float:
+    """Độ dài job (giây): ưu tiên items.target_seconds, fallback audio_end_sec cuối."""
+    try:
+        row = store.query_one("SELECT target_seconds FROM items WHERE id=?", (item_id,)) or {}
+        dur = float(row.get("target_seconds") or 0.0)
+    except Exception:  # noqa: BLE001
+        dur = 0.0
+    if dur > 0:
+        return dur
+    try:
+        last = store.query_one(
+            "SELECT MAX(audio_end_sec) AS t FROM shots WHERE item_id=? AND status != 'superseded'",
+            (item_id,),
+        ) or {}
+        return float(last.get("t") or 0.0)
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
 def get_prompt_context(store: Store, item_id: str, shot_index: int) -> dict[str, Any]:
     ensure(store)
     idx = int(shot_index)
-    item = store.query_one("SELECT id, title, style_lock_version, pipeline_version FROM items WHERE id=?", (item_id,))
+    item = store.query_one(
+        "SELECT id, title, style_lock_version, pipeline_version FROM items WHERE id=?",
+        (item_id,),
+    )
     if not item:
         raise PromptAuthoringError(404, f"Không tìm thấy item {item_id}.", "item_not_found")
     shot = store.query_one(
@@ -534,13 +614,7 @@ def get_prompt_context(store: Store, item_id: str, shot_index: int) -> dict[str,
             callout_spec = None
 
     try:
-        dur_total = float(item.get("target_seconds") or 0.0)
-        if dur_total <= 0:
-            last_shot = store.query_one(
-                "SELECT MAX(audio_end_sec) AS t FROM shots WHERE item_id=? AND status != 'superseded'",
-                (item_id,),
-            )
-            dur_total = float((last_shot or {}).get("t") or 0.0)
+        dur_total = _job_duration(store, item_id)
         budget_used = overlays.count_job_callouts(store, item_id)
         budget_max = overlays.max_cards_per_job(dur_total)
     except Exception:  # noqa: BLE001
@@ -864,11 +938,7 @@ def submit_prompt_draft(
 
     budget_warnings: list[str] = []
     try:
-        last_shot = store.query_one(
-            "SELECT MAX(audio_end_sec) AS t FROM shots WHERE item_id=? AND status != 'superseded'",
-            (item_id,),
-        )
-        dur_total = float((last_shot or {}).get("t") or 0.0)
+        dur_total = _job_duration(store, item_id)
         if dur_total > 0:
             chk = overlays.check_callout_budget(store, item_id, dur_total)
             if not chk["ok"]:
@@ -878,6 +948,28 @@ def submit_prompt_draft(
                 )
     except Exception:  # noqa: BLE001
         pass
+
+    if anchor_warnings or cue_warnings or budget_warnings:
+        # Phase A telemetry: đếm được qua events (không chỉ log/response).
+        try:
+            store.execute(
+                "INSERT INTO events (id,item_id,shot_id,type,actor,payload_json,at) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (
+                    new_id("evt"), item_id, shot["id"], "prompt.authoring_warnings",
+                    author,
+                    json.dumps({
+                        "shot_index": idx,
+                        "anchors_count": len(anchors_found),
+                        "anchor_warnings": anchor_warnings,
+                        "cue_warnings": cue_warnings,
+                        "budget_warnings": budget_warnings,
+                    }, ensure_ascii=False),
+                    time.time(),
+                ),
+            )
+        except Exception:  # noqa: BLE001 — telemetry không được chặn draft
+            pass
 
     return {
         "ok": True,

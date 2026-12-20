@@ -1422,6 +1422,10 @@ class BoardService:
                     payload["show_bible_excerpt"] = pctx["show_bible_excerpt"]
                     payload["motion_prompt"] = pctx["motion_prompt"]
                     payload["callout_spec"] = pctx["callout_spec"]
+                    if pctx.get("callout_budget"):
+                        # P1-4: author thấy đã dùng / ngân sách card ngay trong
+                        # payload work/next (trước đây chỉ tính ở context nội bộ).
+                        payload["callout_budget"] = pctx["callout_budget"]
                     payload["references"] = pctx["references"]
                     payload["prev_narration"] = pctx["prev_narration"]
                     payload["next_narration"] = pctx["next_narration"]

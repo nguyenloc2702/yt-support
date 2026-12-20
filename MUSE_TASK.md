@@ -159,6 +159,9 @@ Luật cứng:
 
 - **Không tự chấm artefact mình tạo.** Server chặn, nhưng đừng thử.
 - **Không chấm qua mô tả.** Không tải file mà chấm là gian — phiếu bị loại.
+- **Bắt buộc `style_verdict`** (`matte` | `photoreal-leaning` | `unclear`) trong mọi phiếu
+  keyframe/clip (thiếu → `422 style_verdict_required`). `photoreal-leaning` → server clamp
+  `continuity ≤12`, tổng trần 91 (không pass xanh).
 - Ngưỡng lấy từ `task.threshold`. **Đọc task, đừng đoán.** Mặc định **92** cho
   cả keyframe và clip; thumbnail **90**.
 - **Điểm cuối là TRUNG BÌNH CỘNG của các giám khảo, không phải MIN.**

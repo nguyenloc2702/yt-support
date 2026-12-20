@@ -11,6 +11,7 @@
 - `narration` của shot
 - `must_show` / `must_not_show` (nếu có)
 - ảnh/clip artefact
+- `style_profile` của show (palette/chất liệu/ánh sáng — để chấm `continuity` và gửi `style_verdict`; KHÔNG phải `visual_prompt`)
 
 ## Bị cấm xem
 
@@ -179,8 +180,9 @@ shot,fidelity,specificity,continuity,readability,craft,total,verdict,evidence
 ## Style gate v2 (2026-12-20)
 
 - Mỗi phiếu keyframe/clip **bắt buộc** gửi `style_verdict` ∈ `{matte, photoreal-leaning, unclear}`.
-- `style_verdict = photoreal-leaning` → server tự clamp `continuity ≤ 12` (không hard_fail,
-  giữ nguyên tắc contract). Tổng < 92 → phải kèm `fix_instruction` để regen.
+- `style_verdict = photoreal-leaning` → server tự clamp `continuity ≤ 12` và chặn trần
+  tổng ≤ 91 (không hard_fail, không bao giờ pass xanh). Tổng < 92 → phải kèm
+  `fix_instruction` để regen.
 - Clip: so `style_profile` của show TRƯỚC, keyframe chỉ là tham chiếu thứ cấp.
 
 ## Calibration (2026-12-20)

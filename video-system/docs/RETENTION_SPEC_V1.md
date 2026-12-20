@@ -74,7 +74,9 @@ Không dùng dialogue cho cả phim. Tỷ lệ: **10–20% tổng thời lượn
 
 ### Gate
 
-- Mỗi card phải đọc được ở 120 px chiều rộng.
+- Mỗi card phải đọc được ở 120 px chiều rộng. (Callout strict 2026-12-20: value ≤16 ký tự,
+  font sàn 0.85× ≈ 3.5% chiều cao khung, không nới box — card mới tự đạt ngưỡng này;
+  card cũ dài bị co tối đa 15% rồi truncate `…`, không tràn.)
 - Không quá 2 font/trim.
 - Không đặt chữ lên vùng rối.
 

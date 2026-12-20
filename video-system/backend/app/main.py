@@ -3737,6 +3737,9 @@ def get_work_next(request: Request = None):
         store, board, caller, privileged=_is_board_privileged(caller, scope))
     if dispatched.get("shot"):
         return done(dispatched)
+    if dispatched.get("reason") == "system_frozen":
+        # Freeze là toàn cục: không được rơi xuống thumbnail/factory/final_qc_review.
+        return done(dispatched)
     # Hết việc gen/chấm mới phát việc thumbnail — điều kiện cứng để assemble/publish.
     # Dispatcher cũ không phát việc này, nên phát ở đây: vẫn work/next, vẫn qua preflight.
     active_item = prod_queue.active_item(store)

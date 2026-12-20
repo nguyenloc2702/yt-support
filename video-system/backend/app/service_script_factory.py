@@ -723,7 +723,10 @@ def submit_script(store: Store, job_id: str, caller: str, body: dict[str, Any]) 
         cspec = s.get("callout_spec")
         if cspec:
             try:
-                cspec = overlays.validate_callout_spec(cspec)
+                # P0-1: script gate dùng CÙNG luật strict với prompt authoring để
+                # lỗi callout lộ ngay lúc viết kịch bản, không đợi tới prompt draft.
+                cspec = overlays.validate_callout_spec(
+                    cspec, strict=overlays.STRICT_CALLOUT_RULES)
             except overlays.OverlayError as exc:
                 raise ScriptFactoryError(exc.status_code, f"shot #{i}: {exc.message}", exc.code)
         dur = float(s.get("duration_sec") or 12.0)

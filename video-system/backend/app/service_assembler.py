@@ -855,6 +855,7 @@ class AssemblerService:
         assembled_ok = False
         final_qc_report: dict[str, Any] | None = None
         export_qc: dict[str, Any] | None = None
+        final_qc_hold = False
         try:
             v_spec = RENDER_SPEC["video"]
             width = int(v_spec["width"])
@@ -1202,6 +1203,37 @@ class AssemblerService:
                 except Exception:  # noqa: BLE001
                     pass
                 self.items.event(item_id, None, "todo.final_qc", actor, final_qc_report)
+                if final_qc.FINAL_QC_BLOCK:
+                    # Phase B — chặn TRƯỚC khi ghi asset/DB (review 2026-12-20:
+                    # kiểm sau khi insert asset để lại asset mồ côi + link file lỗi).
+                    budget_bad = (final_qc_report.get("callout_budget") or {}).get("ok") is False
+                    if not final_qc_report.get("ok") or budget_bad:
+                        rounds = int((self.store.query_one(
+                            "SELECT COUNT(*) AS n FROM events WHERE item_id=? "
+                            "AND type='todo.final_qc_blocked'", (item_id,)) or {}).get("n") or 0)
+                        self.items.event(item_id, None, "todo.final_qc_blocked", actor, {
+                            "issues": final_qc_report.get("issues"),
+                            "round": rounds + 1,
+                        })
+                        if rounds + 1 >= 3:
+                            self.store.execute(
+                                "UPDATE items SET error_detail=?, updated_at=? WHERE id=?",
+                                ("needs_owner: final QC technical fail 3 rounds: "
+                                 + str(final_qc_report.get("issues")), now(), item_id),
+                            )
+                            self.items.event(item_id, None, "todo.final_qc_needs_owner", actor, {
+                                "reason": "technical_fail_3_rounds",
+                                "issues": final_qc_report.get("issues"),
+                            })
+                            raise FinalQCBlockedError(
+                                "needs_owner: final QC technical fail 3 rounds"
+                            )
+                        raise FinalQCBlockedError(
+                            f"Final QC không đạt (Phase B): issues={final_qc_report.get('issues')}"
+                        )
+                    # Technical OK → giữ item ở assembling, chờ 2 judge chấm rubric
+                    # (D5: mean <92 chặn completed). submit_final_review sẽ chốt.
+                    final_qc_hold = True
             else:
                 # Deterministic container output when running unit tests with synthetic byte fixtures
                 final_dur = round(plan["total_planned_ms"] / 1000.0, 3) if allow_shortfall else min(audio_dur, round(plan["covered_planned_ms"] / 1000.0, 3))
@@ -1232,12 +1264,30 @@ class AssemblerService:
                 "cumulative_duration_sec=?, error_detail=NULL, updated_at=? WHERE id=?",
                 (ast_id, 1 if subtitles_actually_burned else 0, final_dur, t, item_id),
             )
-            if final_qc_report is not None and final_qc.FINAL_QC_BLOCK:
-                budget_bad = (final_qc_report.get("callout_budget") or {}).get("ok") is False
-                if not final_qc_report.get("ok") or budget_bad:
-                    raise FinalQCBlockedError(
-                        f"Final QC không đạt (Phase B): issues={final_qc_report.get('issues')}"
-                    )
+            if final_qc_hold:
+                # Phase B: giữ assembling + chờ phiếu chấm final (work/next →
+                # final_qc_review). Pass → submit_final_review chuyển completed.
+                self.items.event(item_id, None, "todo.final_qc_hold", actor, {
+                    "reason": "awaiting_final_review",
+                    "final_duration_sec": final_dur,
+                    "final_qc": final_qc_report,
+                })
+                assembled_ok = True
+                return {
+                    "item_id": item_id,
+                    "status": domain.ItemStatus.ASSEMBLING.value,
+                    "awaiting_final_review": True,
+                    "final_video_url": f"/api/v1/todos/{item_id}/final-video",
+                    "final_duration_sec": final_dur,
+                    "audio_duration_sec": audio_dur,
+                    "planned_duration_ms": plan["total_planned_ms"],
+                    "videos_concatenated": len(plan_layers),
+                    "videos_assembled": [int(lyr["seq_num"]) for lyr in plan_layers],
+                    "shortfall_warning": progress["shortfall_warning"],
+                    "final_qc": final_qc_report,
+                    "export_qc": export_qc,
+                    "gate_report": gate_report,
+                }
             self.items.transition(
                 item_id, domain.ItemStatus.COMPLETED.value, actor=actor,
                 reason=(

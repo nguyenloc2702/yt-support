@@ -108,13 +108,13 @@ trước khi viết, bám `show_bible_excerpt` (`chapter.palette`, `era_anchor`,
 ## 5. Chấm mù — `blind_gate`
 
 Mở **hết** `artifact_url`, `keyframe_url` (khi chấm clip) và **tất cả** `reference_urls`.
-Chỉ thấy narration + `must_show` / `must_not_show` + ảnh. Không thấy prompt, tên file, model.
+Chỉ thấy narration + `must_show` / `must_not_show` + ảnh + `style_profile` (palette/chất liệu/ánh sáng của show — được phép xem để chấm `continuity`/`style_verdict`). Không thấy `visual_prompt`/`prompt_used`, tên file, model.
 
 | Chiều | Điểm | Hỏi gì |
 |---|---|---|
 | `fidelity` | 30 | Khớp **vật thật** trong `reference_urls` và lời thoại. Sai silhouette / bịa chi tiết → `hard_fail` |
 | `specificity` | 20 | Đúng bố cục, góc máy, hành động đặc thù của shot |
-| `continuity` | 20 | Khớp `style_profile`; clip phải nối tiếp `keyframe_url` (đổi hình khối/ánh sáng → `continuity=0` + `hard_fail`) |
+| `continuity` | 20 | Khớp `style_profile`; clip phải nối tiếp `keyframe_url` (đổi hình khối/bố cục → `continuity=0` + `hard_fail`; lệch chất liệu rõ → `style_verdict=photoreal-leaning`, server clamp `continuity ≤12`, KHÔNG hard_fail) |
 | `readability` | 15 | Sạch, không rối; keyframe không có chữ/số |
 | `craft` | 15 | Ánh sáng, vật liệu, chuyển động |
 
@@ -150,7 +150,7 @@ Body nộp (bắt buộc `style_verdict` từ 2026-12-20):
 ```
 
 `style_verdict` ∈ `matte` | `photoreal-leaning` | `unclear` — thiếu → `422 style_verdict_required`.
-`photoreal-leaning` → server clamp `continuity ≤ 12` (total tụt, có thể phải kèm `fix_instruction`).
+`photoreal-leaning` → server clamp `continuity ≤ 12` và chặn trần tổng ≤ 91 (không pass xanh; có thể phải kèm `fix_instruction`).
 
 ### 5b. Hiệu chuẩn giám khảo — `gate/anchors` (chấm 1 lần, khi rảnh)
 
@@ -168,8 +168,9 @@ POST /api/v1/gate/anchors/{anchor_id}/score
 
 - Chấm **đúng rubric mục 5** (cùng 5 chiều, cùng luật `hard_fail`), mở hết ảnh.
 - Body **không** có `fix_instruction`: `{"fidelity":28,"specificity":19,"continuity":19,"readability":14,"craft":14,"hard_fail":false}`
-- Khi `work/next` trả `no_work` (hoặc owner dặn): chấm tối đa **5 mẫu** còn thiếu rồi dừng.
-  `anchors` rỗng = bạn đã chấm xong bộ mẫu.
+- Khi `work/next` trả `no_work` (hoặc owner dặn): chấm **hết** `anchors` server trả rồi dừng
+  (bộ mới 12 mẫu; cần đủ **10 mẫu** mới có bias; quá 40 phiếu server trả 3 mẫu để chấm lại).
+  `anchors` rỗng = bạn đã chấm xong / chưa đến kỳ.
 - Chấm đúng những gì bạn thấy — đây là đo *mắt của bạn*, không phải để lấy điểm.
 
 ---
@@ -181,6 +182,10 @@ POST /api/v1/gate/anchors/{anchor_id}/score
 | `401` | Login lại **1 lần** rồi thử tiếp |
 | `403` `self_review` / `self_judge_forbidden` / `self_critique_forbidden` | Bỏ qua, dừng |
 | `422` (`clip_static_or_frozen`, `clip_duration_out_of_range`, `callout_spec_required_for_numbers`, `character_*`, aspect 16:9) | Đọc đúng `code`, sửa trúng, nộp lại **tối đa 1 lần** |
+| `422` `style_verdict_required` | Phiếu keyframe/clip thiếu `style_verdict` (`matte` \| `photoreal-leaning` \| `unclear`) |
+| `422` `callout_value_missing` / `callout_value_too_long` / `callout_label_too_long` / `callout_unit_too_long` / `callout_too_short` / `callout_too_long` / `callout_overlap` / `too_many_callouts` | Sửa `callout_spec` theo D1: ≤2 card, value ≤4 từ & ≤16 ký tự, label ≤32, unit ≤8, 1.5–4.0s, không chồng |
+| `422` `photoreal_requested` | Bỏ mô tả photoreal/NASA photo/raw footage khỏi `visual_prompt` |
+| `422` `insufficient_anchors` / `missing_visual_cue` | (Phase B) thêm ≥2 neo cụ thể / hình hoá cue đo lường trong thoại |
 | `428` `preflight_required` | Làm lại bước 1 |
 | `429` | Chờ 30 giây |
 

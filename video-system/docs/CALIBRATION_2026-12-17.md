@@ -1,3 +1,5 @@
+> **SUPERSEDED 2026-12-20** — bộ anchor 20 mẫu cũ đã thay bằng 12 mẫu mới; xem `docs/CALIBRATION_2026-12-20.md`. Tài liệu này giữ làm lịch sử.
+
 # Hiệu chuẩn giám khảo (calibration) — 2026-12-17
 
 Mục tiêu: có **bộ mẫu chuẩn** để biết cổng chấm mù (`RUBRIC_100@v1`) đang chấm đúng

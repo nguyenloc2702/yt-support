@@ -75,9 +75,9 @@ def probe_streams(path: str | Path) -> dict[str, Any] | None:
     }
     for s in data.get("streams") or []:
         kind = s.get("codec_type")
+        # CHỈ đọc duration của stream — không fallback về container duration
+        # (chính container duration đã che lỗi video ngắn hơn audio 1.105s ở ISS v9).
         dur = _to_float(s.get("duration"))
-        if dur is None:
-            dur = out["format"]["duration"]
         info = {
             "codec": s.get("codec_name"),
             "duration": dur,
@@ -126,11 +126,16 @@ def measure_loudness(path: str | Path) -> tuple[float | None, float | None]:
     return lufs, tp
 
 
-def detect_segments(path: str | Path) -> dict[str, list[float]]:
-    """Mốc black/freeze/silence (giây) qua ffmpeg detect filters."""
+def detect_segments(path: str | Path) -> dict[str, Any]:
+    """Mốc black/freeze/silence (giây) qua ffmpeg detect filters.
+
+    Trả kèm `error` (str|None): ffmpeg lỗi/timeout/thiếu binary → error khác None
+    để run_final_qc chặn (fail-closed), không im lặng cho qua như trước.
+    """
     exe = _ffmpeg()
-    out: dict[str, list[float]] = {"black": [], "freeze": [], "silence": []}
+    out: dict[str, Any] = {"black": [], "freeze": [], "silence": [], "error": None}
     if not exe:
+        out["error"] = "ffmpeg_unavailable"
         return out
     try:
         res = subprocess.run(
@@ -141,7 +146,11 @@ def detect_segments(path: str | Path) -> dict[str, list[float]]:
              "-f", "null", "-"],
             capture_output=True, text=True, timeout=300, check=False,
         )
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+        return out
+    if res.returncode != 0:
+        out["error"] = f"ffmpeg_exit_{res.returncode}"
         return out
     text = (res.stderr or "") + "\n" + (res.stdout or "")
     out["black"] = [round(float(x), 3) for x in re.findall(r"black_start:\s*([0-9.]+)", text)]
@@ -230,6 +239,10 @@ def run_final_qc(
             blocking.append("av_duration_mismatch")
     else:
         checks["av_duration_match"] = False
+        if video is not None and audio is not None:
+            # Có cả 2 stream nhưng thiếu duration stream → không thể xác minh A/V.
+            issues.append("av_duration_unavailable")
+            blocking.append("av_duration_unavailable")
 
     if expected_audio_dur is not None and a_dur is not None:
         audio_ok = abs(a_dur - float(expected_audio_dur)) <= AUDIO_ITEM_TOL_SEC
@@ -260,17 +273,26 @@ def run_final_qc(
         checks["true_peak_ok"] = None
 
     segs = detect_segments(p)
-    result["segments"] = segs
-    checks["no_black"] = not segs["black"]
-    checks["no_freeze"] = not segs["freeze"]
-    checks["no_long_silence"] = not segs["silence"]
-    if segs["black"]:
+    seg_err = segs.get("error")
+    result["segments"] = {
+        "black": segs.get("black") or [],
+        "freeze": segs.get("freeze") or [],
+        "silence": segs.get("silence") or [],
+    }
+    checks["no_black"] = not result["segments"]["black"] and not seg_err
+    checks["no_freeze"] = not result["segments"]["freeze"] and not seg_err
+    checks["no_long_silence"] = not result["segments"]["silence"] and not seg_err
+    if seg_err:
+        issues.append("segment_detection_unavailable")
+        blocking.append("segment_detection_unavailable")
+        result["segment_error"] = seg_err
+    if result["segments"]["black"]:
         issues.append("black_detected")
         blocking.append("black_detected")
-    if segs["freeze"]:
+    if result["segments"]["freeze"]:
         issues.append("freeze_detected")
         blocking.append("freeze_detected")
-    if segs["silence"]:
+    if result["segments"]["silence"]:
         issues.append("long_silence")
         blocking.append("long_silence")
 

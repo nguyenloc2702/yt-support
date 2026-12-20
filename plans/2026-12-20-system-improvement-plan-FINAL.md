@@ -245,3 +245,29 @@ stream, fail-closed khi thiếu ffprobe).
 
 **Lưu ý Phase A→B:** bật Phase B chỉ cần set env + restart: `VIDEO_FINAL_QC_BLOCK=1`,
 `VIDEO_ANCHOR_RULES=block` (không cần deploy code mới).
+
+## 10. Vòng review chéo 2 subagent + tự review (2026-12-21)
+
+Hai reviewer độc lập (Hy4 Flash) đọc plan + diff, chạy test; phát hiện 12 lỗi thực, đã sửa hết kèm test hồi quy:
+
+| Reviewer | Phát hiện | Sửa |
+|---|---|---|
+| A | Regex cue `%`/`×` chết vì `\b` cuối | `_NUM_ANCHOR_RE` / `_COMPARATIVE_CUE_RE` tách nhánh; test `50%`, `2×` + token compare |
+| A | `extract_concrete_anchors` yếu/nhiễu (`16:9`, `1920x1080`, `fps`) | Ưu tiên số+tên riêng+hành động+vật thể; lọc noise; test |
+| A | `photoreal-leaning` vẫn pass 92 | Chặn trần tổng `PASS_THRESHOLD-1 = 91` (không hard_fail); test |
+| A | `continuity_clause` mâu thuẫn `style_gate_clause` | Clause ưu tiên `style_profile`, photoreal clamp không hard_fail |
+| A | `callout_budget` không có trong payload `work/next` | Copy vào payload prompt-review |
+| A | Docs còn "5 mẫu", thiếu mã lỗi strict | Cập nhật RUBRIC_100, MUSE_GUIDE_V3, MUSE_TASK.md, prompt paste |
+| B | `needs_calibration` refresh chỉ hỏi lại 1 anchor | Bảng `gate_anchor_meta.refresh_started_at`; đủ 3 anchor mới tắt cờ; test |
+| B | Final QC fail-open: `probe_streams` fallback container duration | Bỏ fallback; thiếu stream duration → `av_duration_unavailable` block; test |
+| B | `detect_segments` lỗi ffmpeg bị nuốt | Trả `error`, block `segment_detection_unavailable`; test |
+| B | Phase B chặn SAU khi insert asset | Chuyển block TRƯỚC insert; giữ `assembling` + hold; 3 vòng → `needs_owner` |
+| B | Judge final QC chưa calibration/self-review/phiếu 4 | Bắt buộc `_bias != None`, chặn tự chấm (actor `todo.final_qc`/`todo.assembled`), tối đa 3 phiếu |
+| Tự review | `next_final_review_task` giao lại judge đã chấm (lệch UNIQUE) | Skip judge đã có phiếu cho item (all-time) |
+| Tự review | Ráp lại reset bộ đếm vòng fail rubric → lặp vô hạn | Đếm `todo.final_qc_review_failed` all-time; `needs_owner` cũ chỉ chặn nếu sau `todo.final_qc` mới nhất |
+| Tự review | Script gate còn validate callout lenient | `service_script_factory` dùng `strict=STRICT_CALLOUT_RULES`; test 3 mã lỗi |
+| Tự review | Docs thiếu trần 91 | Bổ sung RUBRIC_100 + MUSE_GUIDE_V3 |
+
+**Kiểm chứng:** `ruff check backend tests tools` pass; suite tracked `1289 passed, 90 skipped` (24 fail còn lại thuộc 4 file test **untracked** của nhánh WIP khác — thiếu `active_capability_cooldown`, `detect_weak_motion_phrases`, hero-assets route — không nằm trong repo/CI).
+
+**Tồn đọng nhỏ (không chặn deploy):** `build_callout_spec` cố ý giữ cửa sổ 20–85% cho job cũ (strict đã ép ở script gate + prompt draft); P1-1 hook 3 dòng mới ở docs, chưa có lint tự động trong script factory; chưa có integration test assembler Phase B đầy đủ với ffmpeg (đã có unit test + smoke file ISS v9 thật); `next_anchors` ưu tiên fail/hard_fail ở chu kỳ refresh, lần chấm đầu vẫn theo thứ tự `n`.

@@ -166,9 +166,11 @@ def test_photoreal_leaning_clamps_continuity_to_12(store):
     out = bg.submit_score(store, tid, "muse-judge", _vote(
         total=95, style_verdict="photoreal-leaning", continuity=19, craft=15, fidelity=30,
         specificity=20, readability=15,
+        fix_instruction="Thay chất liệu photoreal bằng matte stylized 3D cho đúng style show.",
     ))
-    # 30+20+12+15+15 = 92 → vẫn pass nhưng continuity bị clamp 12, không hard_fail
-    assert out["received"]["total"] == 92
+    # 30+20+12+15+15 = 92 nhưng photoreal-leaning bị chặn trần 91 → không bao giờ pass xanh
+    assert out["received"]["total"] == 91
+    assert out["received"]["verdict"] == "weak"
     row = store.query_one(
         "SELECT continuity, style_verdict, total FROM blind_gate_scores WHERE task_id=? AND judge=?",
         (tid, "muse-judge"),
@@ -236,6 +238,16 @@ def test_needs_calibration_and_next_anchors_refresh(store):
     nxt2 = bg.next_anchors(store, "muse-x")
     assert len(nxt2) == 3
     assert any("11" in a["anchor_id"] or "12" in a["anchor_id"] for a in nxt2)
+    # Chu kỳ refresh phải đủ 3 anchor mới tắt cờ — chấm 1 anchor xong vẫn còn 2.
+    body_ok = {"fidelity": 30, "specificity": 20, "continuity": 20, "readability": 15, "craft": 15}
+    bg.submit_anchor_score(store, "muse-x", nxt2[0]["anchor_id"], body_ok)
+    assert bg.needs_calibration(store, "muse-x") is True
+    nxt3 = bg.next_anchors(store, "muse-x")
+    assert len(nxt3) == 2
+    for a in nxt3:
+        bg.submit_anchor_score(store, "muse-x", a["anchor_id"], body_ok)
+    assert bg.needs_calibration(store, "muse-x") is False
+    assert bg.next_anchors(store, "muse-x") == []
 
 
 def test_anchor_summary_exposes_last_calibrated_and_needs_calibration(store):
@@ -301,3 +313,94 @@ def test_prompt_context_shows_budget_and_draft_warns_when_exceeded(store):
         "no_callout_reason": "x",
     })
     assert draft["budget_warnings"], "vượt ngân sách card → phải warn ở Phase A"
+
+
+# --------------------------------------------------------------------------- #
+# Bổ sung theo review chéo 2026-12-20: cue %/×, neo vật thể/hành động, block mode
+# --------------------------------------------------------------------------- #
+def test_cue_detects_percent_and_times_with_token_compare():
+    assert pa.missing_visual_cues("Growth was 50% this year.", "A chart on the wall.") == ["50%"]
+    assert pa.missing_visual_cues("Growth was 50% this year.", "A gauge reads 50% in gold.") == []
+    # "2×" không được pass oan vì prompt có "2025"
+    cues = pa.missing_visual_cues("The new jet is 2× faster.", "In 2025 a jet flies.")
+    assert "2×" in cues and "faster" in cues, cues
+    assert pa.missing_visual_cues("The new jet is 2× faster.", "Baseline jet next to a 2× longer jet.") == []
+    # đơn vị million cũng là cue số
+    assert pa.missing_visual_cues("It cost 5 million dollars.", "A gold tower in the room.") == ["5 million"]
+
+
+def test_extract_anchors_counts_objects_actions_and_keeps_percent():
+    a = pa.extract_concrete_anchors("A red helicopter lands on a glass rooftop.")
+    assert len(a) >= 2, a
+    b = pa.extract_concrete_anchors("Microsoft dominates the boardroom.")
+    assert any("microsoft" in x for x in b), b
+    c = pa.extract_concrete_anchors("Microsoft holds 27% while Sam Altman owns 0 shares.")
+    assert "27%" in c, c
+    # nhiễu aspect ratio / resolution không được thành neo
+    d = pa.extract_concrete_anchors("16:9 frame at 1920x1080 24fps with a gold tower.")
+    assert all(x not in {"16", "9", "16:9", "1920", "1080"} for x in d), d
+    assert any("tower" in x for x in d), d
+
+
+def test_seed_must_show_prefers_strong_anchors_and_drops_aspect_noise(store):
+    prefix = _style_prefix()
+    _seed_item(
+        store,
+        visual_prompt=prefix + " 16:9 frame, Microsoft tower with 27% stake beside Sam Altman at 0 shares.",
+    )
+    task = bg.create_task(store, {
+        "item_id": "itm_h", "artifact_kind": "keyframe", "artifact_seq": 1,
+        "generator": "muse-gen", "narration": "Microsoft holds 27% while Altman holds none.",
+    }, "owner")
+    row = store.query_one("SELECT must_show_json FROM blind_gate_tasks WHERE task_id=?", (task["task_id"],))
+    seeded = __import__("json").loads(row["must_show_json"] or "[]")
+    assert seeded, seeded
+    assert all("16:9" not in x and "1920" not in x for x in seeded), seeded
+    assert any("microsoft" in x or "27%" in x or "altman" in x for x in seeded), seeded
+
+
+def test_anchor_rules_block_mode_returns_422(store, monkeypatch):
+    _seed_item(store)
+    prefix = _style_prefix()
+    monkeypatch.setattr(pa, "STRICT_ANCHOR_RULES", "block")
+    with pytest.raises(pa.PromptAuthoringError) as e:
+        pa.submit_prompt_draft(store, "itm_h", 1, "muse-01", {
+            "visual_prompt": prefix + " A big station floating in space.",
+            "motion_prompt": "Solar arrays rotate while the station drifts over the cloud layer.",
+            "callout_spec": {"items": [{"kind": "stat_card", "value": "420", "unit": "TONNES",
+                                        "label": "MASS", "start_sec": 0.5, "end_sec": 3.0}]},
+            "no_callout_reason": "x",
+        })
+    assert (e.value.status_code, e.value.code) == (422, "insufficient_anchors")
+
+
+def test_missing_visual_cue_block_mode_returns_422(store, monkeypatch):
+    _seed_item(store, narration="The jet is twice as fast as the old one.")
+    prefix = _style_prefix()
+    monkeypatch.setattr(pa, "STRICT_ANCHOR_RULES", "block")
+    with pytest.raises(pa.PromptAuthoringError) as e:
+        pa.submit_prompt_draft(store, "itm_h", 1, "muse-01", {
+            "visual_prompt": prefix + " Microsoft tower with 27% stake beside Sam Altman at 0 shares.",
+            "motion_prompt": "Solar arrays rotate while the station drifts over the cloud layer.",
+            "callout_spec": {"items": [{"kind": "stat_card", "value": "420", "unit": "TONNES",
+                                        "label": "MASS", "start_sec": 0.5, "end_sec": 3.0}]},
+            "no_callout_reason": "x",
+        })
+    assert (e.value.status_code, e.value.code) == (422, "missing_visual_cue")
+
+
+def test_callout_budget_boundary_40_vs_41_cards():
+    import json as _json
+    from backend.app import service_overlays as ov
+
+    class _Stub:
+        def __init__(self, n):
+            self.n = n
+
+        def query(self, *_a, **_k):
+            items = [{"kind": "stat_card", "value": "1"} for _ in range(self.n)]
+            return [{"callout_spec_json": _json.dumps({"items": items})}]
+
+    assert ov.check_callout_budget(_Stub(40), "itm", 784)["ok"] is True
+    bad = ov.check_callout_budget(_Stub(41), "itm", 784)
+    assert bad["ok"] is False and bad["budget"] == 40 and bad["used"] == 41

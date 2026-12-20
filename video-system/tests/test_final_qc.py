@@ -69,13 +69,16 @@ def test_missing_file_and_missing_probe_fail_closed(tmp_path, monkeypatch):
     assert res2["ok"] is False and "probe_unavailable" in res2["issues"]
 
 
-def test_true_peak_warn_only(tmp_path):
-    p = _make_av(tmp_path, 3.0, 3.0, name="hot.mp4", loud_tp=0.0)
+def test_true_peak_warn_only(tmp_path, monkeypatch):
+    p = _make_av(tmp_path, 3.0, 3.0, name="hot.mp4")
+    # Cố định phép đo để test không phụ thuộc phiên bản ffmpeg: LUFS đạt chuẩn,
+    # true peak -0.8 dBFS (> -1) → chỉ warn, không chặn ok.
+    monkeypatch.setattr(fq, "measure_loudness", lambda _p: (-14.0, -0.8))
     res = fq.run_final_qc(p)
-    # true peak > -1 → warn, không phải blocking
-    if res["true_peak_dbfs"] is not None and res["true_peak_dbfs"] > -1.0:
-        assert "true_peak_too_hot" in res["issues"]
-        assert "true_peak_too_hot" not in res["blocking_issues"]
+    assert res["true_peak_dbfs"] == -0.8
+    assert "true_peak_too_hot" in res["issues"]
+    assert "true_peak_too_hot" not in res["blocking_issues"]
+    assert res["ok"] is True, res
 
 
 def test_contact_sheet_created(tmp_path):
@@ -125,3 +128,45 @@ def test_loudnorm_autofix_brings_hot_audio_to_target(tmp_path):
     assert asm._loudnorm_fix_audio(hot, fixed) is True
     after, _ = fq.measure_loudness(fixed)
     assert after is not None and abs(after - (-14.0)) <= 1.0
+
+
+def test_probe_does_not_fall_back_to_container_duration(tmp_path, monkeypatch):
+    import json as _json
+    from types import SimpleNamespace
+    fake = {
+        "format": {"duration": "10.0"},
+        "streams": [
+            {"codec_type": "video", "codec_name": "h264", "duration": "3.0"},
+            {"codec_type": "audio", "codec_name": "aac"},  # thiếu duration stream
+        ],
+    }
+    monkeypatch.setattr(fq, "_ffprobe", lambda: "ffprobe")
+    monkeypatch.setattr(
+        fq.subprocess, "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout=_json.dumps(fake), stderr=""),
+    )
+    probe = fq.probe_streams(tmp_path / "x.mp4")
+    assert probe["video"]["duration"] == 3.0
+    assert probe["audio"]["duration"] is None, "không được fallback container duration"
+
+
+def test_missing_stream_duration_blocks(tmp_path, monkeypatch):
+    p = _make_av(tmp_path, 3.0, 3.0)
+    fake_probe = {
+        "format": {"duration": 3.0}, "video": {"duration": None}, "audio": {"duration": None},
+    }
+    monkeypatch.setattr(fq, "probe_streams", lambda _p: fake_probe)
+    res = fq.run_final_qc(p)
+    assert res["ok"] is False
+    assert "av_duration_unavailable" in res["blocking_issues"]
+
+
+def test_segment_detection_error_blocks(tmp_path, monkeypatch):
+    p = _make_av(tmp_path, 3.0, 3.0)
+    monkeypatch.setattr(fq, "detect_segments", lambda _p: {
+        "black": [], "freeze": [], "silence": [], "error": "ffmpeg_exit_1",
+    })
+    res = fq.run_final_qc(p)
+    assert res["ok"] is False
+    assert "segment_detection_unavailable" in res["blocking_issues"]
+    assert res["segment_error"] == "ffmpeg_exit_1"

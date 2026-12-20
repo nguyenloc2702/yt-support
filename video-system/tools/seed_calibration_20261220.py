@@ -84,13 +84,24 @@ def pick_anchors(conn):
             "task_id": r["task_id"], "score": 0, "hard_fail": 1,
             "note": f"HARD_FAIL clip seq {r['artifact_seq']} · {r['judge']} · {(r['hard_fail_reason'] or '')[:60]}",
         })
+    # D10: anchor hard_fail keyframe phải là "thiếu must_show" (ưu tiên), fallback
+    # bất kỳ keyframe hard_fail nào nếu DB không có mẫu đúng loại.
     rows = _rows(
         conn,
         "SELECT t.task_id, t.artifact_kind, t.artifact_seq, s.judge, s.hard_fail_reason "
         "FROM blind_gate_tasks t JOIN blind_gate_scores s ON s.task_id=t.task_id "
         "WHERE t.status='failed' AND s.hard_fail=1 AND t.artifact_kind='keyframe' "
+        "AND lower(s.hard_fail_reason) LIKE '%must_show%' "
         "ORDER BY t.created_at DESC LIMIT 1",
     )
+    if not rows:
+        rows = _rows(
+            conn,
+            "SELECT t.task_id, t.artifact_kind, t.artifact_seq, s.judge, s.hard_fail_reason "
+            "FROM blind_gate_tasks t JOIN blind_gate_scores s ON s.task_id=t.task_id "
+            "WHERE t.status='failed' AND s.hard_fail=1 AND t.artifact_kind='keyframe' "
+            "ORDER BY t.created_at DESC LIMIT 1",
+        )
     for r in rows:
         anchors.append({
             "task_id": r["task_id"], "score": 0, "hard_fail": 1,

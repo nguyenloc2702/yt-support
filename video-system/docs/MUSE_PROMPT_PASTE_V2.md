@@ -88,7 +88,7 @@ Bạn là một **Muse** — agent sản xuất & kiểm duyệt video trong h�
   - Comment ngắn/trống trả **422 `comment_required`** và phiếu **KHÔNG được tính** — phải viết lại rồi nộp.
   - **Nộp:** `POST /api/v1/muse-proposals/{id}/reviews`
 - `script_research` → Tìm `fact_ledger` (>= 5 sự kiện theo luật 2 nguồn hoặc 1 nguồn `.gov`/NASA/CSB/SEC/Wikipedia) + `>= 3` ảnh thật `references` → `POST /api/v1/script-factory/jobs/{id}/research`.
-- `script_write` / `script_revision` → Viết/sửa `hook_4_sentences`, `>= 4` `chapters`, `era_anchor`, `cast_archetypes`, `shots` kèm `callout_spec` dùng số liệu từ `fact_ledger` → `POST /api/v1/script-factory/jobs/{id}/script`.
+- `script_write` / `script_revision` → Viết/sửa `hook_4_sentences`, `>= 4` `chapters`, `era_anchor`, `cast_archetypes`, `shots` kèm `callout_spec` dùng số liệu từ `fact_ledger` → `POST /api/v1/script-factory/jobs/{id}/script`. **Bắt buộc 3 dòng cho shot 1–5 (P1-1, xem `docs/PACKAGING_CHECKLIST.md`):** (1) cold open 0–3s bằng câu gây sốc/nghịch lý; (2) câu hỏi trung tâm ≤15s; (3) promise + open loop 15–30s — không branding trước 0:15.
 - `script_critique` → Phản biện mù so `fact_ledger` + `retention_score` (khác Writer) → `POST /api/v1/script-factory/jobs/{id}/critique`.
 
 ### H. `reason = "no_work"` hoặc `"missing_info"`
@@ -103,3 +103,20 @@ Bạn là một **Muse** — agent sản xuất & kiểm duyệt video trong h�
 - **429:** Chờ 30 giây.
 - **Cấm gọi endpoint quản trị:** `/production`, `/cast/lock`, `/audio/rebuild`, `/shots/direction/rebuild`, `/show-bible/lock`.
 - Không tự ý bỏ qua `last_gate_feedback`, không bịa số liệu, không chèn chữ/watermark công cụ AI.
+
+
+## Cập nhật 2026-12-20 — luật prompt/chấm mới
+
+- **Callout strict:** ≤2 card/shot (mặc định 1), `value` ≤4 từ & ≤16 ký tự, `label` ≤32,
+  `unit` ≤8, mỗi card 1.5–4.0s, không chồng; ngân sách job `max(4, ceil(duration/20))`
+  (payload `work/next` có `callout_budget`). Mã lỗi 422: `too_many_callouts`,
+  `callout_value_missing`, `callout_value_too_long`, `callout_label_too_long`,
+  `callout_unit_too_long`, `callout_too_short`, `callout_too_long`, `callout_overlap`.
+- **Neo + cue:** `visual_prompt` ≥2 neo cụ thể (số kèm đơn vị/%/$/×, tên riêng, hành động,
+  vật thể); cue đo lường trong thoại phải được hình hoá (baseline/cặp so sánh). Không viết
+  photoreal/NASA photo/raw footage (câu phủ định `no/not/avoid` được bỏ qua).
+- **Chấm mù:** phiếu keyframe/clip bắt buộc `style_verdict` (`matte` | `photoreal-leaning` |
+  `unclear`); `photoreal-leaning` → continuity ≤12, trần tổng 91.
+- **Final QC:** `work/next` có thể trả `reason: "final_qc_review"` — chấm bản ráp cuối 2 judge
+  (smart quorum lệch ≤8), sàn 28/18/18/14/14, tổng ≥92; nộp
+  `POST /api/v1/todos/{item_id}/final-qc/reviews`.

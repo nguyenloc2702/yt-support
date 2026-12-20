@@ -28,7 +28,7 @@
 | `needs_keyframe` | Gen keyframe **100% không chữ** đúng `style_block` + `references`. | `POST /api/v1/todos/{id}/images` (`kind=keyframe`) |
 | `needs_thumbnail` | Gen Thumbnail 16:9 điểm nhấn cao. | `POST /api/v1/todos/{id}/images` (`kind=thumbnail`) |
 | `script_critique` | Phản biện mù `fact_ledger` & nhịp giữ chân >= 90/100 (khác Writer). | `POST /api/v1/script-factory/jobs/{id}/critique` |
-| `script_revision` / `script_write` | Viết/sửa kịch bản từ `fact_ledger` + `>= 4` chương + `callout_spec`. | `POST /api/v1/script-factory/jobs/{id}/script` |
+| `script_revision` / `script_write` | Viết/sửa kịch bản từ `fact_ledger` + `>= 4` chương + `callout_spec`. **Shot 1–5 bắt buộc 3 dòng:** cold open 0–3s · câu hỏi trung tâm ≤15s · promise+open loop 15–30s (không branding trước 0:15) — xem `docs/PACKAGING_CHECKLIST.md`. | `POST /api/v1/script-factory/jobs/{id}/script` |
 | `script_research` | Thu `>= 5` fact (2 nguồn hoặc 1 nguồn `.gov`/NASA/CSB/SEC) + `>= 3` ảnh thật. | `POST /api/v1/script-factory/jobs/{id}/research` |
 | `long_proposal_review` | Chấm mù pitch video dài trên 4 trục (`>= 9.0/10`). Comment bắt buộc ≥ 40 ký tự, nêu chứng cứ, và phải nêu rõ đồng ý hay phản đối comment của người chấm trước (đọc `reviews[].comment` trong payload). **Bắt buộc gửi `heat_check: "hot"` nếu `evidence.heat.tier == "hot"`, ngược lại `"not_hot"`** — thiếu/lệch tier → `422`; `not_hot` không ép fail nhưng đủ 2 phiếu pass mà heat không hot thì proposal bị `parked` (không tới owner). | `POST /api/v1/muse-proposals/{id}/reviews` |
 | `daily_scout` | Tự cào nguồn theo `script_factory.brief` (quota 2/muse/ngày, cutoff 17:00) → nộp proposal kèm `evidence` (`source_url`, `source_name`, `observed`, `observed_at`). | `POST /api/v1/muse-proposals` |
