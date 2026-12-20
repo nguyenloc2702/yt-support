@@ -183,6 +183,7 @@ def next_final_review_task(store: Store, caller: str) -> dict[str, Any] | None:
         rows = store.query(
             "SELECT DISTINCT e.item_id FROM events e JOIN items i ON i.id = e.item_id "
             "WHERE e.type='todo.final_qc' AND i.status='completed' "
+            "AND i.final_video_asset_id IS NOT NULL "
             "ORDER BY e.item_id ASC"
         )
     except Exception:  # noqa: BLE001

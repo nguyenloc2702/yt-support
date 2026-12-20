@@ -3733,15 +3733,6 @@ def get_work_next(request: Request = None):
             "claim_lease_until": sp["claim_lease_until"],
             "shadow_prompt": sp["payload"],
         })
-    fr_task = final_qc_review.next_final_review_task(store, caller)
-    if fr_task:
-        return done({
-            "shot": None,
-            "reason": "final_qc_review",
-            "item_id": fr_task["item_id"],
-            "claim_lease_until": None,
-            "final_qc_review": fr_task,
-        })
     dispatched = work_dispatch.next_work(
         store, board, caller, privileged=_is_board_privileged(caller, scope))
     if dispatched.get("shot"):
@@ -3819,6 +3810,18 @@ def get_work_next(request: Request = None):
         factory_task = script_factory.first_daily_scout_task(store, caller)
     if factory_task:
         return done(factory_task)
+    # P1-5: việc chấm bản ráp cuối xếp SAU cùng — không được giành suất với
+    # shot/thumbnail/factory (đo 2026-12-20: đặt trước work_dispatch làm
+    # work/next trả final_qc_review thay vì needs_thumbnail của job đang chạy).
+    fr_task = final_qc_review.next_final_review_task(store, caller)
+    if fr_task:
+        return done({
+            "shot": None,
+            "reason": "final_qc_review",
+            "item_id": fr_task["item_id"],
+            "claim_lease_until": None,
+            "final_qc_review": fr_task,
+        })
     return done(dispatched)
 
 

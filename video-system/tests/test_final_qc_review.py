@@ -17,8 +17,9 @@ def store(tmp_path):
     fr.ensure(st)
     now = time.time()
     st.execute(
-        "INSERT INTO items (id,title,type,status,style_lock_version,pipeline_version,created_at,updated_at) "
-        "VALUES ('itm_fr','Final Job','long_video','completed','3d_exploded',2,?,?)",
+        "INSERT INTO items (id,title,type,status,style_lock_version,pipeline_version,"
+        "final_video_asset_id,created_at,updated_at) "
+        "VALUES ('itm_fr','Final Job','long_video','completed','3d_exploded',2,'ast_final',?,?)",
         (now, now),
     )
     st.execute(
