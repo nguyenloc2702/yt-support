@@ -1071,7 +1071,9 @@ def _daily_scout_task(brief: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def first_daily_scout_task(store: Store, caller: str) -> dict[str, Any] | None:
+def first_daily_scout_task(
+    store: Store, caller: str, *, now: float | None = None
+) -> dict[str, Any] | None:
     """Bảo đảm MỖI scout có ít nhất 1 proposal daily/ngày.
 
     Trả daily_scout khi daily supply bật, round đang mở, caller là scout, còn
@@ -1083,7 +1085,7 @@ def first_daily_scout_task(store: Store, caller: str) -> dict[str, Any] | None:
     try:
         if not service_daily_supply.load_daily_config().get("enabled"):
             return None
-        brief = service_daily_supply.muse_brief(store, caller)
+        brief = service_daily_supply.muse_brief(store, caller, now=now)
     except Exception:  # noqa: BLE001 — daily lỗi không được chặn dispatch
         return None
     if not _daily_scout_ready(brief):
@@ -1093,7 +1095,9 @@ def first_daily_scout_task(store: Store, caller: str) -> dict[str, Any] | None:
     return _daily_scout_task(brief)
 
 
-def next_factory_task(store: Store, caller: str, proposals_svc: Any = None) -> dict[str, Any] | None:
+def next_factory_task(
+    store: Store, caller: str, proposals_svc: Any = None, *, now: float | None = None
+) -> dict[str, Any] | None:
     """Trả 1 task Script Factory cho Muse khi dây chuyền chính đang rảnh.
 
     Ưu tiên: script_critique → script_revision → script_write → script_research
@@ -1112,7 +1116,7 @@ def next_factory_task(store: Store, caller: str, proposals_svc: Any = None) -> d
     #    (kể cả khi buffer script đã đầy hay hàng chấm còn việc): bảo đảm mỗi
     #    ngày mỗi scout có ít nhất 1 ý tưởng daily. Sau khi nộp 1 cái, scout trở
     #    lại thứ tự thường (chấm đề xuất trước, rồi mới scout tiếp ở step 4.5).
-    first_scout = first_daily_scout_task(store, caller)
+    first_scout = first_daily_scout_task(store, caller, now=now)
     if first_scout:
         return first_scout
 
@@ -1225,7 +1229,7 @@ def next_factory_task(store: Store, caller: str, proposals_svc: Any = None) -> d
         daily_enabled = False
     if daily_enabled:
         try:
-            brief = service_daily_supply.muse_brief(store, caller)
+            brief = service_daily_supply.muse_brief(store, caller, now=now)
         except Exception:  # noqa: BLE001 — DailySupplyError/DB lỗi → bỏ qua bước này
             brief = None
         if _daily_scout_ready(brief):

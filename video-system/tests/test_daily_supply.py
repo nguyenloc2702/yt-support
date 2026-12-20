@@ -615,30 +615,38 @@ def test_notify_owner_respects_daily_notify_mode(store, svc, monkeypatch):
 # --------------------------------------------------------------------------- #
 
 def test_next_factory_task_daily_scout(store, monkeypatch):
-    assert sf.next_factory_task(store, "muse-01") is None  # disabled → flow cũ
+    # Cố định giờ trong khung mở round (09:00) — không phụ thuộc giờ chạy test
+    # (sau 17:00 round đã cutoff thì daily_scout không phát).
+    day = ds.local_day()
+    tz = ds.load_daily_config()["timezone"]
+    open_now = ds._at_time(day, "09:00", tz)
+    assert sf.next_factory_task(store, "muse-01", now=open_now) is None  # disabled → flow cũ
 
     _enable(monkeypatch)
-    task = sf.next_factory_task(store, "muse-01")
+    task = sf.next_factory_task(store, "muse-01", now=open_now)
     assert task is not None and task["reason"] == "daily_scout"
     assert task["script_factory"]["submit_endpoint"] == "/api/v1/muse-proposals"
     assert task["script_factory"]["brief"]["is_scout"] is True
 
     # Không phải scout → không daily_scout
-    assert sf.next_factory_task(store, "muse-99") is None
+    assert sf.next_factory_task(store, "muse-99", now=open_now) is None
 
     # Hết quota → không daily_scout
     monkeypatch.setenv("VIDEO_DAILY_SUPPLY_QUOTA", "0")
-    assert sf.next_factory_task(store, "muse-01") is None
+    assert sf.next_factory_task(store, "muse-01", now=open_now) is None
 
 
 def test_next_factory_task_daily_scout_stops_at_target(store, svc, monkeypatch):
     _enable(monkeypatch, target=1)
     _fake_heat(monkeypatch, 60.0)
     monkeypatch.setattr(ds, "verify_url", lambda *a, **k: True)
+    day = ds.local_day()
+    tz = ds.load_daily_config()["timezone"]
+    open_now = ds._at_time(day, "09:00", tz)
     svc.create_proposal(
         "muse-01", _evidence_body("Target filled topic", url="https://example.com/t1")
     )
-    assert sf.next_factory_task(store, "muse-01") is None
+    assert sf.next_factory_task(store, "muse-01", now=open_now) is None
 
 
 # --------------------------------------------------------------------------- #
@@ -658,7 +666,7 @@ def test_round_helpers_and_tick(store, svc, monkeypatch):
     assert row1["status"] == "open"
     assert row1["cutoff_at"] == ds._at_time(day, "17:00", tz)
     assert row1["deliver_at"] == ds._at_time(day, "20:00", tz)
-    assert row1["target_n"] == 6
+    assert row1["target_n"] == ds.load_daily_config()["target_per_day"]
     assert store.query_one(
         "SELECT COUNT(*) c FROM proposal_supply_days WHERE day=?", (day,)
     )["c"] == 1
@@ -1385,10 +1393,13 @@ def test_first_daily_scout_guaranteed_before_buffer_and_review(store, svc, monke
     monkeypatch.setattr(ds, "verify_url", lambda *a, **k: True)
     # Buffer đầy giả lập → nếu không có bảo đảm thì next_factory_task trả None.
     monkeypatch.setattr(sf, "_ready_buffer_count", lambda _st: 99)
+    day = ds.local_day()
+    tz = ds.load_daily_config()["timezone"]
+    open_now = ds._at_time(day, "09:00", tz)
 
-    brief = ds.muse_brief(store, "muse-01")
+    brief = ds.muse_brief(store, "muse-01", now=open_now)
     assert brief["submitted_by_caller_today"] == 0
-    task = sf.next_factory_task(store, "muse-01")
+    task = sf.next_factory_task(store, "muse-01", now=open_now)
     assert task is not None and task["reason"] == "daily_scout"
     assert task["script_factory"]["brief"]["submitted_by_caller_today"] == 0
 
@@ -1396,41 +1407,13 @@ def test_first_daily_scout_guaranteed_before_buffer_and_review(store, svc, monke
     svc.create_proposal(
         "muse-01", _evidence_body("Guaranteed daily topic", url="https://example.com/guar1")
     )
-    assert ds.muse_brief(store, "muse-01")["submitted_by_caller_today"] == 1
-    assert sf.first_daily_scout_task(store, "muse-01") is None
-    assert sf.next_factory_task(store, "muse-01") is None
+    assert ds.muse_brief(store, "muse-01", now=open_now)["submitted_by_caller_today"] == 1
+    assert sf.first_daily_scout_task(store, "muse-01", now=open_now) is None
+    assert sf.next_factory_task(store, "muse-01", now=open_now) is None
 
     # Scout khác chưa nộp hôm nay vẫn có suất; không phải scout thì không.
-    assert sf.first_daily_scout_task(store, "muse-02")["reason"] == "daily_scout"
-    assert sf.first_daily_scout_task(store, "muse-99") is None
-
-
-def test_first_daily_scout_guaranteed_before_buffer_and_review(store, svc, monkeypatch):
-    """Mỗi scout có ít nhất 1 suất daily_scout/ngày: ưu tiên trước buffer cap và
-    trước hàng chấm; nộp 1 proposal daily xong thì hết suất bảo đảm."""
-    _enable(monkeypatch)
-    _fake_heat(monkeypatch, 60.0)
-    monkeypatch.setattr(ds, "verify_url", lambda *a, **k: True)
-    # Buffer đầy giả lập → nếu không có bảo đảm thì next_factory_task trả None.
-    monkeypatch.setattr(sf, "_ready_buffer_count", lambda _st: 99)
-
-    brief = ds.muse_brief(store, "muse-01")
-    assert brief["submitted_by_caller_today"] == 0
-    task = sf.next_factory_task(store, "muse-01")
-    assert task is not None and task["reason"] == "daily_scout"
-    assert task["script_factory"]["brief"]["submitted_by_caller_today"] == 0
-
-    # Nộp 1 proposal daily → hết suất bảo đảm; buffer đầy nên không scout tiếp.
-    svc.create_proposal(
-        "muse-01", _evidence_body("Guaranteed daily topic", url="https://example.com/guar1")
-    )
-    assert ds.muse_brief(store, "muse-01")["submitted_by_caller_today"] == 1
-    assert sf.first_daily_scout_task(store, "muse-01") is None
-    assert sf.next_factory_task(store, "muse-01") is None
-
-    # Scout khác chưa nộp hôm nay vẫn có suất; không phải scout thì không.
-    assert sf.first_daily_scout_task(store, "muse-02")["reason"] == "daily_scout"
-    assert sf.first_daily_scout_task(store, "muse-99") is None
+    assert sf.first_daily_scout_task(store, "muse-02", now=open_now)["reason"] == "daily_scout"
+    assert sf.first_daily_scout_task(store, "muse-99", now=open_now) is None
 
 
 def test_evidence_original_title_saved_for_heat(store, svc, monkeypatch):
