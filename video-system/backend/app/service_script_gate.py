@@ -41,8 +41,8 @@ _SHOT_SQL = (
 _INSERT_REVIEW_SQL = (
     "INSERT INTO shot_script_reviews "
     "(id,item_id,shot_id,shot_index,script_round,reviewer,verdict,"
-    "defect_code,reason,suggestion,stale,created_at) "
-    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+    "defect_code,reason,suggestion,score,stale,created_at) "
+    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
 )
 
 
@@ -76,10 +76,12 @@ def _text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _gate_closed(shot: dict, gate_enabled: bool, approvals: int) -> bool:
+def _gate_closed(
+    shot: dict, gate_enabled: bool, approvals: int, required: int = APPROVALS_NEEDED
+) -> bool:
     return (
         effective_status(shot, gate_enabled) == "approved"
-        or approvals >= APPROVALS_NEEDED
+        or approvals >= max(1, int(required or APPROVALS_NEEDED))
     )
 
 
@@ -145,6 +147,7 @@ def _review_public(row: dict) -> dict[str, Any]:
         "defect_code": row.get("defect_code"),
         "reason": row.get("reason"),
         "suggestion": row.get("suggestion"),
+        "score": row.get("score"),
         "stale": bool(row.get("stale")),
         "created_at": row["created_at"],
     }
@@ -157,18 +160,21 @@ def _review_brief(row: dict) -> dict[str, Any]:
         "defect_code": row.get("defect_code"),
         "reason": row.get("reason"),
         "suggestion": row.get("suggestion"),
+        "score": row.get("score"),
         "created_at": row["created_at"],
     }
 
 
 def _shot_public(
-    shot_index: int, status: str, version: int, approvals: int, reject_count: int
+    shot_index: int, status: str, version: int, approvals: int, reject_count: int,
+    required: int = APPROVALS_NEEDED,
 ) -> dict[str, Any]:
     return {
         "index_num": shot_index,
         "script_status": status,
         "script_round": version,
         "approvals": approvals,
+        "approvals_required": required,
         "reject_count": reject_count,
     }
 
@@ -207,8 +213,22 @@ def submit_script_review(
     defect_code: str | None = None
     reason: str | None = None
     suggestion: str | None = None
+    feedback_score: float | None = None
     if verdict == "reject":
         defect_code, reason, suggestion = _reject_payload(body)
+    else:
+        raw_score = body.get("score")
+        if raw_score is not None:
+            try:
+                feedback_score = float(raw_score)
+            except (TypeError, ValueError):
+                raise ScriptGateError(422, "score phải là số trong 0..100.", "invalid_score")
+            if not (0.0 <= feedback_score <= 100.0):
+                raise ScriptGateError(422, "score phải nằm trong 0..100.", "invalid_score")
+        suggestion = (
+            _text(body.get("suggestion") or body.get("feedback") or body.get("comment"))
+            or None
+        )
 
     author = _text(shot.get("script_author"))
     if author and author == _text(reviewer):
@@ -224,6 +244,13 @@ def submit_script_review(
         current = dict(row)
         version = _version(current)
         approvals = _approvals_conn(conn, item_id, shot_index, version)
+        item_row = conn.execute(
+            "SELECT COALESCE(script_approvals_required,2), "
+            "COALESCE(script_feedback_required,0) FROM items WHERE id=?",
+            (item_id,),
+        ).fetchone()
+        required = max(1, min(10, int((item_row[0] if item_row else APPROVALS_NEEDED) or APPROVALS_NEEDED)))
+        feedback_required = bool(item_row[1]) if item_row else False
 
         # Cổng KHÔNG áp dụng (item chưa bật) khác với cổng ĐÃ ĐÓNG (đủ 2 duyệt).
         # Gộp hai thứ này vào cùng `gate_closed` làm người gọi tưởng phải xin
@@ -235,14 +262,27 @@ def submit_script_review(
                 f"{shot_index}. Bật `script_gate_enabled` cho item trước.",
                 "gate_disabled",
             )
-        if _gate_closed(current, gate_enabled, approvals):
+        if _gate_closed(current, gate_enabled, approvals, required):
             raise ScriptGateError(
                 409,
                 f"Script gate is already closed for shot {shot_index} "
-                f"(v{version}, {approvals} approve(s)); later votes are ignored. "
+                f"(v{version}, {approvals}/{required} approve(s)); later votes are ignored. "
                 "Open a rework ticket to reopen it.",
                 "gate_closed",
             )
+        if verdict == "approve" and feedback_required:
+            missing: list[str] = []
+            if feedback_score is None:
+                missing.append("score (0..100)")
+            if not suggestion or len(suggestion) < 20:
+                missing.append("suggestion (>=20 ký tự góp ý nội dung)")
+            if missing:
+                raise ScriptGateError(
+                    422,
+                    "Job này yêu cầu reviewer chấm điểm + góp ý nội dung khi approve: "
+                    "thiếu " + ", ".join(missing) + ".",
+                    "feedback_required",
+                )
 
         dup = conn.execute(
             "SELECT 1 FROM shot_script_reviews WHERE item_id=? AND shot_index=? "
@@ -263,11 +303,11 @@ def submit_script_review(
                 _INSERT_REVIEW_SQL,
                 (
                     review_id, item_id, shot["id"], shot_index, version,
-                    reviewer, "approve", None, None, None, 0, t,
+                    reviewer, "approve", None, None, suggestion, feedback_score, 0, t,
                 ),
             )
             approvals += 1
-            status = "approved" if approvals >= APPROVALS_NEEDED else "pending_review"
+            status = "approved" if approvals >= required else "pending_review"
             conn.execute(
                 "UPDATE shots SET script_status=?, updated_at=? WHERE id=?",
                 (status, t, shot["id"]),
@@ -285,7 +325,7 @@ def submit_script_review(
                 _INSERT_REVIEW_SQL,
                 (
                     review_id, item_id, shot["id"], shot_index, version,
-                    reviewer, "reject", defect_code, reason, suggestion, 0, t,
+                    reviewer, "reject", defect_code, reason, suggestion, None, 0, t,
                 ),
             )
             new_version = version + 1
@@ -302,9 +342,11 @@ def submit_script_review(
     return {
         "review": _review_public(review),
         "shot": _shot_public(
-            shot_index, status, new_version, approvals, reject_count
+            shot_index, status, new_version, approvals, reject_count, required
         ),
         "gate_closed": status == "approved",
+        "approvals_required": required,
+        "feedback_required": feedback_required,
     }
 
 
@@ -320,6 +362,13 @@ def script_summary(
     shot = _require_shot(store, item_id, shot_index)
     version = _version(shot)
     approvals = _approvals(store, item_id, shot_index, version)
+    item_row = store.query_one(
+        "SELECT COALESCE(script_approvals_required,2), "
+        "COALESCE(script_feedback_required,0) FROM items WHERE id=?",
+        (item_id,),
+    ) or {}
+    required = max(1, min(10, int(item_row.get("COALESCE(script_approvals_required,2)") or APPROVALS_NEEDED)))
+    feedback_required = bool(item_row.get("COALESCE(script_feedback_required,0)"))
     rows = store.query(
         "SELECT * FROM shot_script_reviews "
         "WHERE item_id=? AND shot_index=? AND stale=0 ORDER BY created_at ASC",
@@ -332,7 +381,9 @@ def script_summary(
         "script_status": effective_status(shot, gate_enabled),
         "script_round": version,
         "approvals": approvals,
+        "approvals_required": required,
+        "feedback_required": feedback_required,
         "rejects": int(shot.get("script_reject_count") or 0),
-        "gate_closed": _gate_closed(shot, gate_enabled, approvals),
+        "gate_closed": _gate_closed(shot, gate_enabled, approvals, required),
         "reviews": [_review_brief(r) for r in rows],
     }

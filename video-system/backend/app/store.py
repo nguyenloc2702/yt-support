@@ -701,7 +701,8 @@ CREATE TABLE IF NOT EXISTS shot_script_reviews (
   verdict TEXT NOT NULL,            -- approve | reject
   defect_code TEXT,                 -- bat buoc khi reject
   reason TEXT,                      -- >= 40 ky tu khi reject
-  suggestion TEXT,                  -- >= 40 ky tu khi reject
+  suggestion TEXT,                  -- >= 40 ky tu khi reject / goi y khi approve
+  score REAL,                       -- diem noi dung 0..100 (khi bat feedback)
   stale INTEGER NOT NULL DEFAULT 0,
   created_at REAL NOT NULL
 );
@@ -821,6 +822,10 @@ _ITEM_MIGRATION_COLS = [
     # Phase 1: bat cong duyet script THEO TUNG JOB. Mac dinh 0 ⇒ job dang chay
     # khong bi chan, va bat dan cho job moi.
     ("script_gate_enabled", "INTEGER DEFAULT 0"),
+    # Chính sách cổng script theo job: số phiếu approve cần (mặc định 2) và
+    # có bắt buộc reviewer chấm điểm + góp ý nội dung khi approve không.
+    ("script_approvals_required", "INTEGER DEFAULT 2"),
+    ("script_feedback_required", "INTEGER DEFAULT 0"),
     # Hen gio tu rap: scheduler dat moc khi job lan dau "san sang rap"; rap khi
     # now >= moc nay. NULL = khong cho rap (dang thieu dieu kien).
     ("auto_assemble_after", "REAL"),
@@ -843,6 +848,10 @@ _ITEM_MIGRATION_COLS = [
     ("gdrive_synced_at", "REAL"),
     ("purged_bytes", "INTEGER DEFAULT 0"),
     ("feedbacks_count", "INTEGER DEFAULT 0"),
+]
+
+_SHOT_SCRIPT_REVIEWS_MIGRATION_COLS = [
+    ("score", "REAL"),  # điểm nội dung 0..100 của reviewer (khi bật feedback)
 ]
 
 _SHOT_MIGRATION_COLS = [
@@ -1076,6 +1085,12 @@ class SQLiteStore(Store):
         for col, col_def in _MUSE_PROPOSAL_REVIEWS_MIGRATION_COLS:
             if existing_rev_cols and col not in existing_rev_cols:
                 conn.execute(f"ALTER TABLE muse_proposal_reviews ADD COLUMN {col} {col_def}")
+        existing_ssr_cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(shot_script_reviews)").fetchall()
+        }
+        for col, col_def in _SHOT_SCRIPT_REVIEWS_MIGRATION_COLS:
+            if existing_ssr_cols and col not in existing_ssr_cols:
+                conn.execute(f"ALTER TABLE shot_script_reviews ADD COLUMN {col} {col_def}")
         existing_fbk_cols = {
             r[1] for r in conn.execute("PRAGMA table_info(todo_feedbacks)").fetchall()
         }

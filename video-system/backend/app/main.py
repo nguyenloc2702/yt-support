@@ -3966,11 +3966,32 @@ async def set_script_gate(item_id: str, request: Request):
     enabled = 1 if payload.get("enabled") else 0
     if not store.query_one("SELECT 1 FROM items WHERE id=?", (item_id,)):
         raise HTTPException(404, "todo item not found")
-    store.execute(
-        "UPDATE items SET script_gate_enabled=?, updated_at=? WHERE id=?",
-        (enabled, time.time(), item_id),
-    )
-    return {"item_id": item_id, "script_gate_enabled": bool(enabled)}
+    sets = ["script_gate_enabled=?", "updated_at=?"]
+    params: list = [enabled, time.time()]
+    if payload.get("approvals_required") is not None:
+        try:
+            req_i = int(payload["approvals_required"])
+        except (TypeError, ValueError):
+            raise ApiError(422, "approvals_required phải là số nguyên 1..10.", "validation_error")
+        if not (1 <= req_i <= 10):
+            raise ApiError(422, "approvals_required phải trong khoảng 1..10.", "validation_error")
+        sets.append("script_approvals_required=?")
+        params.append(req_i)
+    if payload.get("feedback_required") is not None:
+        sets.append("script_feedback_required=?")
+        params.append(1 if payload["feedback_required"] else 0)
+    params.append(item_id)
+    store.execute(f"UPDATE items SET {', '.join(sets)} WHERE id=?", tuple(params))
+    row = store.query_one(
+        "SELECT script_gate_enabled, COALESCE(script_approvals_required,2) req, "
+        "COALESCE(script_feedback_required,0) fb FROM items WHERE id=?", (item_id,)
+    ) or {}
+    return {
+        "item_id": item_id,
+        "script_gate_enabled": bool(row.get("script_gate_enabled")),
+        "approvals_required": int(row.get("req") or 2),
+        "feedback_required": bool(row.get("fb")),
+    }
 
 
 @app.get("/api/v1/muse/stuck-shorts")

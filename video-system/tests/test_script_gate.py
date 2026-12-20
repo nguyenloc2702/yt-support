@@ -314,3 +314,44 @@ def test_null_author_allows_anyone(store_fixture):
     item_id, _ = _seed(store_fixture, author=None)
 
     assert _approve(store_fixture, item_id, "muse-a")["shot"]["approvals"] == 1
+
+
+def test_item_policy_five_reviewers_with_score_and_suggestion(store_fixture):
+    """Job bật policy 5 phiếu + bắt buộc góp ý: approve phải kèm score 0..100 và
+    suggestion >= 20 ký tự; cổng chỉ đóng ở phiếu thứ 5 (5 muse khác nhau)."""
+    item_id, _shot_id = _seed(store_fixture)
+    store_fixture.execute(
+        "UPDATE items SET script_approvals_required=5, script_feedback_required=1 WHERE id=?",
+        (item_id,),
+    )
+    with pytest.raises(gate.ScriptGateError) as e:
+        gate.submit_script_review(
+            store_fixture, item_id, IDX, "muse-a", {"verdict": "approve"}, True
+        )
+    assert e.value.code == "feedback_required"
+
+    reviewers = ["muse-a", "muse-b", "muse-c", "muse-d"]
+    for i, who in enumerate(reviewers, start=1):
+        res = gate.submit_script_review(
+            store_fixture, item_id, IDX, who,
+            {"verdict": "approve", "score": 90 + i,
+             "suggestion": f"Góp ý nội dung {i}: thêm số liệu ngày tháng và nhịp rõ hơn."},
+            True,
+        )
+        assert res["shot"]["script_status"] == "pending_review"
+        assert res["shot"]["approvals"] == i
+        assert res["gate_closed"] is False
+
+    res5 = gate.submit_script_review(
+        store_fixture, item_id, IDX, "muse-e",
+        {"verdict": "approve", "score": 95,
+         "suggestion": "Góp ý nội dung 5: chốt lại mốc 28/10/2025 cho rõ ràng."},
+        True,
+    )
+    assert res5["shot"]["script_status"] == "approved"
+    assert res5["gate_closed"] is True
+    assert res5["review"]["score"] == 95
+    summ = gate.script_summary(store_fixture, item_id, IDX, True)
+    assert summ["approvals"] == 5 and summ["approvals_required"] == 5
+    assert summ["feedback_required"] is True and summ["gate_closed"] is True
+    assert len(summ["reviews"]) == 5
