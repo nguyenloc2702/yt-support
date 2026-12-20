@@ -53,3 +53,18 @@
 - Mở đủ `artifact_url`, `keyframe_url` (với clip), và tất cả `reference_urls`.
 - Khi chấm **< 92** hoặc **`hard_fail=true`**, **BẮT BUỘC** điền `fix_instruction` chỉ rõ lỗi cụ thể + cách sửa để lượt sau sửa trúng đích.
 - Với Clip: nếu thấy `motion_qc_alert` hoặc clip chỉ lia máy/zoom trên ảnh tĩnh → `hard_fail=true` (`STATIC_PAN_ONLY`), `craft=0`.
+
+
+## Chấm bản ráp cuối — `final_qc_review` (2026-12-20)
+
+- `GET /api/v1/work/next` có thể trả `reason: "final_qc_review"` (xếp sau cùng, chỉ khi
+  không còn việc shot/thumbnail/factory). Payload `final_qc_review` gồm `final_video_url`,
+  `contact_sheet_url`, `qc_report_url`, `submit_endpoint`, `dims`, `floors`, `pass_threshold`.
+- Chấm 2 giám khảo + smart quorum: lệch ≤8 và cùng kết luận → chốt; lệch >8 hoặc trái
+  kết luận → cần phiếu thứ 3. Điểm = trung bình đã trừ bias anchor.
+- Nộp `POST /api/v1/todos/{item_id}/final-qc/reviews` với 5 chiều
+  (`fidelity` 30 · `specificity` 20 · `continuity` 20 · `readability` 15 · `craft` 15),
+  `evidence`, `fix_instruction` (bắt buộc ≥25 ký tự nếu fail). Sàn pass: 28/18/18/14/14 và tổng ≥92.
+- Xem tổng hợp: `GET /api/v1/todos/{item_id}/final-qc/review-summary`;
+  QC kỹ thuật: `GET /api/v1/todos/{item_id}/final-qc?deep=1`; contact sheet:
+  `GET /api/v1/todos/{item_id}/final-qc/contact-sheet`.

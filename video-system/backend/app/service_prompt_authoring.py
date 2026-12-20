@@ -85,8 +85,11 @@ _TEXT_REQUEST_RE = re.compile(
 # P0-4 — Photoreal guard (lớp phụ) + P0-8 — neo cụ thể & cue đo lường
 # ---------------------------------------------------------------------------
 PHOTOREAL_GUARD = True
-# "warn" (Phase A) | "block" (Phase B) | "off"
-STRICT_ANCHOR_RULES = "warn"
+# "warn" (Phase A) | "block" (Phase B) | "off" — đổi Phase B không cần deploy:
+# set env VIDEO_ANCHOR_RULES=block rồi restart.
+import os as _os
+
+STRICT_ANCHOR_RULES = _os.environ.get("VIDEO_ANCHOR_RULES", "warn").strip().lower() or "warn"
 
 _PHOTOREAL_RE = re.compile(
     r"\b(?:photorealistic|photoreal|hyper-?realistic|photo-real|raw\s+footage|"

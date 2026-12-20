@@ -109,3 +109,19 @@ def test_verify_final_export_detects_mismatch_and_handles_missing_probe(tmp_path
     monkeypatch.setattr(fq, "probe_streams", lambda _p: None)
     miss = asm._verify_final_export(good, 3.0)
     assert miss["ok"] is False and miss["reason"] == "probe_unavailable"
+
+
+def test_loudnorm_autofix_brings_hot_audio_to_target(tmp_path):
+    # audio quá to (không loudnorm) → lufs lệch -14; autofix 1 lần phải kéo về ±1 LUFS
+    hot = tmp_path / "hot.wav"
+    subprocess.run([
+        FFMPEG, "-y", "-v", "error", "-f", "lavfi",
+        "-i", "sine=frequency=440:duration=3", "-af", "volume=12dB",
+        "-ar", "48000", "-ac", "2", str(hot),
+    ], check=True, timeout=120)
+    before, _ = fq.measure_loudness(hot)
+    assert before is not None and abs(before - (-14.0)) > 0.5
+    fixed = tmp_path / "fixed.wav"
+    assert asm._loudnorm_fix_audio(hot, fixed) is True
+    after, _ = fq.measure_loudness(fixed)
+    assert after is not None and abs(after - (-14.0)) <= 1.0
