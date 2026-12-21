@@ -64,6 +64,64 @@ _KEN_BURNS_ONLY_RE = re.compile(
     r"\b(?:only\s+(?:pan|zoom|tilt)|static\s+(?:image|frame|camera\s+pan)|ken\s*burns|no\s+movement|frozen)\b",
     re.IGNORECASE,
 )
+# Pre-gen lint chuyển động (2026-12-21): motion_prompt toàn động từ đúng ngữ
+# pháp nhưng mơ hồ ("almost imperceptibly", "barely moving", "subtle motion")
+# hoặc chỉ tả camera vẫn đẻ ra clip tĩnh/Ken Burns. Chặn ngay lúc soạn prompt.
+_WEAK_MOTION_RE = re.compile(
+    r"(?:almost\s+imperceptibl[ey]|imperceptibl[ey]|barely\s+(?:moving|moves?|changes?|moved)"
+    r"|hardly\s+(?:moving|moves?|changes?)|very\s+subtle|subtle\s+(?:motion|movement|drift|change)"
+    r"|minimal\s+(?:motion|movement)|almost\s+(?:still|static|frozen))",
+    re.IGNORECASE,
+)
+_CAMERA_WORD_RE = re.compile(
+    r"(?:camera\s+(?:drift|pan|push|pull|tilt|orbit|zoom|move|dolly)"
+    r"|push[- ]in|pull[- ]out|slow\s+zoom|ken\s*burns|dolly\s+(?:in|out))",
+    re.IGNORECASE,
+)
+# Động từ chủ thể có dịch chuyển/biến đổi thấy được (không phải camera).
+_STRONG_SUBJECT_VERBS = (
+    "rotate", "rotates", "rotating", "spin", "spins", "spinning", "slide", "slides", "sliding",
+    "open", "opens", "opening", "close", "closes", "closing", "unfold", "unfolds", "fold", "folds",
+    "rise", "rises", "rising", "fall", "falls", "falling", "drop", "drops", "lift", "lifts",
+    "grow", "grows", "growing", "shrink", "shrinks", "expand", "expands", "compress", "compresses",
+    "swing", "swings", "turn", "turns", "tilt", "tilts", "bend", "bends", "crack", "cracks",
+    "extend", "extends", "retract", "retracts", "reach", "reaches", "walk", "walks", "run", "runs",
+    "move", "moves", "moving", "flow", "flows", "pour", "pours", "stream", "streams", "pass", "passes",
+    "arrive", "arrives", "ignite", "ignites", "glow", "glows", "brighten", "brightens", "pulse", "pulses",
+    "explode", "explodes", "separate", "separates", "assemble", "assembles", "disassemble", "disassembles",
+    "lock", "locks", "unlock", "unlocks", "align", "aligns", "track", "tracks", "slew", "slews",
+    "fire", "fires", "unroll", "unrolls", "sway", "sways", "orbit", "orbits", "glide", "glides",
+    "drift", "drifts", "float", "floats", "fly", "flies", "flying", "launch", "launches",
+    "dock", "docks", "undock", "undocks", "pump", "pumps", "spray", "sprays", "flash", "flashes",
+    "ripple", "ripples", "vibrate", "vibrates", "march", "marches", "point", "points", "nod", "nods",
+    "write", "writes", "type", "types", "burst", "bursts", "rush", "rushes",
+)
+
+
+def detect_weak_motion_phrases(text: Any) -> list[str]:
+    """Cụm mô tả chuyển động mơ hồ / chỉ camera → dễ sinh clip tĩnh, Ken Burns."""
+    raw = " ".join(str(text or "").split())
+    if not raw:
+        return []
+    issues: list[str] = []
+    if _WEAK_MOTION_RE.search(raw):
+        issues.append(
+            "có cụm từ mơ hồ (almost imperceptibly/barely moving/subtle motion...) — "
+            "model sẽ giữ khung tĩnh"
+        )
+    camera_only = _CAMERA_WORD_RE.findall(raw)
+    stripped = _CAMERA_WORD_RE.sub(" ", raw).lower()
+    strong_hits = [
+        v for v in _STRONG_SUBJECT_VERBS
+        if re.search(rf"\b{re.escape(v)}\b", stripped)
+    ]
+    if camera_only and not strong_hits:
+        issues.append("chỉ tả chuyển động camera (drift/push-in/zoom), không có hành động chủ thể")
+    if not strong_hits:
+        issues.append(
+            "thiếu động từ chuyển động chủ thể cụ thể (vd rotates/slides/opens/rises/swings/unfolds...)"
+        )
+    return issues
 
 # Số liệu đo lường đáng kể cần callout overlay
 _SIGNIFICANT_NUMBER_RE = re.compile(
@@ -857,6 +915,16 @@ def submit_prompt_draft(
             422,
             "`motion_prompt` phải có động từ chuyển động vật lý/chủ thể thật (không chấp nhận chỉ pan/zoom kiểu Ken Burns).",
             "motion_prompt_static_or_ken_burns",
+        )
+    weak_motion = detect_weak_motion_phrases(motion_raw)
+    if weak_motion:
+        raise PromptAuthoringError(
+            422,
+            "`motion_prompt` quá yếu để model tạo chuyển động thật: "
+            + "; ".join(weak_motion)
+            + ". Viết rõ chủ thể làm gì ở đầu → giữa → cuối (dịch chuyển/biến đổi thấy được), "
+            "không chỉ tả camera hay từ mơ hồ.",
+            "motion_prompt_weak",
         )
 
     try:

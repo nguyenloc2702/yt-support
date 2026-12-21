@@ -404,3 +404,24 @@ def test_callout_budget_boundary_40_vs_41_cards():
     assert ov.check_callout_budget(_Stub(40), "itm", 784)["ok"] is True
     bad = ov.check_callout_budget(_Stub(41), "itm", 784)
     assert bad["ok"] is False and bad["budget"] == 40 and bad["used"] == 41
+
+
+def test_weak_motion_prompt_rejected_before_generation(store):
+    """Pre-gen lint: motion_prompt mơ hồ / chỉ camera bị chặn 422 trước khi gen."""
+    assert pa.detect_weak_motion_phrases(
+        "Camera drifts slowly while the scene barely moves."
+    )
+    assert pa.detect_weak_motion_phrases(
+        "Over 30 seconds the gold slice slides out while the vault doors swing open."
+    ) == []
+    _seed_item(store)
+    prefix = _style_prefix()
+    with pytest.raises(pa.PromptAuthoringError) as e:
+        pa.submit_prompt_draft(store, "itm_h", 1, "muse-01", {
+            "visual_prompt": prefix + " Microsoft tower with 27% stake beside Sam Altman at 0 shares.",
+            "motion_prompt": "The capsule drifts almost imperceptibly while lights glow softly.",
+            "callout_spec": {"items": [{"kind": "stat_card", "value": "420", "unit": "TONNES",
+                                        "label": "MASS", "start_sec": 0.5, "end_sec": 3.0}]},
+            "no_callout_reason": "x",
+        })
+    assert (e.value.status_code, e.value.code) == (422, "motion_prompt_weak")

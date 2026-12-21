@@ -194,6 +194,10 @@ upload **6h**):
   xin clip, làm việc khác hoặc nghỉ;
 - nộp được clip mới sẽ tự gỡ cooldown; manager gỡ thủ công bằng
   `DELETE /api/v1/muse/{muse}/cooldowns?capability=clip_gen`.
+- **Clip tĩnh/Ken Burns liên tiếp:** 2 lần bị loại (cổng mù hard_fail `STATIC/KEN BURNS`
+  hoặc QC upload `422 clip_ken_burns`/`clip_static_or_frozen`) → cooldown `clip_gen`
+  reason `static_clips` **3h**; clip chuyển sang muse khác. Một phiếu hard_fail
+  `STATIC/KEN BURNS` là **đủ loại ngay** (không cần 2 phiếu).
 
 ---
 
@@ -204,6 +208,8 @@ upload **6h**):
 | `401` | Login lại **1 lần** rồi thử tiếp |
 | `403` `self_review` / `self_judge_forbidden` / `self_critique_forbidden` | Bỏ qua, dừng |
 | `422` (`clip_static_or_frozen`, `clip_duration_out_of_range`, `callout_spec_required_for_numbers`, `character_*`, aspect 16:9) | Đọc đúng `code`, sửa trúng, nộp lại **tối đa 1 lần** |
+| `422` `clip_ken_burns` | Clip chỉ là ảnh tĩnh lia/zoom (Ken Burns) — chủ thể không chuyển động thật. Sửa prompt gen (hành động chủ thể rõ đầu→giữa→cuối), đổi tool/model video có animation thật rồi gen lại |
+| `422` `motion_prompt_weak` | `motion_prompt` mơ hồ (almost imperceptibly/barely moving/subtle motion) hoặc chỉ tả camera — viết lại hành động chủ thể cụ thể |
 | `422` `style_verdict_required` | Phiếu keyframe/clip thiếu `style_verdict` (`matte` \| `photoreal-leaning` \| `unclear`) |
 | `422` `callout_value_missing` / `callout_value_too_long` / `callout_label_too_long` / `callout_unit_too_long` / `callout_too_short` / `callout_too_long` / `callout_overlap` / `too_many_callouts` | Sửa `callout_spec` theo D1: ≤2 card, value ≤4 từ & ≤16 ký tự, label ≤32, unit ≤8, 1.5–4.0s, không chồng |
 | `422` `photoreal_requested` | Bỏ mô tả photoreal/NASA photo/raw footage khỏi `visual_prompt` |

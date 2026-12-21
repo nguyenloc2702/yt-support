@@ -15,6 +15,7 @@ Nguyên tắc dữ liệu:
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import time
@@ -31,12 +32,21 @@ DEFAULT_STALE_SEC = 300
 # `clip_gen` của muse đó. Dispatch vẫn giao keyframe/prompt/script/review cho
 # nó nhưng KHÔNG giao clip nữa — clip tự chuyển sang muse khác còn quota.
 CAPABILITY_CLIP_GEN = "clip_gen"
-COOLDOWN_REASONS = ("budget_exhausted", "region_blocked", "release_streak")
+COOLDOWN_REASONS = ("budget_exhausted", "region_blocked", "release_streak", "static_clips")
 BUDGET_COOLDOWN_SEC = 6 * 3600
 REGION_COOLDOWN_SEC = 24 * 3600
 RELEASE_STREAK_COOLDOWN_SEC = 6 * 3600
 RELEASE_STREAK_THRESHOLD = 3
 CLIP_GEN_RETRY_AFTER_SEC = 300
+# Clip bị cổng mù loại vì chủ thể tĩnh/Ken Burns liên tiếp → tạm dừng giao clip
+# cho muse đó để không đốt lượt gen (đã có 32 lượt bị đốt đêm 2026-12-21).
+STATIC_CLIP_FAIL_THRESHOLD = 2
+STATIC_CLIP_FAIL_WINDOW_SEC = 2 * 3600
+STATIC_CLIP_COOLDOWN_SEC = 3 * 3600
+_STATIC_REASON_RE = re.compile(
+    r"(^\s*STATIC|KEN\s*BURNS|STATIC_PAN_ONLY|completely\s+static|frozen)",
+    re.IGNORECASE,
+)
 
 _COOLDOWN_DDL = """
 CREATE TABLE IF NOT EXISTS muse_capability_cooldowns (
@@ -264,6 +274,61 @@ def note_clip_gen_issue(store, identity: str, text: Any) -> dict[str, Any] | Non
         return None
     duration = REGION_COOLDOWN_SEC if reason == "region_blocked" else BUDGET_COOLDOWN_SEC
     return set_capability_cooldown(store, identity, CAPABILITY_CLIP_GEN, reason, duration)
+
+
+def is_static_clip_reason(text: Any) -> bool:
+    return bool(_STATIC_REASON_RE.search(str(text or "")))
+
+
+def note_static_clip_fail(store, identity: str) -> dict[str, Any] | None:
+    """Muse gen clip bị loại vì chủ thể tĩnh/Ken Burns nhiều lần → cooldown clip_gen.
+
+    Đếm số task clip failed có phiếu hard_fail static của chính generator trong
+    cửa sổ gần đây; đủ ngưỡng thì tạm dừng giao clip cho muse đó (vẫn làm
+    keyframe/prompt/script/review). Clip sẽ chuyển sang muse khác còn quota.
+    """
+    if not identity:
+        return None
+    try:
+        _ensure_cooldown_table(store)
+        if active_capability_cooldown(store, identity) is not None:
+            return active_capability_cooldown(store, identity)
+        rows = store.query(
+            "SELECT DISTINCT t.task_id, s.hard_fail_reason FROM blind_gate_tasks t "
+            "JOIN blind_gate_scores s ON s.task_id=t.task_id "
+            "WHERE t.artifact_kind='clip' AND t.status='failed' AND t.generator=? "
+            "AND t.created_at >= ? AND s.hard_fail=1",
+            (identity, time.time() - STATIC_CLIP_FAIL_WINDOW_SEC),
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    tasks = {
+        str(r.get("task_id"))
+        for r in rows
+        if is_static_clip_reason(r.get("hard_fail_reason"))
+    }
+    # Clip bị QC chặn ngay lúc upload (422 clip_ken_burns / clip_static_or_frozen)
+    # cũng tính là một lần đốt lượt gen — không có task cổng mù nên phải đếm event.
+    qc_static = 0
+    try:
+        ev_rows = store.query(
+            "SELECT payload_json FROM events WHERE type='clip.qc_rejected' AND actor=? AND at >= ?",
+            (identity, time.time() - STATIC_CLIP_FAIL_WINDOW_SEC),
+        )
+        for r in ev_rows:
+            try:
+                payload = json.loads(r.get("payload_json") or "{}")
+            except (TypeError, ValueError):
+                payload = {}
+            if str(payload.get("code") or "") in {"clip_static_or_frozen", "clip_ken_burns"}:
+                qc_static += 1
+    except Exception:  # noqa: BLE001
+        qc_static = 0
+    if len(tasks) + qc_static >= STATIC_CLIP_FAIL_THRESHOLD:
+        return set_capability_cooldown(
+            store, identity, CAPABILITY_CLIP_GEN, "static_clips", STATIC_CLIP_COOLDOWN_SEC
+        )
+    return None
 
 
 def note_clip_release(store, identity: str, reason_text: Any = None) -> dict[str, Any] | None:

@@ -2054,6 +2054,18 @@ async def submit_todo_video(item_id: str, request: Request):
             res = await run_in_threadpool(_run_json)
             return await run_in_threadpool(_idempotent, request, res, 201)
     except video_qc.VideoQCError as e:
+        if e.code in {"clip_static_or_frozen", "clip_ken_burns"}:
+            try:
+                store.execute(
+                    "INSERT INTO events (id,item_id,shot_id,type,actor,payload_json,at) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    (new_id("evt"), item_id, None, "clip.qc_rejected", caller,
+                     json.dumps({"code": e.code, "metrics": e.metrics}, ensure_ascii=False)[:2000],
+                     time.time()),
+                )
+                presence.note_static_clip_fail(store, caller)
+            except Exception:  # noqa: BLE001 — ghi nhận cooldown không được che lỗi 422
+                logger.warning("note qc reject failed for %s", caller, exc_info=True)
         raise ApiError(e.status_code, e.message, e.code)
     except BoardError as e:
         raise ApiError(e.status_code, e.message, e.code)

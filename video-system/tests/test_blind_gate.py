@@ -448,7 +448,7 @@ def test_latest_failed_feedback_filters_below_threshold_for_keyframe_and_clip(st
     c1 = _score(85, evidence="Only slow camera zoom, capsule is frozen.")
     c1.update({
         "hard_fail": True,
-        "hard_fail_reason": "STATIC_PAN_ONLY: Ken Burns zoom on still image",
+        "hard_fail_reason": "INVENTED_ACTION: capsule does not undock, frame stays still",
         "fix_instruction": "Animate capsule undocking drift + thruster pulse, not still pan.",
     })
     bg.submit_score(store, tid_clip, "muse-03", c1)
@@ -461,7 +461,7 @@ def test_latest_failed_feedback_filters_below_threshold_for_keyframe_and_clip(st
     assert fb_clip["task_id"] == tid_clip
     assert fb_clip["artifact_kind"] == "clip"
     assert len(fb_clip["critiques"]) == 2
-    assert any("STATIC_PAN_ONLY" in (c.get("hard_fail_reason") or "") for c in fb_clip["critiques"])
+    assert any("INVENTED_ACTION" in (c.get("hard_fail_reason") or "") for c in fb_clip["critiques"])
     assert any("undocking drift" in (c.get("fix_instruction") or "") for c in fb_clip["critiques"])
 
 

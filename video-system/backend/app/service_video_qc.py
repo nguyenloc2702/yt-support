@@ -44,6 +44,14 @@ WARN_LOW_MOTION_DIFF = 12.0
 WARN_MEDIAN_HALFSEC_DIFF = 3.0
 WARN_COMP_MEDIAN_DIFF = 3.4
 WARN_FROZEN_RUN_SEC = 1.5
+# Chuyển động CHỦ THỂ sau khi bù global shift (calib 2026-12-21):
+# clip Ken Burns/ảnh tĩnh: ratio_grad 0.12–0.41, ratio_std 0.04–0.14;
+# clip có chủ thể cử động thật: ratio_grad 0.61–2.71, ratio_std 0.16–0.63.
+HARD_SUBJECT_GRAD_RATIO = 0.50
+HARD_SUBJECT_STD_RATIO = 0.15
+HARD_SUBJECT_RESIDUAL_MAX = 8.0
+WARN_SUBJECT_GRAD_RATIO = 0.65
+WARN_SUBJECT_STD_RATIO = 0.19
 
 _MEAN_VOL_RE = re.compile(r"mean_volume:\s*([-\d.]+)\s*dB")
 
@@ -147,6 +155,70 @@ def _probe_streams(path: Path) -> dict[str, Any]:
     }
 
 
+def _subject_motion_metrics(rgb_frames: list[Image.Image]) -> dict[str, float]:
+    """Đo chuyển động CHỦ THỂ sau khi bù dịch chuyển toàn khung (chống Ken Burns).
+
+    Cổng cũ đo chênh lệch TOÀN khung; camera drift/zoom + nhấp nháy ánh sáng +
+    bụi bay đủ vượt ngưỡng dù chủ thể đứng yên. Ở đây: downscale 2x + blur 3x3
+    (khử nhiễu nén/bụi/1px), bù global shift (dx,dy ±6px), rồi chuẩn hoá
+    residual theo độ chi tiết khung (gradient / std). Ảnh tĩnh lia máy có
+    residual thấp so với chi tiết khung; chủ thể cử động thật thì residual cao
+    hơn hẳn ở mọi mức sáng/tương phản.
+    """
+    import numpy as np
+
+    n = len(rgb_frames)
+    empty = {"subject_residual": 0.0, "subject_std_ratio": 0.0, "subject_grad_ratio": 0.0}
+    if n < 4:
+        return empty
+    w, h = rgb_frames[0].size
+    if w < 4 or h < 4:
+        return empty
+    arr = np.stack([np.asarray(im.convert("L"), dtype=np.float32) for im in rgb_frames])
+    arr = arr.reshape(n, h // 2, 2, w // 2, 2).mean(axis=(2, 4))
+    hh, ww = arr.shape[1], arr.shape[2]
+    pad = np.pad(arr, ((0, 0), (1, 1), (1, 1)), mode="edge")
+    blur = sum(pad[:, dy:dy + hh, dx:dx + ww] for dy in range(3) for dx in range(3)) / 9.0
+    step = 4  # 2s ở fps=2
+    max_start = max(1, n - step)
+    pairs = set()
+    for k in range(6):
+        i = min(max_start, int(round(k * max_start / 5)))
+        j = min(n - 1, i + step)
+        if j > i:
+            pairs.add((i, j))
+    res_vals: list[float] = []
+    std_vals: list[float] = []
+    grad_vals: list[float] = []
+    for i, j in sorted(pairs):
+        a, b = blur[i], blur[j]
+        best = None
+        for dy in range(-6, 7, 2):
+            for dx in range(-6, 7, 2):
+                y0, x0 = max(0, dy), max(0, dx)
+                y1, x1 = min(hh, hh + dy), min(ww, ww + dx)
+                if y1 - y0 < 12 or x1 - x0 < 20:
+                    continue
+                m = float(np.abs(a[y0:y1, x0:x1] - b[y0 - dy:y1 - dy, x0 - dx:x1 - dx]).mean())
+                if best is None or m < best:
+                    best = m
+        if best is None:
+            best = float(np.abs(a - b).mean())
+        res_vals.append(best)
+        std_vals.append(float(a.std()))
+        gx = float(np.abs(np.diff(a, axis=1)).mean())
+        gy = float(np.abs(np.diff(a, axis=0)).mean())
+        grad_vals.append(gx + gy)
+    res = float(np.median(res_vals)) if res_vals else 0.0
+    std = float(np.median(std_vals)) if std_vals else 0.0
+    grad = float(np.median(grad_vals)) if grad_vals else 0.0
+    return {
+        "subject_residual": round(res, 2),
+        "subject_std_ratio": round(res / (std + 1e-6), 3),
+        "subject_grad_ratio": round(res / (grad + 1e-6), 3),
+    }
+
+
 def _extract_motion_metrics(path: Path, duration_sec: float) -> dict[str, float]:
     dur = max(0.3, float(duration_sec))
     w, h = 160, 90
@@ -202,6 +274,9 @@ def _extract_motion_metrics(path: Path, duration_sec: float) -> dict[str, float]
             "median_halfsec_diff": 0.0,
             "comp_median_halfsec_diff": 0.0,
             "max_frozen_run_sec": round(dur, 2),
+            "subject_residual": 0.0,
+            "subject_std_ratio": 0.0,
+            "subject_grad_ratio": 0.0,
         }
 
     def _mean_diff_rgb(a: Image.Image, b: Image.Image) -> float:
@@ -265,6 +340,7 @@ def _extract_motion_metrics(path: Path, duration_sec: float) -> dict[str, float]
         "comp_median_halfsec_diff": round(statistics.median(comp_mads), 2) if comp_mads else 0.0,
         "max_frozen_run_sec": round(max_frozen_steps * 0.5, 2),
         "frozen_steps": int(frozen_steps),
+        **_subject_motion_metrics(rgb_frames),
     }
 
 
@@ -339,6 +415,16 @@ def inspect_clip(
         or comp_hs < HARD_COMP_MEDIAN_DIFF
         or frz_sec >= HARD_MAX_FROZEN_RUN_SEC
     )
+    subj_res = float(motion.get("subject_residual") or 0.0)
+    subj_std_ratio = float(motion.get("subject_std_ratio") or 0.0)
+    subj_grad_ratio = float(motion.get("subject_grad_ratio") or 0.0)
+    ken_burns_like = (
+        subj_res < HARD_SUBJECT_RESIDUAL_MAX
+        and (
+            subj_grad_ratio < HARD_SUBJECT_GRAD_RATIO
+            or subj_std_ratio < HARD_SUBJECT_STD_RATIO
+        )
+    )
     if enforce_motion and (
         (motion["diff_start_end"] < HARD_FROZEN_DIFF and motion["max_step_diff"] < HARD_STEP_DIFF)
         or low_dense
@@ -351,6 +437,16 @@ def inspect_clip(
             "clip_static_or_frozen",
             {**meta, **motion},
         )
+    if enforce_motion and ken_burns_like:
+        raise VideoQCError(
+            422,
+            f"Clip Ken Burns/ảnh tĩnh: chủ thể không chuyển động thật "
+            f"(subject_residual={subj_res}, ratio_grad={subj_grad_ratio}, "
+            f"ratio_std={subj_std_ratio}). Camera lia/zoom + ánh sáng nhấp nháy "
+            "không tính là animation — phải có chủ thể/biến đổi thật đầu → giữa → cuối.",
+            "clip_ken_burns",
+            {**meta, **motion},
+        )
 
     motion_warning = None
     if (
@@ -358,11 +454,19 @@ def inspect_clip(
         or med_hs < WARN_MEDIAN_HALFSEC_DIFF
         or comp_hs < WARN_COMP_MEDIAN_DIFF
         or frz_sec >= WARN_FROZEN_RUN_SEC
+        or (
+            subj_res < HARD_SUBJECT_RESIDUAL_MAX
+            and (
+                subj_grad_ratio < WARN_SUBJECT_GRAD_RATIO
+                or subj_std_ratio < WARN_SUBJECT_STD_RATIO
+            )
+        )
     ):
         motion_warning = (
             f"SUSPECTED_LOW_MOTION_OR_KEN_BURNS "
             f"(diff_start_end={motion['diff_start_end']}, median_halfsec={med_hs}, "
-            f"comp_median={comp_hs}, max_frozen_run={frz_sec}s)"
+            f"comp_median={comp_hs}, max_frozen_run={frz_sec}s, "
+            f"subject_residual={subj_res}, ratio_grad={subj_grad_ratio}, ratio_std={subj_std_ratio})"
         )
 
     audio_warning = _check_audio_warning(path) if meta["has_audio"] else None

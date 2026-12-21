@@ -780,6 +780,31 @@ CREATE TABLE IF NOT EXISTS gate_anchor_meta (
 ANCHOR_MIN = 10
 # Định kỳ chấm lại đủ 3 anchor sau mỗi 40 phiếu (D10) — không phải 1 anchor.
 CALIBRATION_REFRESH_ANCHORS = 3
+# Veto chuyển động: STATIC/KEN BURNS là lỗi khách quan, 1 phiếu hard_fail là
+# đủ loại (không cần 2 phiếu như WRONG_SUBJECT/CONTINUITY). Đêm 2026-12-21:
+# clip tĩnh lọt 1 phiếu hard_fail rồi bị 2 phiếu 90–94 át → pass oan.
+_MOTION_VETO_RE = re.compile(
+    r"(^\s*STATIC|STATIC_PAN_ONLY|KEN\s*BURNS|completely\s+static"
+    r"|subjects?\s+(?:completely\s+)?static|frozen\s+for\s+\d+\s*s)",
+    re.IGNORECASE,
+)
+
+
+def is_motion_veto_reason(reason: Any) -> bool:
+    return bool(_MOTION_VETO_RE.search(str(reason or "")))
+
+
+def _task_has_motion_veto(store, task_id: str) -> bool:
+    try:
+        rows = store.query(
+            "SELECT hard_fail_reason FROM blind_gate_scores WHERE task_id=? AND hard_fail=1",
+            (task_id,),
+        )
+    except Exception:  # noqa: BLE001
+        return False
+    return any(is_motion_veto_reason(r.get("hard_fail_reason")) for r in rows)
+
+
 # P0-7 — style gate: vote bắt buộc style_verdict + clamp continuity khi photoreal-leaning
 STYLE_GATE_V2 = True
 STYLE_VERDICTS = frozenset({"matte", "photoreal-leaning", "unclear"})
@@ -1549,6 +1574,15 @@ def _reject_clip(store, row: dict[str, Any]) -> None:
     except Exception:
         pass
     _record_shot_fail_once(store, row)
+    try:
+        if _task_has_motion_veto(store, row["task_id"]):
+            from . import service_muse_presence as presence
+
+            gen = str(row.get("generator") or "").strip()
+            if gen:
+                presence.note_static_clip_fail(store, gen)
+    except Exception:  # noqa: BLE001 — cooldown không được làm hỏng xử lý fail
+        pass
 
 
 def _reject_keyframe(store, row: dict[str, Any]) -> None:
@@ -1867,12 +1901,26 @@ def _recompute(store, task_id: str) -> None:
     if not row or row["status"] != "open":
         return
     scores = store.query(
-        "SELECT judge, total, hard_fail FROM blind_gate_scores WHERE task_id=?", (task_id,)
+        "SELECT judge, total, hard_fail, hard_fail_reason FROM blind_gate_scores WHERE task_id=?",
+        (task_id,),
     )
     need = int(row["need_judges"])
     hf_count = sum(1 for s in scores if int(s.get("hard_fail") or 0))
     totals, hf_confirmed = _effective_totals(store, scores)
     need_score = int(row["threshold"] or PASS_THRESHOLD)
+
+    # Veto chuyển động: 1 phiếu STATIC/KEN BURNS là loại ngay, không chờ quorum.
+    if any(
+        int(s.get("hard_fail") or 0) and is_motion_veto_reason(s.get("hard_fail_reason"))
+        for s in scores
+    ):
+        store.execute(
+            "UPDATE blind_gate_tasks SET status='failed', final_score=0, final_verdict='fail' "
+            "WHERE task_id=? AND status='open'",
+            (task_id,),
+        )
+        _apply_task_outcome(store, row, "fail")
+        return
 
     if hf_confirmed:
         # 2 phiếu hard_fail là đủ để loại ngay, khỏi chờ phiếu thứ ba.

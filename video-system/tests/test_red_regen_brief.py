@@ -44,7 +44,7 @@ def _vote(hard_fail: bool = True) -> dict:
         return {
             "fidelity": 0, "specificity": 0, "continuity": 0, "readability": 0, "craft": 0,
             "hard_fail": True,
-            "hard_fail_reason": "STATIC/KEN BURNS: subject completely still for 30s",
+            "hard_fail_reason": "WRONG_SUBJECT: subject replaced by a different object",
             "evidence": "Frames at 0.5/15/29s identical: no subject motion at all.",
             "fix_instruction": "Animate the subject with a real mechanism event across 30s.",
             "style_verdict": "matte",
@@ -82,7 +82,7 @@ def test_rejected_clip_creates_fail_brief_that_unblocks_reupload(store_fixture):
     assert brief["video_hash"] == "sha_red"
     assert brief["reviewer"] == "blind-gate"
     regen = json.loads(brief["regen_brief_json"])
-    assert regen["defect_code"] == "STATIC_OR_FROZEN"
+    assert regen["defect_code"] == "BLIND_GATE_FAIL"
     assert any("Animate the subject" in x for x in regen["fix_instructions"])
 
     # addresses_review_id của brief phải mở khoá được preflight upload lại.
