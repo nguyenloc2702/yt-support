@@ -2403,6 +2403,21 @@ class TodoService:
             video_qc.ensure(self.store)
             item_pipeline_version = int(item.get("pipeline_version") or 1)
             qc_strict = (item_pipeline_version >= 2) or (os.environ.get("VIDEO_CLIP_QC_ENFORCE") == "1")
+            min_clip_fps = float(os.environ.get("VIDEO_MIN_CLIP_FPS", "23.0") or 0.0)
+            raw_fps = info.get("fps")
+            if qc_strict and min_clip_fps > 0 and raw_fps is not None:
+                try:
+                    fps_val = float(raw_fps)
+                except (TypeError, ValueError):
+                    fps_val = 0.0
+                if 0.0 < fps_val < min_clip_fps:
+                    raise video_qc.VideoQCError(
+                        422,
+                        f"Clip phải đạt tối thiểu {min_clip_fps:.0f} fps (nhận {fps_val:.1f} fps). "
+                        "Không nộp clip slideshow 12 fps — hãy render/export chuẩn 24 fps.",
+                        "video_fps_too_low",
+                        metrics={"fps": fps_val, "min_fps": min_clip_fps},
+                    )
             # Phạm vi shot của clip phải được tính MỘT lần rồi dùng chung.
             # Trước đây hàng `todo_videos` ghi `covered_shot_indexes or []` —
             # muse gửi `shot_index` mà không gửi `covered_shot_indexes` thì

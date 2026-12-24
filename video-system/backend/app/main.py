@@ -25,6 +25,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import domain
 from . import service_flags
+from . import service_directives as directives
 from . import service_muse_identity
 from .service_muse_identity import MuseIdentityError
 from . import service_muse_presence as presence
@@ -2382,6 +2383,63 @@ def post_system_unfreeze(request: Request = None):
     return {"freeze": service_flags.set_freeze(store, False, caller)}
 
 
+@app.get("/api/v1/system/work-priority")
+def get_work_priority(request: Request):
+    auth.require(request, "read")
+    return {"work_priority": service_flags.work_priority_state(store)}
+
+
+@app.post("/api/v1/system/work-priority")
+def set_work_priority(request: Request, body: dict | None = None):
+    auth.require(request, "admin")
+    caller, _ = auth.identity_for(request)
+    priority = (body or {}).get("priority")
+    reason = ((body or {}).get("reason") or "").strip() or None
+    try:
+        st = service_flags.set_work_priority(store, priority, caller, reason)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"work_priority": st}
+
+
+@app.delete("/api/v1/system/work-priority")
+def clear_work_priority(request: Request):
+    auth.require(request, "admin")
+    caller, _ = auth.identity_for(request)
+    return {"work_priority": service_flags.set_work_priority(store, "default", caller)}
+
+
+@app.post("/api/v1/system/directives")
+def post_system_directive(request: Request, body: dict | None = None):
+    """Owner giao việc trực tiếp cho một muse (mặc định muse-02) — ưu tiên số 1."""
+    auth.require(request, "admin")
+    try:
+        row = directives.create(store, (body or {}).get("message"), (body or {}).get("target"))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"ok": True, "directive": row}
+
+
+@app.get("/api/v1/system/directives")
+def get_system_directives(request: Request = None, limit: int = 100):
+    auth.require(request, "admin")
+    return {"directives": directives.list_all(store, limit)}
+
+
+@app.post("/api/v1/muse/directives/{directive_id}/done")
+def post_muse_directive_done(directive_id: str, request: Request, body: dict | None = None):
+    """Muse đúng `target` nộp báo cáo cho directive đã nhận."""
+    auth.require(request, "ingest")
+    caller, _ = auth.identity_for(request)
+    try:
+        row = directives.done(store, directive_id, caller, (body or {}).get("reply") or "")
+    except LookupError:
+        raise HTTPException(status_code=404, detail="directive not found")
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="chỉ muse được giao mới được nộp")
+    return {"ok": True, "directive": row}
+
+
 @app.get("/api/v1/style")
 def get_style_lock(request: Request = None):
     """Khối style đang áp — muse đọc để vẽ đúng phong cách."""
@@ -3099,14 +3157,23 @@ def get_blind_gate_artifact(task_id: str, request: Request = None):
     _require_preflight(request)
     try:
         info = blind_gate.artifact_info(store, task_id)
+        if info["kind"] == "shot_split":
+            from . import service_shot_split as shot_split
+
+            payload = shot_split.build_artifact_payload(store, info["item_id"], int(info["seq"]))
+            return JSONResponse(payload)
         if info["kind"] in {"keyframe", "thumbnail"}:
             p = todos.get_uploaded_image_path(info["item_id"], info["seq"], kind=info["kind"])
         else:
             p = todos.get_uploaded_video_path(info["item_id"], info["seq"])
     except (blind_gate.GateError, KeyError):
         raise HTTPException(404, "artefact not found")
-    except FileNotFoundError as e:
-        raise HTTPException(404, str(e))
+    except Exception as e:
+        if type(e).__name__ == "ShotSplitError":
+            raise HTTPException(404, getattr(e, "message", str(e)))
+        if isinstance(e, FileNotFoundError):
+            raise HTTPException(404, str(e))
+        raise
     mime = "video/mp4" if info["kind"] == "clip" else (
         "image/jpeg" if p.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
     )
@@ -3147,6 +3214,42 @@ def get_blind_gate_keyframe(task_id: str, request: Request = None):
         "image/webp" if p.suffix.lower() == ".webp" else "image/png"
     )
     return FileResponse(p, media_type=mime, filename="keyframe" + p.suffix.lower())
+
+
+@app.post("/api/v1/todos/{item_id}/shot-split/enqueue")
+def enqueue_shot_split(item_id: str, request: Request = None):
+    """Owner/manager enqueue a whole-job `shot_split_draft` task for oversized shots."""
+    auth.require(request, "manager")
+    caller, _ = auth.identity_for(request)
+    from . import service_shot_split as shot_split
+
+    try:
+        return shot_split.enqueue(store, item_id, actor=caller, pause_source=True)
+    except shot_split.ShotSplitError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.post("/api/v1/todos/{item_id}/shot-split/plan")
+async def submit_shot_split_plan(item_id: str, request: Request):
+    """Muse submits whole-job `split_plan.json` -> hard validate -> blind_gate kind=shot_split."""
+    auth.require(request, "ingest")
+    _require_preflight(request)
+    caller, _ = auth.identity_for(request)
+    body = await request.json()
+    from . import service_shot_split as shot_split
+
+    try:
+        return await run_in_threadpool(shot_split.submit_plan, store, item_id, caller, body or {})
+    except shot_split.ShotSplitError as e:
+        raise ApiError(e.status_code, e.message, e.code)
+
+
+@app.get("/api/v1/todos/{item_id}/shot-split/status")
+def get_shot_split_status(item_id: str, request: Request = None):
+    auth.require(request, "read")
+    from . import service_shot_split as shot_split
+
+    return shot_split.status(store, item_id)
 
 
 @app.get("/api/v1/items/{item_id}/contract")
@@ -3655,7 +3758,7 @@ def get_maintenance_purge(request: Request = None):
 
 
 _WORK_REASONS = {
-    "blind_gate", "shadow_prompt_review", "needs_thumbnail", "final_qc_review",
+    "owner_directive", "blind_gate", "shadow_prompt_review", "needs_thumbnail", "final_qc_review",
     "script_critique", "script_revision", "script_write", "script_research",
     "long_proposal_review", "signal_pitch", "daily_scout",
 }
@@ -3709,6 +3812,21 @@ def get_work_next(request: Request = None):
         _note_work_presence(caller, payload)
         return payload
 
+    # Hàng ưu tiên SỐ 1: lệnh trực tiếp từ owner cho ĐÚNG muse này. Muse khác
+    # không thấy gì; đặt trước cả preflight/blind_gate/work_priority để lệnh
+    # không bị bỏ lỡ. Nhận xong server đánh dấu `claimed` — không phát lại.
+    directive = directives.next_for(store, caller)
+    if directive:
+        return done({
+            "shot": None,
+            "reason": "owner_directive",
+            "item_id": None,
+            "claim_lease_until": None,
+            "message": directive["message"],
+            "directive": directive,
+            "ack_endpoint": f"/api/v1/muse/directives/{directive['id']}/done",
+        })
+
     # Server-side gate: khong co ack dung version thi khong tra viec.
     if scope != "admin":
         st = preflight.status(store, caller)
@@ -3720,11 +3838,33 @@ def get_work_next(request: Request = None):
                 "claim_lease_until": None,
                 "preflight": st,
             }
-    # Việc chấm mù được ưu tiên: muse đã gọi work/next là phải thấy task chấm
-    # ngay, không cần nhớ endpoint riêng. Không có task thì mới xin việc gen.
+    # Việc chấm mù được ưu tiên mặc định, NHƯNG nếu owner bật cờ `work_priority`
+    # (trong bảng `system_flags`, POST /api/v1/system/work-priority) thì lane được
+    # chọn sẽ được đẩy lên ĐẦU hàng (rơi về thứ tự mặc định nếu lane đó hết việc).
     _backfill_thumbnail_gate(store, prod_queue)
-    judge = blind_gate.next_task(store, caller)
-    if judge.get("task"):
+    active_priority = service_flags.get_work_priority(store)
+    dispatched: dict = {"shot": None, "reason": "no_work", "item_id": None, "claim_lease_until": None}
+
+    def _try_blind_gate():
+        judge = blind_gate.next_task(store, caller)
+        if not judge.get("task"):
+            return None
+        t_kind = judge["task"].get("kind")
+        bg_instr = (
+            "Tải JSON split_plan tại artifact_url, chấm theo RUBRIC_SPLIT_100@v1 "
+            "(4 chiều: pacing 0..30, boundary_integrity 0..25, i2v_visualizability 0..25, "
+            "reuse_accuracy 0..20) rồi POST score_endpoint. Hard fail nếu mất/bóp méo nội dung "
+            "hoặc shot con >12s."
+            if t_kind == "shot_split"
+            else (
+                "Tải artifact_url, chấm theo RUBRIC_100@v1 (5 chiều / 100 điểm), "
+                "rồi POST score_endpoint. Không đọc prompt hay visual_prompt. "
+                "Nếu có reference_urls: MỞ HẾT ảnh thật trước khi cho điểm — "
+                "sai silhouette so với vật thật là hard_fail, không phải điểm thấp. "
+                "Nếu có ảnh chân dung reference: vẽ mặt stylized 3D matte khớp ảnh ref là ĐÚNG LUẬT "
+                "(không áp luật cũ faceless/no likeness)."
+            )
+        )
         return done({
             "shot": None,
             "reason": "blind_gate",
@@ -3732,17 +3872,15 @@ def get_work_next(request: Request = None):
             "claim_lease_until": None,
             "blind_gate": {
                 **judge["task"],
-                "instruction": (
-                    "Tải artifact_url, chấm theo RUBRIC_100@v1 (5 chiều / 100 điểm), "
-                    "rồi POST score_endpoint. Không đọc prompt hay visual_prompt. "
-                    "Nếu có reference_urls: MỞ HẾT ảnh thật trước khi cho điểm — "
-                    "sai silhouette so với vật thật là hard_fail, không phải điểm thấp."
-                ),
+                "instruction": bg_instr,
                 "docs": "docs/BLIND_GATE_API.md",
             },
         })
-    sp = shadow_prompt.next_task(store, caller)
-    if sp:
+
+    def _try_shadow_prompt():
+        sp = shadow_prompt.next_task(store, caller)
+        if not sp:
+            return None
         return done({
             "shot": None,
             "reason": sp["reason"],
@@ -3750,13 +3888,48 @@ def get_work_next(request: Request = None):
             "claim_lease_until": sp["claim_lease_until"],
             "shadow_prompt": sp["payload"],
         })
-    dispatched = work_dispatch.next_work(
-        store, board, caller, privileged=_is_board_privileged(caller, scope))
-    if dispatched.get("shot"):
-        return done(dispatched)
-    if dispatched.get("reason") == "system_frozen":
-        # Freeze là toàn cục: không được rơi xuống thumbnail/factory/final_qc_review.
-        return done(dispatched)
+
+    def _try_shot_split():
+        from . import service_shot_split as shot_split
+
+        ss = shot_split.next_draft_task(store, caller)
+        if not ss:
+            return None
+        return done({
+            "shot": None,
+            "reason": ss["reason"],
+            "item_id": ss["item_id"],
+            "claim_lease_until": ss["claim_lease_until"],
+            "shot_split": ss["shot_split"],
+        })
+
+    def _try_dispatcher():
+        nonlocal dispatched
+        dispatched = work_dispatch.next_work(
+            store, board, caller, privileged=_is_board_privileged(caller, scope))
+        if dispatched.get("shot"):
+            return done(dispatched)
+        if dispatched.get("reason") == "system_frozen":
+            # Freeze là toàn cục: không được rơi xuống thumbnail/factory/final_qc_review.
+            return done(dispatched)
+        return None
+
+    lane_order: list[str] = ["blind_gate", "shadow_prompt", "shot_split", "dispatcher"]
+    if active_priority in service_flags.DISPATCHER_PRIORITIES:
+        lane_order = ["dispatcher"] + [x for x in lane_order if x != "dispatcher"]
+    elif active_priority in lane_order:
+        lane_order = [active_priority] + [x for x in lane_order if x != active_priority]
+
+    lanes = {
+        "blind_gate": _try_blind_gate,
+        "shadow_prompt": _try_shadow_prompt,
+        "shot_split": _try_shot_split,
+        "dispatcher": _try_dispatcher,
+    }
+    for lane_name in lane_order:
+        res = lanes[lane_name]()
+        if res is not None:
+            return res
     # Hết việc gen/chấm mới phát việc thumbnail — điều kiện cứng để assemble/publish.
     # Dispatcher cũ không phát việc này, nên phát ở đây: vẫn work/next, vẫn qua preflight.
     active_item = prod_queue.active_item(store)

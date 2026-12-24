@@ -1365,6 +1365,11 @@ class BoardService:
             reason_order = ("script_pending",) + tuple(
                 r for r in reason_order if r != "script_pending"
             )
+        from . import service_flags as _flags
+
+        prio = _flags.get_work_priority(self.store)
+        if prio and prio in buckets and prio in reason_order:
+            reason_order = (prio,) + tuple(r for r in reason_order if r != prio)
         for reason in reason_order:
             if not buckets[reason]:
                 continue

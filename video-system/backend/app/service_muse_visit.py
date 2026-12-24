@@ -266,7 +266,17 @@ def available(store, caller: str, t: float | None = None) -> dict[str, Any]:
                         "take": "GET /api/v1/work/next", "how": how, **extra})
 
     add("blind_gate", _blind_gate(store, caller), "blind_gate",
-        "Tải artifact_url, chấm theo RUBRIC_100, POST score_endpoint.")
+        "Tải artifact_url, chấm theo RUBRIC_100 (hoặc RUBRIC_SPLIT_100 nếu kind=shot_split), POST score_endpoint.")
+
+    try:
+        from . import service_shot_split as shot_split
+
+        ss_cnt = shot_split.available_draft_count(store)
+    except Exception:  # noqa: BLE001
+        ss_cnt = 0
+    if ss_cnt:
+        add("shot_split_draft", ss_cnt, "shot_split_draft",
+            "Đề xuất bản split_plan.json (4–12s/shot con, đủ 100% narration) rồi POST submit_endpoint.")
 
     add("shadow_prompt_review", _shadow_prompts(store, caller, t),
         "shadow_prompt_review",

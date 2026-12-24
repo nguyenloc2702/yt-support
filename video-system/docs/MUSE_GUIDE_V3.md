@@ -41,7 +41,8 @@ GET /api/v1/work/next
 Tối đa **1 lần / 15 giây**. Nhận việc → heartbeat `{"state":"working","item_id":"...","shot_index":N}`
 → làm xong → nộp → báo cáo → **dừng**.
 
-Server trả việc theo thứ tự cứng: `blind_gate` → `shadow_prompt` → dispatcher
+Server trả việc theo thứ tự cứng: `owner_directive` (chỉ đúng muse được giao mới
+thấy) → `blind_gate` → `shadow_prompt` → dispatcher
 (`feedback_regen` → `prompt_review` → `needs_prompt_revision` → `needs_prompt_draft`
 → `character_review` → `needs_character_sheet` → `red_regen` → `empty_ready`
 → `needs_keyframe` → `script_pending` → `missing_info`) → `needs_thumbnail`.
@@ -52,6 +53,7 @@ Server trả việc theo thứ tự cứng: `blind_gate` → `shadow_prompt` →
 
 | `reason` | Việc phải làm | Nộp tại |
 |---|---|---|
+| `owner_directive` | Lệnh trực tiếp từ owner: đọc `directive.message`, làm đúng yêu cầu rồi báo cáo | `POST {ack_endpoint}` body `{"reply": "..."}` |
 | `blind_gate` | Chấm mù 1 artefact (keyframe / clip / thumbnail) | `POST /api/v1/muse/blind-gate/{task_id}/score` |
 | `feedback_regen` | Gen lại clip theo `last_gate_feedback` | `POST /api/v1/todos/{item}/videos` |
 | `prompt_review` | Chấm chéo prompt của muse khác (4 boolean) | `POST /api/v1/todos/{item}/shots/{idx}/prompt-review` |
@@ -83,6 +85,7 @@ nhưng lượt đó coi như chưa nộp.
 - Tắt thoại AI rác. Không watermark.
 
 **Keyframe:** 0 chữ, 0 số, 0 biểu đồ vẽ tay, 0 watermark.
+**Khi shot có `references` (ảnh chân dung đính kèm):** vẽ mặt/tóc/tỷ lệ stylized 3D matte **khớp ảnh reference** — **KHÔNG** áp luật cũ *"faceless archetype"* hay *"no likeness"* và **KHÔNG** trừ điểm vì có khuôn mặt rõ (chỉ trừ nếu *photoreal* hoặc sai hẳn ref).
 Mọi số liệu/đơn vị phải khai trong `callout_spec`
 (`stat_card` | `gauge` | `progress_bar` | `label_tag` | `timeline_badge`, nền kính tối,
 toạ độ `top_right` / `top_left` / `bottom_left` / `bottom_right`).

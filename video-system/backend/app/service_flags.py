@@ -21,6 +21,81 @@ import time
 from typing import Any
 
 FREEZE = "freeze"
+WORK_PRIORITY = "work_priority"
+
+VALID_WORK_PRIORITIES: tuple[str, ...] = (
+    "default",
+    "blind_gate",
+    "shadow_prompt",
+    "shot_split",
+    "prompt_review",
+    "needs_prompt_revision",
+    "needs_prompt_draft",
+    "feedback_regen",
+    "needs_keyframe",
+    "red_regen",
+    "empty_ready",
+    "script_pending",
+    "character_review",
+    "needs_character_sheet",
+)
+
+DISPATCHER_PRIORITIES: frozenset[str] = frozenset({
+    "prompt_review",
+    "needs_prompt_revision",
+    "needs_prompt_draft",
+    "feedback_regen",
+    "needs_keyframe",
+    "red_regen",
+    "empty_ready",
+    "script_pending",
+    "character_review",
+    "needs_character_sheet",
+})
+
+
+def get_work_priority(store) -> str | None:
+    """Trả tên bucket ưu tiên toàn cục hiện tại, hoặc None nếu chạy thứ tự mặc định."""
+    val = (get_flag(store, WORK_PRIORITY, "") or "").strip().lower()
+    if not val or val in {"default", "none", "0", "off"}:
+        return None
+    return val if val in VALID_WORK_PRIORITIES else None
+
+
+def work_priority_state(store) -> dict[str, Any]:
+    """Trạng thái đầy đủ của cờ ưu tiên điều phối /api/v1/work/next."""
+    row = store.query_one("SELECT * FROM system_flags WHERE key=?", (WORK_PRIORITY,))
+    if not row:
+        return {
+            "priority": None,
+            "reason": None,
+            "updated_by": None,
+            "updated_at": None,
+            "valid_values": list(VALID_WORK_PRIORITIES),
+        }
+    raw = (row["value"] or "").strip().lower()
+    prio = None if (not raw or raw in {"default", "none", "0", "off"}) else raw
+    return {
+        "priority": prio,
+        "reason": row.get("reason"),
+        "updated_by": row.get("updated_by"),
+        "updated_at": row.get("updated_at"),
+        "valid_values": list(VALID_WORK_PRIORITIES),
+    }
+
+
+def set_work_priority(
+    store, priority: str | None, actor: str, reason: str | None = None
+) -> dict[str, Any]:
+    val = (priority or "default").strip().lower()
+    if val in {"", "none", "0", "off"}:
+        val = "default"
+    if val not in VALID_WORK_PRIORITIES:
+        raise ValueError(
+            f"priority không hợp lệ: {priority!r}. Hợp lệ: {', '.join(VALID_WORK_PRIORITIES)}"
+        )
+    set_flag(store, WORK_PRIORITY, val, actor, None if val == "default" else reason)
+    return work_priority_state(store)
 
 
 def get_flag(store, key: str, default: str | None = None) -> str | None:

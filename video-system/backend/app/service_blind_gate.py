@@ -901,9 +901,9 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
     item_id = str(body.get("item_id") or "").strip()
     kind = str(body.get("artifact_kind") or "").strip()
     narration = str(body.get("narration") or "").strip()
-    if not item_id or kind not in {"keyframe", "clip", "thumbnail"}:
+    if not item_id or kind not in {"keyframe", "clip", "thumbnail", "shot_split"}:
         raise GateError(
-            422, "Cần item_id và artifact_kind = keyframe|clip|thumbnail", "invalid_task")
+            422, "Cần item_id và artifact_kind = keyframe|clip|thumbnail|shot_split", "invalid_task")
     if not narration:
         raise GateError(422, "Cần narration — không được gửi prompt", "invalid_task")
     try:
@@ -918,7 +918,7 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
     # mà không ai thấy.
     if not must_show:
         must_show = _facts_from_references(store, item_id, kind, seq)
-    if not must_show and kind != "thumbnail":
+    if not must_show and kind not in {"thumbnail", "shot_split"}:
         # Không có reference → seed từ neo cụ thể trong visual_prompt (P0-8).
         must_show = _seed_must_show_from_anchors(store, item_id, kind, seq)
     if not isinstance(must_show, list) or not isinstance(must_not_show, list):
@@ -938,7 +938,10 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
             ref_ids = [int(x) for x in raw_refs.replace("[", "").replace("]", "").split(",") if x.strip()]
         except ValueError:
             raise GateError(422, "reference_ids phải là list số nguyên", "invalid_task")
-    available = _available_reference_seqs(store, item_id, kind, seq)
+    available = (
+        set() if kind == "shot_split"
+        else _available_reference_seqs(store, item_id, kind, seq)
+    )
     if available and not ref_ids:
         raise GateError(
             422,
@@ -955,9 +958,9 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
 
     # Hợp đồng: lệnh gen và thang chấm phải là một. Chặn ở cửa, không phát hiện
     # sau khi đã đốt một lượt gen + ba lượt chấm.
-    shot_index = contract.shot_index_for_artifact(store, item_id, kind, seq)
+    shot_index = None if kind == "shot_split" else contract.shot_index_for_artifact(store, item_id, kind, seq)
     ct = contract.build(store, item_id, shot_index) if shot_index is not None else None
-    if ct is not None and kind != "thumbnail":
+    if ct is not None and kind not in {"thumbnail", "shot_split"}:
         if not ct["shot_exists"]:
             # Artefact có shot_index nhưng không có hàng `shots`: không có lệnh
             # gen nào để đối chiếu. Nhận nó nghĩa là nhận một thang chấm không
@@ -1002,8 +1005,17 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
         anchor_seq = int(kf["seq_num"]) if kf else None
 
     is_thumb = kind == "thumbnail"
-    rubric_name = THUMBNAIL_RUBRIC if is_thumb else RUBRIC
-    threshold = THUMBNAIL_PASS if is_thumb else PASS_THRESHOLD
+    is_split = kind == "shot_split"
+    if is_split:
+        from . import service_shot_split as shot_split
+
+        rubric_name = shot_split.RUBRIC_SPLIT_NAME
+        threshold = shot_split.SPLIT_PASS_THRESHOLD
+        need_judges = shot_split.SPLIT_MIN_JUDGES
+    else:
+        rubric_name = THUMBNAIL_RUBRIC if is_thumb else RUBRIC
+        threshold = THUMBNAIL_PASS if is_thumb else PASS_THRESHOLD
+        need_judges = DEFAULT_JUDGES
     task_id = "bgt_" + uuid.uuid4().hex[:12]
     now = time.time()
     artifact_sha = None
@@ -1025,7 +1037,7 @@ def create_task(store, body: dict[str, Any], creator: str) -> dict[str, Any]:
             json.dumps(must_not_show, ensure_ascii=False),
             str(body.get("on_screen_text") or "").strip() or None,
             float(body.get("duration_sec") or 0) or None,
-            rubric_name, DEFAULT_JUDGES, "open", None, None, creator, now,
+            rubric_name, need_judges, "open", None, None, creator, now,
             json.dumps(ref_ids) if ref_ids else None, threshold, anchor_seq,
             artifact_sha,
         ),
@@ -1159,6 +1171,19 @@ def _blind_payload(row: dict[str, Any], store: Any = None) -> dict[str, Any]:
     if row["artifact_kind"] == "thumbnail":
         payload["dimension_meaning"] = THUMBNAIL_MEANING
         payload["pass_threshold"] = THUMBNAIL_PASS
+    if row["artifact_kind"] == "shot_split":
+        from . import service_shot_split as shot_split
+
+        payload["dimension_meaning"] = shot_split.SPLIT_MEANING
+        payload["pass_threshold"] = shot_split.SPLIT_PASS_THRESHOLD
+        payload["split_clause"] = (
+            "Tải JSON split_plan từ `artifact_url`, đối chiếu với `source_shots` (và mở `keyframe_url` "
+            "nếu shot con đặt reuse_keyframe=true). Chấm 4 chiều: pacing (0..30), boundary_integrity (0..25), "
+            "i2v_visualizability (0..25), reuse_accuracy (0..20). Hard fail nếu mất/bóp méo nội dung hoặc "
+            "shot con >12s. Nếu điểm < 90 hoặc hard_fail=true phải kèm `fix_instruction` >= 25 ký tự."
+        )
+        payload["must_show_empty"] = False
+        payload.pop("must_show_empty_clause", None)
     if not payload["must_show"]:
         # Danh sách rỗng không phải "không có gì để kiểm" — nó là "không ai nêu
         # được điều gì". Nói thẳng ra để judge chấm theo lời thoại thay vì cho
@@ -1654,11 +1679,19 @@ def _apply_task_outcome(store, row: dict[str, Any], verdict: str) -> None:
             _reject_keyframe(store, row)
         elif kind == "clip":
             _reject_clip(store, row)
+        elif kind == "shot_split":
+            from . import service_shot_split as shot_split
+
+            shot_split.on_gate_outcome(store, row, "fail")
     elif verdict == "pass":
         if kind == "keyframe":
             _approve_keyframe(store, row)
         elif kind == "clip":
             _approve_clip(store, row)
+        elif kind == "shot_split":
+            from . import service_shot_split as shot_split
+
+            shot_split.on_gate_outcome(store, row, "pass")
 
 
 def anchor_bias(store, judge: str) -> float | None:
@@ -1910,7 +1943,7 @@ def _recompute(store, task_id: str) -> None:
     need_score = int(row["threshold"] or PASS_THRESHOLD)
 
     # Veto chuyển động: 1 phiếu STATIC/KEN BURNS là loại ngay, không chờ quorum.
-    if any(
+    if row.get("artifact_kind") != "shot_split" and any(
         int(s.get("hard_fail") or 0) and is_motion_veto_reason(s.get("hard_fail_reason"))
         for s in scores
     ):
@@ -1932,7 +1965,12 @@ def _recompute(store, task_id: str) -> None:
         _apply_task_outcome(store, row, "fail")
         return
 
-    if len(scores) < need:
+    if row.get("artifact_kind") == "shot_split":
+        from . import service_shot_split as shot_split
+
+        if shot_split.should_wait_for_expanded_quorum(store, row, len(scores)):
+            return
+    elif len(scores) < need:
         # Early Fail Closure (Component 5 — bật cho Pipeline v2):
         # Từ 2 phiếu trở lên, nếu kể cả các phiếu còn lại đều cho 100 mà trung
         # bình vẫn < threshold → chốt fail ngay lập tức.
@@ -1996,9 +2034,13 @@ def settle_stale_open_tasks(
     if not online_identities:
         return 0
 
+    from . import service_shot_split as _ss
+
+    cutoff_split = now_ts - _ss.SPLIT_EXPAND_WINDOW_SEC
     open_rows = store.query(
-        "SELECT * FROM blind_gate_tasks WHERE status='open' AND created_at <= ?",
-        (cutoff_task,),
+        "SELECT * FROM blind_gate_tasks WHERE status='open' "
+        "AND (created_at <= ? OR (artifact_kind='shot_split' AND created_at <= ?))",
+        (cutoff_task, cutoff_split),
     )
     settled = 0
     for row in open_rows:
@@ -2010,14 +2052,20 @@ def settle_stale_open_tasks(
             (row["task_id"],)
         )
         age = now_ts - float(row["created_at"])
-        enough_online = len(eligible_online) >= need
-        if enough_online and not (
-            two_vote_sec > 0 and age >= two_vote_sec and len(scores) >= 2
-        ):
-            continue
-        min_votes = 1 if len(eligible_online) <= 1 else 2
-        if len(scores) < min_votes:
-            continue
+        if row.get("artifact_kind") == "shot_split":
+            from . import service_shot_split as shot_split
+
+            if shot_split.should_wait_for_expanded_quorum(store, row, len(scores), now_ts=now_ts):
+                continue
+        else:
+            enough_online = len(eligible_online) >= need
+            if enough_online and not (
+                two_vote_sec > 0 and age >= two_vote_sec and len(scores) >= 2
+            ):
+                continue
+            min_votes = 1 if len(eligible_online) <= 1 else 2
+            if len(scores) < min_votes:
+                continue
         totals, _hf_confirmed = _effective_totals(store, scores)
         final = round(sum(totals) / len(totals)) if totals else 0
         need_score = int(row.get("threshold") or PASS_THRESHOLD)
@@ -2055,15 +2103,37 @@ def submit_score(store, task_id: str, judge: str, body: dict[str, Any]) -> dict[
     if exists:
         raise GateError(409, "Judge này đã chấm task", "already_scored")
 
+    kind = str(row.get("artifact_kind") or "")
     dims: dict[str, int] = {}
-    for key, cap in DIMENSIONS.items():
-        raw = body.get(key)
-        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-            raise GateError(422, f"Thiếu điểm {key}", "invalid_score")
-        value = int(raw)
-        if value < 0 or value > cap:
-            raise GateError(422, f"{key} phải nằm trong 0..{cap}", "invalid_score")
-        dims[key] = value
+    if kind == "shot_split":
+        from . import service_shot_split as shot_split
+
+        split_vals: dict[str, int] = {}
+        for key, cap in shot_split.SPLIT_DIMENSIONS.items():
+            raw = body.get(key)
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise GateError(422, f"Thiếu điểm {key}", "invalid_score")
+            value = int(raw)
+            if value < 0 or value > cap:
+                raise GateError(422, f"{key} phải nằm trong 0..{cap}", "invalid_score")
+            split_vals[key] = value
+        # Map 4 split dimensions onto existing integer columns (zero DDL migration).
+        dims = {
+            "fidelity": split_vals["pacing"],
+            "specificity": split_vals["boundary_integrity"],
+            "continuity": split_vals["i2v_visualizability"],
+            "readability": split_vals["reuse_accuracy"],
+            "craft": 0,
+        }
+    else:
+        for key, cap in DIMENSIONS.items():
+            raw = body.get(key)
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise GateError(422, f"Thiếu điểm {key}", "invalid_score")
+            value = int(raw)
+            if value < 0 or value > cap:
+                raise GateError(422, f"{key} phải nằm trong 0..{cap}", "invalid_score")
+            dims[key] = value
 
     evidence = str(body.get("evidence") or "").strip()
     if len(evidence) < 5:
@@ -2073,7 +2143,6 @@ def submit_score(store, task_id: str, judge: str, body: dict[str, Any]) -> dict[
     reason = str(body.get("hard_fail_reason") or "").strip()
     fix_instruction = str(body.get("fix_instruction") or "").strip() or None
     style_verdict = str(body.get("style_verdict") or "").strip().lower() or None
-    kind = str(row.get("artifact_kind") or "")
     if STYLE_GATE_V2 and kind in {"keyframe", "clip"}:
         if style_verdict not in STYLE_VERDICTS:
             raise GateError(

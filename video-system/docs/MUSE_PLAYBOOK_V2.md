@@ -51,6 +51,7 @@
 ## 5. Chấm Mù Blind Gate v3 (Ngưỡng >= 92/100)
 - **3 giám khảo, lấy trung bình cộng làm tròn** (PASS >= 92; Thumbnail >= 90). Không tự chấm bài mình.
 - Mở đủ `artifact_url`, `keyframe_url` (với clip), và tất cả `reference_urls`.
+- **Luật ảnh reference nhân vật (BẮT BUỘC):** Khi shot có `references` (ảnh chân dung nhân vật đính kèm), keyframe **PHẢI** vẽ nhân vật **stylized 3D matte có khuôn mặt/tóc/tỷ lệ khớp ảnh reference** — **KHÔNG** áp luật cũ *"faceless archetype"* hay *"no likeness"*, và **KHÔNG** trừ điểm vì có khuôn mặt rõ. Chỉ phạt khi mặt bị *photoreal* hoặc sai hẳn ảnh reference (vd: ảnh gốc không kính mà vẽ kính).
 - Khi chấm **< 92** hoặc **`hard_fail=true`**, **BẮT BUỘC** điền `fix_instruction` chỉ rõ lỗi cụ thể + cách sửa để lượt sau sửa trúng đích.
 - Với Clip: nếu thấy `motion_qc_alert` hoặc clip chỉ lia máy/zoom trên ảnh tĩnh → `hard_fail=true` (`STATIC_PAN_ONLY`), `craft=0`.
 
