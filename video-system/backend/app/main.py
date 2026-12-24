@@ -3787,7 +3787,21 @@ def _note_work_presence(caller: str, payload: dict) -> None:
             # Hết việc thật: nói thẳng để bảng không giữ một con "đang làm" đã
             # ngồi không từ lâu. Ghi thẳng qua service, KHÔNG qua route heartbeat
             # — route đó nhả claim, mà người đang giữ việc thì không được nhả.
-            presence.heartbeat(store, caller, {"state": "idle", "note": "hết việc"})
+            # KHÔNG gán nhãn "hết việc" khi `no_work` chỉ là hệ quả của clip_gen
+            # cooldown / preflight / freeze (đo 2026-12-24: bảng hiện dàn con
+            # "hết việc" trong khi thực tế đang cooldown clip_gen, server thừa
+            # hàng trăm việc `empty_ready`).
+            reason = payload.get("reason") or "no_work"
+            cd = payload.get("clip_gen_cooldown") or {}
+            if cd:
+                note = f"clip_gen cooldown: {cd.get('reason') or 'cooldown'} — không phải hết việc"
+            elif reason == "preflight_required":
+                note = "preflight_required — chưa ack guide"
+            elif reason == "system_frozen":
+                note = "system_frozen — hệ thống đang đóng băng"
+            else:
+                note = "hết việc"
+            presence.heartbeat(store, caller, {"state": "idle", "note": note})
     except presence.PresenceError:
         pass  # identity vừa bị thu hồi giữa hai request — không phải lỗi của job
     except Exception:  # noqa: BLE001
